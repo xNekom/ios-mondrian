@@ -187,5 +187,5 @@ note = "Measured the stock PBL_WLAN_BOOT_CFG write before SOC reset: readback st
 [[local]]
 branch = "feat/mondrian-venus-second-settings"
 area = "video"
-verdict = "in-review"
-note = "Probe re-queueing the raw output buffers after the first HEVC frame's SETTINGS_CHANGE to see whether the firmware emits data on a second pass."
+verdict = "taken"
+note = "Probe written and booted: the worker hangs in ml_io_map before V19/V20, so the raw-port reconfigure question stays open and the mapping gate must be fixed first."
