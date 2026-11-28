@@ -50,7 +50,27 @@ client is repeatable and the pattern's duration reaches the kernel. The LRA
 movement itself is still unproven on this port; only the driver path is
 measured.
 
-The client is a host-driven test sink, not an iOS event source. Wiring it to
-`UIFeedbackGenerator` or to the button assets still requires either the
-CoreAudio publication fix or a hook in `ButtonResolver`/`CHHapticEngine` that
-calls this write path from the app process.
+## Touch-down is now an iOS event source
+
+`tools/mondrian-ui-hook.m` arms the same write path on every
+`-[UIApplication sendEvent:]` touch-down when
+`/private/var/vm/mondrian-touch-haptic` exists. The hook is already injected
+into SpringBoard; the marker file needs no boot argument. The write runs on a
+detached pthread because the cdev's `close()` waits for the PMIC boost.
+
+After writing a rebuilt hook to `/private/var/vm/mondrian-ui-hook.dylib`, the
+marker file and a `respring`, `usb-ring.py tap 700 1600` produced
+(`xnu/out/haptic-touch-ring.txt`, `xnu/out/haptic-touch-second-ring.txt`):
+
+    MONDRIAN HID: touch 0 down at 7000,16000
+    MONDRIAN HAPTIC: actuator node opened
+    MONDRIAN HAPTIC UI: touch-down 480 frames
+    MONDRIAN HAPTIC: actuator 480 frames -> 10 ms amp 0xbf
+
+Three touch-downs across two taps each gave one buzz, so the chain
+synthetic touch → UIKit event → userland client → cdev → PM8350B is proven.
+It is deliberately generic: every touch-down vibrates while the marker is
+present, which is a probe, not the final iOS feedback mapping. `UIFeedbackGenerator`
+and the ButtonResolver assets still go through the CoreAudio Actuator device
+and remain blocked by the empty device list; wiring those to this write path
+is the next step. The LRA movement itself is still unproven on this port.
