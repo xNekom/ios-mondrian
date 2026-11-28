@@ -189,3 +189,9 @@ branch = "feat/mondrian-venus-second-settings"
 area = "video"
 verdict = "taken"
 note = "Probe written and booted: the worker hangs in ml_io_map before V19/V20, so the raw-port reconfigure question stays open and the mapping gate must be fixed first."
+
+[[local]]
+branch = "feat/mondrian-venus-premap"
+area = "video"
+verdict = "in-review"
+note = "Move Venus core/videoCC maps to the boot-thread premap so the worker no longer calls the serialized ml_io_map that wedged it before V19/V20."

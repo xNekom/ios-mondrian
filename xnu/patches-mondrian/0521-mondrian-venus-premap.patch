@@ -1,0 +1,75 @@
+xnu 0521: map Venus core/videoCC on the boot thread
+
+Measured 2026-11-28: with 0520 and mondrianvenus=1 the worker logged
+"step: map core/videoCC" and never logged the next core/videocc line, V19
+or V20. ml_io_map() is serialized; a mapper taken from a worker while
+another thread maps wedges in it, the same failure wifi fixed by taking
+every worker window in mondrian_wifi_premap() on the boot thread.
+
+Take VENUS_CORE and VENUS_VIDEOCC in mondrian_venus_premap() next to the
+wifi/adsp premaps and log both addresses. The worker reuses them and only
+falls back to ml_io_map() if a premap was skipped. If the next boot still
+stops, the next step is the 12 ml_io_map_unmappable() windows in the same
+function; the log names which one.
+
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -2962,13 +2962,38 @@
+     return 0;
+ }
+ 
++/*
++ * 0521: ml_io_map() is serialized and a worker that maps while another
++ * thread maps wedges in it (measured 2026-11-26 on wifi; on Venus the
++ * worker stopped after "step: map core/videoCC" with no following
++ * core/videocc log, 2026-11-28). Take both core windows on the boot
++ * thread, beside the wifi/adsp premaps, before any worker exists.
++ */
++void
++mondrian_venus_premap(void)
++{
++    uint32_t enabled = 0;
++
++    if (!PE_parse_boot_argn("mondrianvenus", &enabled, sizeof(enabled)) ||
++        enabled != 1) {
++        return;
++    }
++    venus_core = ml_io_map(VENUS_CORE_PA, VENUS_CORE_SIZE);
++    venus_videocc = ml_io_map(VENUS_VIDEOCC_PA, VENUS_VIDEOCC_SIZE);
++    venus_log("V21 premap core=0x%lx videocc=0x%lx",
++        (unsigned long)venus_core, (unsigned long)venus_videocc);
++    mondrian_log_flush_now();
++}
++
+ static int
+ venus_map_windows(void)
+ {
+     venus_log("step: map core/videoCC");
+     mondrian_log_flush_now();
+-    venus_core = ml_io_map(VENUS_CORE_PA, VENUS_CORE_SIZE);
+-    venus_videocc = ml_io_map(VENUS_VIDEOCC_PA, VENUS_VIDEOCC_SIZE);
++    if (venus_core == 0)
++        venus_core = ml_io_map(VENUS_CORE_PA, VENUS_CORE_SIZE);
++    if (venus_videocc == 0)
++        venus_videocc = ml_io_map(VENUS_VIDEOCC_PA, VENUS_VIDEOCC_SIZE);
+     venus_log("step: core=0x%lx videocc=0x%lx",
+         (unsigned long)venus_core, (unsigned long)venus_videocc);
+     mondrian_log_flush_now();
+--- a/bsd/dev/mondrian_ufs.c
++++ b/bsd/dev/mondrian_ufs.c
+@@ -2397,6 +2397,7 @@
+ 		extern void mondrian_usb_probe(void);
+ 		extern void mondrian_audio_probe_start(void);
+ 		extern void mondrian_adsp_premap(void);
++		extern void mondrian_venus_premap(void);
+ 		extern void mondrian_adsp_start(void);
+ 		extern void mondrian_venus_start(void);
+ 		extern void mondrian_bt_tty_init(void);
+@@ -2415,6 +2416,7 @@
+ 		mondrian_reset_reason_init();
+ 		mondrian_wifi_premap();
+ 		mondrian_adsp_premap();
++		mondrian_venus_premap();
+ 		mondrian_spmi_probe();
+ 		(void)mondrian_gpu_probe();
+ 		mondrian_touch_probe();
