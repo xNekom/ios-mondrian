@@ -1,0 +1,55 @@
+xnu 0522: send the donor's NV12 enum to the Venus raw port
+
+DenialOfGravity/ios-redfin names 2 as HFI_COLOR_FORMAT_NV12 (CF_NV12 in
+venus_core.c; the UBWC variant is 0x8002). Our driver sends 1: START and
+the whole data path succeed, but every raw buffer returns data=0. Change
+the default to 2 and keep the value overridable by mondrianvenusfmt=N so
+one built kernel can test the other values in separate boots. Log the
+value actually sent with the V19 properties line.
+
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -255,7 +255,13 @@
+ #define VENUS_HFI_BUF_NONSECURE 0x200u
+ #define VENUS_HFI_BUF_CODEC_CONFIG 0x100u
+ #define VENUS_HFI_BUF_CODEC_CONFIG 0x100u
+-#define VENUS_HFI_COLOR_NV12    1u
++/*
++ * 0522: DenialOfGravity/ios-redfin names 2 as HFI_COLOR_FORMAT_NV12
++ * (CF_NV12 in venus_core.c; the UBWC variant is 0x8002). The previous
++ * value of 1 gets the session through START but every raw buffer comes
++ * back with data=0. Keep the value overridable for one-build A/B boots.
++ */
++#define VENUS_HFI_COLOR_NV12    2u
+ #define VENUS_HFI_PROFILE_HEVC_MAIN 0u /* V4L2 value, as mainline sends it */
+ #define VENUS_HFI_LEVEL_HEVC_6_1 11u   /* V4L2 value for HEVC level 6.1 */
+ #define VENUS_HFI_TIER_HEVC_MAIN 0u
+@@ -2636,10 +2642,16 @@
+     uint32_t zero[2] = { 0, 0 };
+     uint32_t stride[2] = { res, (VENUS_PIC_W << 16) | (VENUS_PIC_H / 2) };
+     uint32_t flags = 0, i, bytes, csd;
++    uint32_t fmt = VENUS_HFI_COLOR_NV12;
++    int override = 0;
+     int rc;
+ 
+-    venus_log("V19 props: %ux%u, %u DPB + %u raw",
+-        VENUS_PIC_W, VENUS_PIC_H, VENUS_DPB_COUNT, VENUS_RAW_COUNT);
++    if (PE_parse_boot_argn("mondrianvenusfmt", &override,
++        sizeof(override)) && override >= 0 && override <= 0xffff) {
++        fmt = (uint32_t)override;
++    }
++    venus_log("V19 props: %ux%u, %u DPB + %u raw fmt=%u",
++        VENUS_PIC_W, VENUS_PIC_H, VENUS_DPB_COUNT, VENUS_RAW_COUNT, fmt);
+     if (venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_BITSTREAM_RES, 0,
+             VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32, res) ||
+         venus_hfi_send_payload(VENUS_HFI_SESSION_ID,
+@@ -2744,8 +2756,7 @@
+     if (venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_RAW_RESOLUTION, 0,
+             VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_32_PACKED, res) ||
+         venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_COLOR_FORMAT, 0,
+-            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32_ENUM,
+-            VENUS_HFI_COLOR_NV12) ||
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32_ENUM, fmt) ||
+         venus_hfi_send_payload(VENUS_HFI_SESSION_ID,
+             VENUS_HFI_PROP_LINEAR_STRIDE, 0, VENUS_HFI_PORT_RAW,
+             VENUS_HFI_PAYLOAD_64_PACKED, stride, sizeof(stride)) ||

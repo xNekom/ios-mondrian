@@ -195,3 +195,9 @@ branch = "feat/mondrian-venus-premap"
 area = "video"
 verdict = "taken"
 note = "Measured: the boot-thread premap fixes the ml_io_map wedge, V19 reaches the full data path with a 2797-byte frame, and the V20 re-queue closes with all raw buffers data=0."
+
+[[local]]
+branch = "feat/mondrian-venus-color-format"
+area = "video"
+verdict = "in-review"
+note = "Probe the donor's HFI_COLOR_FORMAT_NV12=2 instead of 1, with mondrianvenusfmt=N override so one kernel can test several values."
