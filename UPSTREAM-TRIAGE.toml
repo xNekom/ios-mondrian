@@ -207,3 +207,9 @@ branch = "feat/mondrian-venus-sample"
 area = "video"
 verdict = "taken"
 note = "Measured: the 60-frame sample (38949 bytes) loads and queues but all seven raw buffers still return data=0, so the sample is not the cause."
+
+[[local]]
+branch = "feat/mondrian-venus-stride"
+area = "video"
+verdict = "in-review"
+note = "Probe the donor-aligned 0x00800080/0x00800080 PROP_LINEAR_STRIDE payload against the 60-frame HEVC sample."

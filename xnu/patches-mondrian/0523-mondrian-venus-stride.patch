@@ -1,0 +1,26 @@
+xnu 0523: align both Venus linear-stride words to the donor layout
+
+The raw port still returns data=0 with the mapping fixed, the re-queue
+exercised, the donor color enum sent and two different HEVC streams loaded.
+DenialOfGravity/ios-redfin aligns the NV12 Y stride to 128 and scanlines to
+32; for this 128x128 frame both are 128. Send 0x00800080 in both words of
+PROP_LINEAR_STRIDE instead of 0x00800040 in the second one and boot with the
+60-frame sample. A raw buffer with data!=0 answers this lead; another zero
+result closes it.
+
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -2640,7 +2640,12 @@
+ {
+     uint32_t res = (VENUS_PIC_W << 16) | VENUS_PIC_H;
+     uint32_t zero[2] = { 0, 0 };
+-    uint32_t stride[2] = { res, (VENUS_PIC_W << 16) | (VENUS_PIC_H / 2) };
++    /*
++     * 0523: the donor aligns the NV12 luma stride to 128 and the scanlines
++     * to 32 (both 128 for this 128x128 frame). Send the same value in both
++     * words of PROP_LINEAR_STRIDE instead of the chroma height in the second.
++     */
++    uint32_t stride[2] = { res, (VENUS_PIC_W << 16) | VENUS_PIC_H };
+     uint32_t flags = 0, i, bytes, csd;
+     uint32_t fmt = VENUS_HFI_COLOR_NV12;
+     int override = 0;
