@@ -1,0 +1,46 @@
+xnu 0520: re-queue the raw output after the first SETTINGS_CHANGE
+
+0420 gets a 128x128 HEVC Main frame through the iris2 data path: both STARTs
+answer success and the sample reports its resolution, but the raw port returns
+0 with LAST/data=0 and its second SETTINGS_CHANGE arrives after the frame was
+queued. The firmware may need the output buffers again after that reconfigure.
+
+Instrumentation only: after the first decode, re-queue the same raw buffers
+and the same bitstream buffer and drain the HFI queue a second time, logging
+the re-queue result and every packet. No new session state and no change to
+the first pass; a raw buffer with data=0 in the second pass closes this lead.
+
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -2798,6 +2798,31 @@
+         venus_log("V19 firmware rejected the decode buffers");
+         return -1;
+     }
++    /*
++     * 0520: the first frame answers SETTINGS_CHANGE after it was queued and
++     * the raw port returns 0 with LAST/data=0. Re-queue the raw buffers and
++     * the same frame, then drain again: if the firmware needs a second pass
++     * to emit the reconfigured output, this is where it appears.
++     */
++    for (i = 0; i < VENUS_RAW_COUNT; i++) {
++        if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_RAW, i,
++            VENUS_RAW_PA + (uint64_t)i * VENUS_RAW_SIZE, VENUS_RAW_SIZE,
++            VENUS_RAW_SIZE, VENUS_HFI_BUF_NONSECURE, VENUS_HFI_PORT_RAW)) {
++            venus_log("V20 raw %u not re-queued", i);
++            return -1;
++        }
++    }
++    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM, 1,
++            VENUS_BS_PA + VENUS_BS_SIZE, VENUS_BS_SIZE, bytes,
++            VENUS_HFI_BUF_NONSECURE, VENUS_HFI_PORT_BITSTREAM)) {
++        venus_log("V20 frame not re-queued");
++        return -1;
++    }
++    venus_log("V20 re-queued raw + frame after SETTINGS_CHANGE");
++    if (venus_hfi_decode_wait(6000) == VENUS_HFI_DRAIN_ERROR) {
++        venus_log("V20 second decode rejected");
++        return -1;
++    }
+     return 0;
+ }
+ 
