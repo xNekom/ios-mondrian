@@ -387,8 +387,37 @@ before writing a new one, as `install-mondrian-hal.sh` does for the HAL binary.
 The host also asked the plug-in for `kAudioPlugInPropertyClockDeviceList`
 (`clk#`) and got "unknown"; the driver now returns an empty list and a null
 UID translation per `AudioServerPlugIn.h`. That removed the "has no `clk#`"
-log but did not change the global device list. The remaining gate is in the
-host's device-publication decision, not in anything the plug-in can answer.
+log but did not change the global device list.
+
+**Measured 2026-11-28, static and runtime: the gate is not in the plug-in.**
+REA has no Mach-O provider on the Windows host, so the shipped CoreAudio
+framework was read with `llvm-objdump-21` on `/root/dsccache/CoreAudio.va`
+and named with the decompressed dyld symbols cache (`/root/symbols.txt`,
+read through `tools/dsc-sym.py` plus a name-to-address pass). The relevant
+functions are `HALS_PlugIn::AddDevice` at `0x1af5de74c`,
+`HALS_PlugIn::RebuildDeviceList` at `0x1af5db12c`,
+`HALS_System::DeviceManagerCreated` at `0x1af7e4aec` and
+`HALS_System::GetDeviceList` at `0x1af7e0734`. `AddDevice` calls
+`HALS_PlugInObject::HasResourceBundle` and `CopyResourceBundlePath`; our
+plug-in answers `rsrc` with an empty CFString, exactly as the HackiOS donor's
+`audio_plugin.c` (commit `a79ff07`) does, so that is not the difference. The
+donor calls `PropertiesChanged` only for its volume control, never for the
+device list.
+
+A runtime check removed the timing hypothesis: republishing `dev#` on the
+plug-in and the system object, and the name property on all four devices,
+from a detached thread one second after `Initialize`, returned 0 for all six
+host callbacks. An `AudioQueue` probe that queried the global list *after*
+those notifications still saw `size=0 err=0`, so the host accepts the
+notifications but does not publish the devices. The host also asks `cust`,
+`clok`, `cstb`, `taps`, `accs` and `auto`, none of which the donor implements
+either. An early query inside mediaserverd returns `!obj`
+(`kAudioHardwareBadObjectError`) because its CoreAudio object graph is not
+ready yet; a spawned probe later sees the empty list.
+
+The remaining gate is therefore in CoreAudio's host-side device publication
+or client filtering. No plug-in-side property, notification timing or URI
+change is evidence-backed; do not spend another boot on them.
 
 
 After a userdata reflash the stock root brings VirtualAudio back. Delete
