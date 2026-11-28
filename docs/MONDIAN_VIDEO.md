@@ -24,8 +24,33 @@ programming and PAS load. This matches the `io_submap` pressure already
 measured on the Wi-Fi path: the 8 MiB submap with `KMA_NOFAIL` is the shared
 resource, and the later boot has other workers mapping windows.
 
-`0520` therefore says nothing about the raw-port reconfigure. Before another
-video boot, prove that `venus_map_windows()` completes: either free mappings
-in that submap or move the Venus maps to the premap phase, and log both
-return values. Do not re-run `0520` hoping for a different answer; the next
-boot must answer the mapping question first.
+`0520` therefore said nothing about the raw-port reconfigure. The mapping
+question was fixed by `0521`, which takes `VENUS_CORE` and `VENUS_VIDEOCC` on
+the boot thread beside the Wi-Fi/ADSP premaps; the worker reuses them.
+
+## The mapping gate is fixed; re-queueing is not the answer
+
+Measured 2026-11-28 with `0521`, `mondrianvenus=1`, the stock firmware and
+`/private/var/vm/venus.hevc` (the 2,797-byte 128x128 single-IDR sample, NALs
+35/32/33/34/20):
+
+    MONDRIAN VENUS: V21 premap core=0xfffffe… videocc=0xfffffe…
+    MONDRIAN VENUS: V19 props: 128x128, 6 DPB + 6 raw
+    MONDRIAN VENUS: bitstream 2797 bytes loaded
+    MONDRIAN VENUS: V19 frame queued data=2797 from the second region
+    MONDRIAN VENUS: V20 re-queued raw + frame after SETTINGS_CHANGE
+    MONDRIAN VENUS: HFI buffer type=2 index=… size=262144 data=0 flags=0x0
+    MONDRIAN VENUS: V19 PASS DATA PATH; full batch waits
+    MONDRIAN VENUS: pas shutdown(9) -> rc=0
+
+So the worker now completes the whole PAS/HFI data path instead of wedging in
+`ml_io_map()`. Re-queuing the raw buffers and the frame after the raw port's
+`SETTINGS_CHANGE` does **not** make the firmware fill them: all six raw
+buffers come back with `data=0`, and the session closes cleanly. That closes
+the re-queue hypothesis.
+
+The remaining question is why a valid single-IDR stream produces no filled
+output: check the output format/stride/scanline the driver sends for the raw
+port and the `data_size` reported by the firmware, or try a different HEVC
+sample. Do not repeat the mapping fix or the re-queue probe; both are
+measured.
