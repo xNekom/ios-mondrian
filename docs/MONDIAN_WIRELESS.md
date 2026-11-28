@@ -256,6 +256,14 @@ the first 512 KiB (ath11k's `sbl_size`) to BHI. Measured 2026-11-26:
   (FSR holds only the AArch64 format bits), so the PBL neither raises the MSI
   nor loads a segment. The remaining difference is an input the platform must
   supply before `WLAN_EN`, not a host sequence.
+- `0519` tests `PBL_WLAN_BOOT_CFG` (`0x1e22b34`) directly: it reads `0x1` here
+  where the stock host reads `0x0` before a good load and `0x200` after one.
+  Measured 2026-11-28 with `mondrianwifi=1 mondrianwififw=1`:
+  `W18 boot_cfg before=0x1`, `W18 boot_cfg after=0x1` after writing `0x0`
+  through the already-mapped AHB window, and `W6 BHI status=0x0 errcode=0x0
+  polls=10000`. The register is fuse-backed from the AP's point of view, so
+  writing the stock value is not the missing platform input. Do not spend
+  another boot on this strap.
 - BHI, per Linux `drivers/bus/mhi/host/boot.c`: the block is at
   `BAR0 + BHIOFF` (`BHIOFF` read from `BAR0+0x28`, `0x100` on this family), so
   doorbell `+0x18`, `EXECENV +0x28`, `STATUS +0x2c`, `ERRCODE +0x30`. BHI only
