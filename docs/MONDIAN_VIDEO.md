@@ -71,3 +71,16 @@ line, so another value needs a trimmed cmdline. The remaining lead is the
 stride/scanline the driver sends (`0x00800080`, `0x00800040` for 128x128;
 the donor aligns Y stride to 128 and scanlines to 32) or a different HEVC
 sample. Neither has been measured.
+
+A second sample was measured: `out/venus-128-multi.hevc`, 60 frames of
+`testsrc2` at 128x128/H.265 generated with ffmpeg (38,949 bytes, SHA-256
+`fe61df17…`, NALs of every type). With `mondrianvenus=1`:
+
+    MONDRIAN VENUS: bitstream 38949 bytes loaded
+    MONDRIAN VENUS: V19 frame queued data=38949 from the second region
+    MONDRIAN VENUS: HFI buffer type=2 index=0..5 size=262144 data=0 flags=0x0
+
+Zero raw buffers with `data!=0`, same as the single-IDR sample. The stream
+is not the cause either. The remaining lead is the stride/scanline values
+the driver sends; video output is still not produced by this port. Do not
+repeat the mapping, re-queue, format or sample probes: all are measured.

@@ -201,3 +201,9 @@ branch = "feat/mondrian-venus-color-format"
 area = "video"
 verdict = "taken"
 note = "Measured: fmt=2 is accepted (V19 props fmt=2) but all raw buffers still return data=0, so the color enum is not the gate."
+
+[[local]]
+branch = "feat/mondrian-venus-sample"
+area = "video"
+verdict = "taken"
+note = "Measured: the 60-frame sample (38949 bytes) loads and queues but all seven raw buffers still return data=0, so the sample is not the cause."
