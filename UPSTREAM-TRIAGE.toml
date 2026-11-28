@@ -165,3 +165,9 @@ branch = "fix/mondrian-audio-hal-registration"
 area = "audio"
 verdict = "taken"
 note = "Register MondrianAudio.driver with CoreAudio using the piid bundle selector and a real CFURL resource bundle."
+
+[[local]]
+branch = "feat/mondrian-haptic-userland-client"
+area = "haptics"
+verdict = "taken"
+note = "Direct userland feedback-pattern client for /dev/mondrian-haptic, used because the iOS ButtonResolver/CoreHaptics routes need CoreAudio device publication."
