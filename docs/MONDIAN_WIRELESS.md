@@ -306,6 +306,12 @@ default command line are 585 bytes; adding `mondrianwifidelay=5000` reaches
 608 and `mkpayload.py` refuses it (iOS reads `kern.bootargs` into a 608-byte
 buffer, so an overlong line fails with ENOMEM).
 
+Measured 2026-11-28 on the current kernel: a boot with the normal command
+line has one `exec bluetoothd` and **zero** `CRASH bluetoothd` lines, with
+the process's crash counter staying at 1 across a 90 s window. Earlier
+builds looped at 20-40 aborts per boot. The cause of that change is not
+isolated, so treat this as the current state, not a fix.
+
 The `bluetoothd` `sig 6` crash is still unexplained (2026-11-28): its
 backtraces were symbolicated with REA/Rizin against the stock
 `/usr/sbin/bluetoothd` (offset `0xc0d90` and neighbours) and with
@@ -316,6 +322,16 @@ exception reason and no abort stack, so the signal is raised by a path that
 does not go through those symbols. Do not keep adding interposers without a
 new lead; the HCI control channel itself works (`MONDRIAN BTCTL` answers and
 LE scans run).
+
+A new symbol pass names the shared-cache frames of a crash from the current
+boot: `lr` resolves to `__CSRetainChunkForRowID+0x198`, and two frames to
+`__CSCreateStorageFile+0xe24` and `sqlite3_finalize+0x1f0`; the frames inside
+the `bluetoothd` executable stay unnamed because it is not in the cache. The
+binary imports sqlite3 directly and names
+`/var/mobile/Library/MobileBluetooth/com.apple.MobileBluetooth.ledevices.*.db`
+among its paths, so the abort path runs in database code. Deleting those two
+databases and their `-wal`/`-shm` files did not produce a new crash in a 90 s
+window, but there were none before it either, so that is not a fix.
 
 The load thread runs that reset, the 6 MiB AMSS read, the SMMU map and the BHI
 writes in sequence; `0430`/`0431` carry the BHIE stage and the live
