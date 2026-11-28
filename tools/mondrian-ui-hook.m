@@ -8319,6 +8319,43 @@ mondrian_window_watch(void *unused)
 static void (*mondrian_send_event_orig)(id, SEL, id);
 static unsigned mondrian_touch_logs;
 
+/*
+ * `/private/var/vm/mondrian-touch-haptic` arms a haptic write on touch-down.
+ * The iOS feedback routes go through CoreAudio's Actuator device, which this
+ * port cannot open (docs/MONDIAN_AUDIO.md), so drive the proven kernel cdev
+ * directly. The close() waits for the PMIC boost, so never do this on the
+ * UI thread: one detached writer per touch-down.
+ */
+static int mondrian_haptic_touch_armed;
+
+static void *
+mondrian_haptic_touch_thread(void *unused)
+{
+	int16_t frames[480];
+	int fd;
+
+	(void)unused;
+	fd = open("/dev/mondrian-haptic", O_WRONLY);
+	if (fd < 0) {
+		mondrian_probe_fmt("MONDRIAN HAPTIC UI: open failed errno %d\n",
+		    errno);
+		return NULL;
+	}
+	for (unsigned i = 0; i < 480; i++) {
+		int env = 0x6000 - (int)((long)0x6000 * i / 960);
+
+		frames[i] = (int16_t)((i & 1) ? -env : env);
+	}
+	if (write(fd, frames, sizeof(frames)) != (ssize_t)sizeof(frames)) {
+		mondrian_probe_fmt("MONDRIAN HAPTIC UI: write failed errno %d\n",
+		    errno);
+	} else {
+		mondrian_probe_fmt("MONDRIAN HAPTIC UI: touch-down 480 frames\n");
+	}
+	(void)close(fd);
+	return NULL;
+}
+
 static void
 mondrian_send_event(id self, SEL cmd, id event)
 {
@@ -8365,6 +8402,13 @@ mondrian_send_event(id self, SEL cmd, id event)
 				mondrian_cc_touch_window = win;
 			}
 		}
+		if (mondrian_haptic_touch_armed && phase == 0) {
+			pthread_t thread;
+
+			if (pthread_create(&thread, NULL,
+			    mondrian_haptic_touch_thread, NULL) == 0)
+				pthread_detach(thread);
+		}
 		/* A drag is a hundred moves; the phases that matter are the ends. */
 		if (phase == 1) {
 			return;
@@ -8383,8 +8427,11 @@ install_touch_probe(void)
 	Class cls = objc_getClass("UIApplication");
 	Method m;
 
+	mondrian_haptic_touch_armed =
+	    mondrian_file_on("/private/var/vm/mondrian-touch-haptic");
 	if ((!boot_arg_set("mondriantouch=1") &&
-	    !mondrian_file_on("/private/var/vm/mondrian-touch")) || cls == Nil) {
+	    !mondrian_file_on("/private/var/vm/mondrian-touch") &&
+	    !mondrian_haptic_touch_armed) || cls == Nil) {
 		return;
 	}
 	m = class_getInstanceMethod(cls, sel_registerName("sendEvent:"));

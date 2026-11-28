@@ -171,3 +171,9 @@ branch = "feat/mondrian-haptic-userland-client"
 area = "haptics"
 verdict = "taken"
 note = "Direct userland feedback-pattern client for /dev/mondrian-haptic, used because the iOS ButtonResolver/CoreHaptics routes need CoreAudio device publication."
+
+[[local]]
+branch = "feat/mondrian-haptic-touch-event"
+area = "haptics"
+verdict = "taken"
+note = "Arm the proven haptic cdev write path on UIKit touch-down from the injected UI hook, with a /private/var/vm marker instead of a boot argument."
