@@ -177,3 +177,9 @@ branch = "feat/mondrian-haptic-touch-event"
 area = "haptics"
 verdict = "taken"
 note = "Arm the proven haptic cdev write path on UIKit touch-down from the injected UI hook, with a /private/var/vm marker instead of a boot argument."
+
+[[local]]
+branch = "feat/mondrian-wifi-boot-cfg"
+area = "wifi"
+verdict = "taken"
+note = "Measured the stock PBL_WLAN_BOOT_CFG write before SOC reset: readback stays 0x1 and BHI_STATUS stays 0, closing the writable-strap hypothesis."

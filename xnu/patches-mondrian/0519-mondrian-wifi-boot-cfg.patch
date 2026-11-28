@@ -1,0 +1,42 @@
+xnu 0519: write the stock PBL_WLAN_BOOT_CFG before the SOC reset
+
+Measured 2026-11-27: TCSR_PBL_LOGGING stays 0xef0a0111 (authentication) and
+BHI_STATUS stays 0x0 after the doorbell; PBL_WLAN_BOOT_CFG (0x1e22b34) reads
+0x1 on this port while the stock host reads 0x0 before a good load and 0x200
+after one. All host-side BHI, SMMU, reset and doorbell variants are exhausted.
+
+Write the stock 0x0 through the already-mapped AHB window before the SOC reset
+and log the readback. A readback of 0x1 means the strap is fuse-backed; a
+successful readback followed by a BHI_STATUS change means the platform input
+was the gate. Instrumentation only: no other register changes.
+
+--- a/bsd/dev/mondrian_wifi.c
++++ b/bsd/dev/mondrian_wifi.c
+@@ -1907,6 +1907,27 @@
+             mondrian_log_flush_now();
+         }
+     }
++    /*
++     * 0519: the PBL reads PBL_WLAN_BOOT_CFG (0x1e22b34) as 0x1 here, while
++     * the stock host reads 0x0 before a successful load and 0x200 after.
++     * Write the stock value and read it back. If the strap is writable the
++     * next BHI poll says whether authentication got past pbl_auth.c; if it
++     * stays 0x1 the register is fuse-backed and this closes that hypothesis.
++     */
++    {
++        uint32_t cfg = 0;
++
++        if (wifi_ahb_read32(0x1e22b34, &cfg) == 0) {
++            wifi_log("W18 boot_cfg before=0x%x", cfg);
++            (void)wifi_ahb_write32(0x1e22b34, 0);
++            cfg = 0;
++            if (wifi_ahb_read32(0x1e22b34, &cfg) == 0)
++                wifi_log("W18 boot_cfg after=0x%x", cfg);
++        } else {
++            wifi_log("W18 boot_cfg unreadable");
++        }
++        mondrian_log_flush_now();
++    }
+     if (wifi_soc_reset() != 0) {
+         wifi_log("W6 SOC reset failed");
+         return -1;
