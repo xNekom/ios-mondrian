@@ -54,3 +54,20 @@ output: check the output format/stride/scanline the driver sends for the raw
 port and the `data_size` reported by the firmware, or try a different HEVC
 sample. Do not repeat the mapping fix or the re-queue probe; both are
 measured.
+
+`0522` tested one of those inputs. `DenialOfGravity/ios-redfin` names `2` as
+`HFI_COLOR_FORMAT_NV12` (`CF_NV12`, with `0x8002` for the UBWC variant) while
+our driver sent `1`. Measured 2026-11-28 with `mondrianvenus=1`:
+
+    MONDRIAN VENUS: V19 props: 128x128, 6 DPB + 6 raw fmt=2
+    MONDRIAN VENUS: V19 frame queued data=2797 from the second region
+    MONDRIAN VENUS: HFI buffer type=2 index=0..5 size=262144 data=0 flags=0x0
+
+So the donor's enum is accepted but does not fill the raw buffers either;
+the second `SETTINGS_CHANGE` re-queue is not reached in this run. The value
+is overridable with `mondrianvenusfmt=N` for a one-build A/B, but the
+command line has no room for another argument alongside the standard boot
+line, so another value needs a trimmed cmdline. The remaining lead is the
+stride/scanline the driver sends (`0x00800080`, `0x00800040` for 128x128;
+the donor aligns Y stride to 128 and scanlines to 32) or a different HEVC
+sample. Neither has been measured.
