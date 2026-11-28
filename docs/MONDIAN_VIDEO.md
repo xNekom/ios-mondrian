@@ -84,3 +84,10 @@ Zero raw buffers with `data!=0`, same as the single-IDR sample. The stream
 is not the cause either. The remaining lead is the stride/scanline values
 the driver sends; video output is still not produced by this port. Do not
 repeat the mapping, re-queue, format or sample probes: all are measured.
+
+`0523` changes the second word of `PROP_LINEAR_STRIDE` from `0x00800040` to
+`0x00800080` (both words donor-aligned). It builds and all 514 patches apply,
+but it is **unmeasured**: that cycle lost fastboot and the device stopped
+answering the USB ring (`pos` times out), so reaching the next answer needs
+a physical power + volume-down recovery. Do not treat this patch as proven
+until a boot reports the ring banner again.

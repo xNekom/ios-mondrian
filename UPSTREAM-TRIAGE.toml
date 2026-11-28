@@ -212,4 +212,4 @@ note = "Measured: the 60-frame sample (38949 bytes) loads and queues but all sev
 branch = "feat/mondrian-venus-stride"
 area = "video"
 verdict = "in-review"
-note = "Probe the donor-aligned 0x00800080/0x00800080 PROP_LINEAR_STRIDE payload against the 60-frame HEVC sample."
+note = "Built but not measured: the cycle lost fastboot and the device stopped answering the ring; recovery needs physical power + volume down. Do not promote until a boot answers."
