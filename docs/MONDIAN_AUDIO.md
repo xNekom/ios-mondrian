@@ -382,6 +382,14 @@ relaunches constantly under this hook, so the delay never completes in one
 process. The timer code in `tools/mondrian-audio-route.c` is unverified; do
 not treat it as a working probe.
 
+Patching the dyld shared cache was checked on 2026-11-30 instead of assumed:
+the kernel ring has no `ls` or `rd` handler (`ls` answers only `ls 0`, `rd`
+answers `no answer`), so the on-device cache cannot even be inspected through
+the control channel, and its subcache files are ~115 MB each. `wfile` of that
+size is known to damage the HFS userdata volume (the 6.6 MB limit is already
+documented). Building a patched CoreAudio image off-device therefore has no
+safe install path here; this closes the host-patch route from this host.
+
 **Measured 2026-11-28, negative result: setting the default by ID does not make
 CoreAudio open the device.** `probe11` called
 `AudioObjectSetPropertyData(kAudioHardwarePropertyDefaultOutputDevice, 41)`,
