@@ -1,0 +1,20 @@
+xnu 0526: try the opposite SDA/SCL order on the CCI pads
+
+The DTB's cci0_active node names gpio110/111 but does not say which is
+SCL. With rails powered and the branch enabled, the scan still reports
+stretch on all three buses; swap the two pages in cam_probe_addr() so the
+same hardware is tried with the opposite pin assignment. This is an A/B
+for the probe only: if it still finds nothing, the negative is at the
+hardware level and the pin order is not the reason.
+
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2538,7 +2538,7 @@
+ 	    110 + bus * 2, 111 + bus * 2);
+ 	cam_power_up(bus, out, &n);
+ 	for (addr = 0x08; addr < 0x78; addr++) {
+-		int rc = cam_probe_addr(pages[bus][0], pages[bus][1], addr);
++		int rc = cam_probe_addr(pages[bus][1], pages[bus][0], addr);
+ 
+ 		if (rc < 0) {
+ 			n += snprintf(out + n, sizeof(out) - (size_t)n,
