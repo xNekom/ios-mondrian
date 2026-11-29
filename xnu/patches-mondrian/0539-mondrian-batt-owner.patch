@@ -1,0 +1,45 @@
+xnu 0539: make the BATTMGR request owner selectable
+
+0531-0538 used owner 32778 (PMIC_GLINK_OWNER_BATTMGR, also the id in the
+server's own notifications) and got no reply. Let mondrianbattowner=N set
+the owner field in property requests, defaulting to 32778, so the same
+kernel can test other client ids in separate boots. The value is logged.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -551,17 +551,18 @@
+ 		rc = qcom_glink_send(&adsp_glink, adsp_pmic_ch, request,
+ 		    sizeof(request));
+ 	}
+-	adsp_log("pmic glink subscribe rc=%d", rc);
++	adsp_log("pmic glink subscribe rc=%d owner=%u", rc, pmic_owner);
+ }
+ 
+ static int pmic_pending = -1;
++static uint32_t pmic_owner = PMIC_OWNER_BATTMGR;
+ 
+ static int
+ adsp_pmic_request(uint32_t property)
+ {
+ 	uint8_t request[24] = {0};
+ 	uint32_t words[6] = {
+-	    PMIC_OWNER_BATTMGR, PMIC_REQ_RESP, BATTMGR_PROP_GET,
++	    pmic_owner, PMIC_REQ_RESP, BATTMGR_PROP_GET,
+ 	    0, property, 0
+ 	};
+ 
+@@ -1587,6 +1588,14 @@
+ {
+ 	uint32_t enabled = 0;
+ 
++	{
++		int owner = 0;
++
++		if (PE_parse_boot_argn("mondrianbattowner", &owner,
++		    sizeof(owner)) && owner > 0 && owner <= 0xffff) {
++			pmic_owner = (uint32_t)owner;
++		}
++	}
+ 	if (!PE_parse_boot_argn("mondrianadsp", &enabled, sizeof(enabled)) ||
+ 	    enabled != 1) {
+ 		return;
