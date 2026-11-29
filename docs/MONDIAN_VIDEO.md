@@ -81,7 +81,10 @@ A second sample was measured: `out/venus-128-multi.hevc`, 60 frames of
     MONDRIAN VENUS: HFI buffer type=2 index=0..5 size=262144 data=0 flags=0x0
 
 Zero raw buffers with `data!=0`, same as the single-IDR sample. The stream
-is not the cause either. The remaining lead is the stride/scanline values
+is not the cause either. `0543`/`0544` also summed the first 4 KiB of the raw
+VA after the decode attempt: `V21 raw bytes 00 00 00 00 sum=0 nonzero=0/4096`.
+The buffer is genuinely empty, so `data=0` is not a reporting quirk. The
+remaining lead is the stride/scanline values
 the driver sends; video output is still not produced by this port. Do not
 repeat the mapping, re-queue, format or sample probes: all are measured.
 
