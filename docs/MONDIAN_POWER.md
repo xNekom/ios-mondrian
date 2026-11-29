@@ -248,9 +248,12 @@ or the reply routing before trying more property opcodes.
 (the long name does not fit the 607-byte line). Measured with the same
 kernel: owners **32778**, **32779** and **32780** all reach
 `subscribe rc=0` and send the three property requests, and none produces a
-reply byte. The owner id is not the gate. Do not spend another boot on
-owners or on the same property requests; the next hypothesis needs to
-explain why BATTMGR ignores well-formed GLINK requests from the AP.
+reply byte. The owner id is not the gate. `0545` logged every incoming GLINK DATA packet
+and found **zero** after the requests: the AP receives no BATTMGR DATA at
+all, so there is no reply to decode and no dropped reply to fix. The TX
+path, subscribe and intents are proven; the server is silent. Do not spend
+another boot on owners, property opcodes or reply routing without a new
+reason to expect a reply.
 
 ## Heat
 
