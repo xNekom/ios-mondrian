@@ -1,0 +1,21 @@
+xnu 0535: log remote GLINK INTENT messages
+
+0534 shows the PMIC channel has rcid 3 and remote_open 1, yet the property
+requests still find no remote TX intent. Log the first INTENT messages with
+their rcid and count so the next boot says whether the server grants intents
+and under which channel id. Instrumentation only, limited to 12 lines.
+
+--- a/bsd/dev/mondrian_glink.c
++++ b/bsd/dev/mondrian_glink.c
+@@ -337,6 +337,11 @@
+     case QCOM_GLINK_CLOSE_ACK:
+         break;
+     case QCOM_GLINK_INTENT: {
++        static unsigned intent_logs;
++        extern int printf(const char *, ...);
++        if (intent_logs++ < 12)
++            printf("GLINK INTENT rcid=%u count=%u lcid0=%u\n", param1,
++                param2, g->channel[0].lcid);
+         if (param2 > (g->rx.length - 8) / 8) return QcomGlinkCorrupt;
+         const uint32_t bytes = 8 + 8 * param2;
+         if (avail < bytes) return 0;
