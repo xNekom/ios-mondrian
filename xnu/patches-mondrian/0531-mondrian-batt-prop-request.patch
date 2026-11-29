@@ -1,0 +1,59 @@
+xnu 0531: request battery properties over PMIC_RTR_ADSP_APPS
+
+Linux qcom_battmgr.c defines the wire format: a 24-byte
+qcom_battmgr_property_request with header (owner 32778 BATTMGR, type 1
+PMIC_GLINK_REQ_RESP, opcode 0x30 BATTMGR_BAT_PROPERTY_GET), battery 0,
+property id and value 0. 0530 logs reply bytes as hex, so sending requests
+for BATT_CAPACITY (4), BATT_VOLT_NOW (7) and BATT_CURR_NOW (9) as soon as
+the channel comes up should show real charger values in the ring.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -531,11 +531,47 @@
+ /* 0527: probe pmic_glink on the same ADSP GLINK transport. */
+ static QcomGlinkChannel *adsp_pmic_ch;
+ 
++/* 0531: Linux qcom_battmgr request opcodes and property ids. */
++#define PMIC_OWNER_BATTMGR  32778u
++#define PMIC_REQ_RESP       1u
++#define BATTMGR_PROP_GET    0x30u
++#define BATT_CAPACITY       4u
++#define BATT_VOLT_NOW       7u
++#define BATT_CURR_NOW       9u
++
++static void
++adsp_pmic_request(uint32_t property)
++{
++	uint8_t request[24] = {0};
++	uint32_t words[6] = {
++	    PMIC_OWNER_BATTMGR, PMIC_REQ_RESP, BATTMGR_PROP_GET,
++	    0, property, 0
++	};
++
++	for (unsigned i = 0; i < 6; i++) {
++		request[i * 4 + 0] = (uint8_t)(words[i] & 0xffu);
++		request[i * 4 + 1] = (uint8_t)((words[i] >> 8) & 0xffu);
++		request[i * 4 + 2] = (uint8_t)((words[i] >> 16) & 0xffu);
++		request[i * 4 + 3] = (uint8_t)((words[i] >> 24) & 0xffu);
++	}
++	if (adsp_pmic_ch != NULL && adsp_pmic_ch->up) {
++		int rc = qcom_glink_send(&adsp_glink, adsp_pmic_ch, request,
++		    sizeof(request));
++
++		adsp_log("pmic glink prop %u request rc=%d", property, rc);
++	}
++}
++
+ static void
+ adsp_pmic_state(void *context, QcomGlinkChannel *channel, int up)
+ {
+ 	(void)context;
+ 	adsp_log("pmic glink %s %s", channel->name, up ? "up" : "down");
++	if (up) {
++		adsp_pmic_request(BATT_CAPACITY);
++		adsp_pmic_request(BATT_VOLT_NOW);
++		adsp_pmic_request(BATT_CURR_NOW);
++	}
+ }
+ 
+ static void
