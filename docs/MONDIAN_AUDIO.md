@@ -364,6 +364,16 @@ object 1) returns 0 and does not change that: the host needs something else
 before it publishes them globally. Inspecting the host's decision is the next
 step; the plug-in side is as complete as it can be made from the public API.
 
+Static pass on the shipped host (2026-11-30): the calls of
+`HALS_System::GetDeviceList` resolve to
+`HALS_System::_CopyDeviceManagerList` and
+`HALS_DeviceManager::CopyDeviceList(..., HALS_Client*)`, with
+`_GetVisibleTapList` and `HALS_ObjectMap::CopyObjectByObjectID` alongside.
+So the global list is built from device managers, then filtered per client;
+there is no plug-in property in that path to satisfy by changing the driver.
+Any further probe needs to observe the host's device-manager list at runtime,
+which this host cannot instrument without patching the dyld shared cache.
+
 **Measured 2026-11-28, negative result: setting the default by ID does not make
 CoreAudio open the device.** `probe11` called
 `AudioObjectSetPropertyData(kAudioHardwarePropertyDefaultOutputDevice, 41)`,
