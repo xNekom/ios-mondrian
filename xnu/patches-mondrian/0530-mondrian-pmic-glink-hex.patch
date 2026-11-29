@@ -1,0 +1,27 @@
+xnu 0530: log the first bytes of PMIC_RTR_ADSP_APPS packets
+
+0529 brought the channel up and saw 25 packets of 16 bytes. Linux's
+pmic_glink.h defines a 12-byte header (owner, type, opcode) with owner
+32778 for BATTMGR. Log the first 16 bytes as hex so the ADSP's handshake
+and any charger status reply can be identified before sending a request.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -544,7 +544,16 @@
+ {
+ 	(void)context;
+ 	(void)channel;
+-	adsp_log("pmic glink rx %u", length);
++	{
++		char hex[96];
++		unsigned n = 0, i;
++
++		for (i = 0; i < length && i < 16 && n + 4 < sizeof(hex); i++) {
++			n += snprintf(hex + n, sizeof(hex) - (size_t)n, "%02x ",
++			    data[i]);
++		}
++		adsp_log("pmic glink rx %u %s", length, hex);
++	}
+ }
+ 
+ static int
