@@ -231,3 +231,9 @@ branch = "feat/webkit-layer-probe"
 area = "gpu"
 verdict = "taken"
 note = "Measured: the benign probe injects without crashing WebContent, but neither syslog nor fd 2 reaches the ring and the kernel has no rd handler, so WebContent cannot be observed from inside; files deleted again."
+
+[[local]]
+branch = "feat/mondrian-camera-i2c-scan"
+area = "camera"
+verdict = "in-review"
+note = "Implement the si ring command as a bit-bang CCI I2C scan on the DT-named gpio110/111, 112/113 and 114/115 pads to find a camera sensor."

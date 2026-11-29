@@ -1,0 +1,196 @@
+xnu 0524: scan the camera CCI buses from the ring
+
+The live DTB has no sensor child under qcom,cci0@ac15000, so there is no
+I2C address to bind a driver to. It does name the pads: cci0_active uses
+gpio110/111, cci1_active gpio112/113, cci2_active gpio114/115. Implement
+"si [bus]" as a bit-bang I2C address scan on those pads using the TLMM
+helpers exported by mondrian_touch.c, mapped once on first use. The kernel
+side of si/sr/sw has never existed, so every host query answers "no answer".
+
+A responded address gives a sensor identity to bind; an empty scan on all
+three buses closes the camera path at the hardware level. sr/sw stay absent
+until a device answers.
+
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2345,6 +2345,170 @@
+ 	printf("%s", out);
+ }
+ 
++/*
++ * 0524: bit-bang I2C on the CCI camera pins. The live DT has no sensor
++ * child under qcom,cci0@ac15000, but it does name the pads: cci0_active
++ * uses gpio110/111, cci1_active gpio112/113 and cci2_active gpio114/115.
++ * "si [bus]" scans 0x08..0x77 on one bus. Pages are mapped once on first
++ * use; sr/sw stay unimplemented until a device actually answers.
++ */
++#define CAM_TLMM_BASE       0x0f100000UL
++#define CAM_TLMM_PAGE       0x1000UL
++#define CAM_TLMM_CFG        0x0
++#define CAM_TLMM_IN_OUT     0x4
++#define CAM_TLMM_FUNC_GPIO  0
++#define CAM_TLMM_PULL_UP    3
++#define CAM_TLMM_DRIVE_2MA  0
++#define CAM_BIT_NS          5000
++
++extern uint64_t ml_get_timebase(void);
++extern uint32_t mondrian_tlmm_read(vm_offset_t page, uint32_t off);
++extern void mondrian_tlmm_write(vm_offset_t page, uint32_t off, uint32_t value);
++extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
++    uint32_t drive, int output);
++
++static void
++cam_delay(void)
++{
++	uint64_t ticks = (CAM_BIT_NS * (uint64_t)ml_get_timebase() + 999999999ULL)
++	    / 1000000000ULL;
++	uint64_t start = mach_absolute_time();
++
++	if (ticks == 0)
++		ticks = 1;
++	while (mach_absolute_time() - start < ticks)
++		;
++}
++
++static int
++cam_level(vm_offset_t page)
++{
++	return (int)(mondrian_tlmm_read(page, CAM_TLMM_IN_OUT) & 1U);
++}
++
++static void
++cam_low(vm_offset_t page)
++{
++	mondrian_tlmm_write(page, CAM_TLMM_IN_OUT, 0);
++	mondrian_tlmm_write(page, CAM_TLMM_CFG,
++	    mondrian_tlmm_cfg(CAM_TLMM_FUNC_GPIO, CAM_TLMM_PULL_UP,
++	    CAM_TLMM_DRIVE_2MA, 1));
++}
++
++static void
++cam_release(vm_offset_t page)
++{
++	mondrian_tlmm_write(page, CAM_TLMM_CFG,
++	    mondrian_tlmm_cfg(CAM_TLMM_FUNC_GPIO, CAM_TLMM_PULL_UP,
++	    CAM_TLMM_DRIVE_2MA, 0));
++	mondrian_tlmm_write(page, CAM_TLMM_IN_OUT, 2);
++}
++
++static int
++cam_scl_high(vm_offset_t scl)
++{
++	unsigned i;
++
++	cam_release(scl);
++	for (i = 0; i < 100 && cam_level(scl) == 0; i++)
++		cam_delay();
++	return i < 100 ? 0 : -1;
++}
++
++static int
++cam_probe_addr(vm_offset_t sda, vm_offset_t scl, unsigned addr)
++{
++	unsigned bit;
++	int ack;
++
++	cam_release(sda);
++	cam_delay();
++	if (cam_scl_high(scl) != 0)
++		return -1;
++	cam_delay();
++	cam_low(sda);                   /* START: SDA falls while SCL is high */
++	cam_delay();
++	cam_low(scl);
++	cam_delay();
++	for (bit = 0; bit < 8; bit++) {
++		if ((addr & (0x80U >> bit)) != 0)
++			cam_release(sda);
++		else
++			cam_low(sda);
++		cam_delay();
++		if (cam_scl_high(scl) != 0)
++			return -1;
++		cam_delay();
++		cam_low(scl);
++		cam_delay();
++	}
++	cam_release(sda);               /* 9th clock: read ACK */
++	cam_delay();
++	if (cam_scl_high(scl) != 0)
++		return -1;
++	cam_delay();
++	ack = cam_level(sda);
++	cam_low(scl);
++	cam_delay();
++	cam_low(sda);                   /* STOP */
++	cam_delay();
++	(void)cam_scl_high(scl);
++	cam_delay();
++	cam_release(sda);
++	cam_delay();
++	return ack == 0 ? 1 : 0;
++}
++
++static void
++ud_cmd_i2c(socket_t so, struct sockaddr_in *to, const char *line)
++{
++	static vm_offset_t pages[3][2];
++	uint32_t bus = 0;
++	const char *p;
++	char out[512];
++	int n, found = 0;
++	unsigned addr;
++
++	p = ud_cmd_num(line + 2, &bus);
++	if (bus > 2) {
++		(void)snprintf(out, sizeof(out), "si bad bus %u\n", bus);
++		ud_cmd_send(so, to, out, strlen(out));
++		return;
++	}
++	if (pages[bus][0] == 0) {
++		uint32_t gpio = (uint32_t)(110 + bus * 2);
++
++		pages[bus][0] = ml_io_map(CAM_TLMM_BASE +
++		    CAM_TLMM_PAGE * gpio, CAM_TLMM_PAGE);
++		pages[bus][1] = ml_io_map(CAM_TLMM_BASE +
++		    CAM_TLMM_PAGE * (gpio + 1), CAM_TLMM_PAGE);
++	}
++	if (pages[bus][0] == 0 || pages[bus][1] == 0) {
++		(void)snprintf(out, sizeof(out), "si %u map failed\n", bus);
++		ud_cmd_send(so, to, out, strlen(out));
++		return;
++	}
++	n = snprintf(out, sizeof(out), "si bus %u gpio %u/%u:", bus,
++	    110 + bus * 2, 111 + bus * 2);
++	for (addr = 0x08; addr < 0x78; addr++) {
++		int rc = cam_probe_addr(pages[bus][0], pages[bus][1], addr);
++
++		if (rc < 0) {
++			n += snprintf(out + n, sizeof(out) - (size_t)n,
++			    " stretch@%02x", addr);
++			break;
++		}
++		if (rc == 1 && n + 12 < (int)sizeof(out)) {
++			n += snprintf(out + n, sizeof(out) - (size_t)n,
++			    " %02x", addr);
++			found++;
++		}
++	}
++	n += snprintf(out + n, sizeof(out) - (size_t)n, " found=%d\n", found);
++	ud_cmd_send(so, to, out, (size_t)n);
++	printf("%s", out);
++}
++
+ /* "spmimap [first [count]]" logs the arbiter's APID map to the ring. */
+ static void
+ ud_cmd_spmimap(socket_t so, struct sockaddr_in *to, const char *line)
+@@ -2905,6 +3069,9 @@
+ 				ud_cmd_burn(so, peer, cmd);
+ 			} else if (strncmp(cmd, "spmimap", 7) == 0) {
+ 				ud_cmd_spmimap(so, peer, cmd);
++			} else if (strncmp(cmd, "si ", 3) == 0 ||
++			    strcmp(cmd, "si") == 0) {
++				ud_cmd_i2c(so, peer, cmd);
+ 			} else if (strcmp(cmd, "haps") == 0 ||
+ 			    strcmp(cmd, "hapb") == 0 ||
+ 			    strncmp(cmd, "hapb ", 5) == 0 ||
