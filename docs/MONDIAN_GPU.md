@@ -2033,6 +2033,24 @@ for driving Safari: `mondrian-open` with an `http://` URL goes through
 `openApplicationWithBundleID:` answers 0 and launches nothing -- the URL path is
 the reliable one.
 
+**Measured 2026-11-29: writing the preference directly does not avoid the
+WebContent crash.** `/var/mobile/Library/Preferences/com.apple.mobilesafari.plist`
+was written from the host with
+`WebKitExperimentalUseGPUProcessForDOMRenderingEnabled = false` (264 bytes,
+delivered in full) and the phone rebooted. WebContent still dies at startup:
+
+    exec com.apple.WebKit.WebContent
+    CRASH com.apple.WebKit[248] sig 11 pc 0x1bea3a5e4 lr 0x1cc143a74
+    CRASH com.apple.WebKit map (far inside) 0x16aee4000-0x16e6e8000 prot 0/7 tag 30
+    exit com.apple.WebKit[248] status 0xb
+
+No `w30r` surface appears, but that is because WebContent never gets far enough
+to create one, not because the 8-bit path was selected. The crash frames do not
+symbolize cleanly with the dyld symbols cache (deltas in the MB range), so the
+caller stays unnamed. The file was deleted again after the boot. Do not repeat
+the preference write or the exec-time flag injection: both are measured, and
+the blocker is WebContent's own startup crash.
+
 
 ### A warm reboot can leave the boot core unstarted
 

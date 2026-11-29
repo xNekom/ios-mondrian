@@ -213,3 +213,9 @@ branch = "feat/mondrian-venus-stride"
 area = "video"
 verdict = "taken"
 note = "Measured after recovery: donor-aligned stride sends fmt=2 and a 38949-byte frame, but all seven raw buffers still return data=0."
+
+[[local]]
+branch = "feat/safari-pref-dom-rendering"
+area = "gpu"
+verdict = "taken"
+note = "Measured: writing the preference plist directly still leaves WebContent crashing at startup with SIG 11 before any surface; the file was deleted again."
