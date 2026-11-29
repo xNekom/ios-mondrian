@@ -86,8 +86,16 @@ the driver sends; video output is still not produced by this port. Do not
 repeat the mapping, re-queue, format or sample probes: all are measured.
 
 `0523` changes the second word of `PROP_LINEAR_STRIDE` from `0x00800040` to
-`0x00800080` (both words donor-aligned). It builds and all 514 patches apply,
-but it is **unmeasured**: that cycle lost fastboot and the device stopped
-answering the USB ring (`pos` times out), so reaching the next answer needs
-a physical power + volume-down recovery. Do not treat this patch as proven
-until a boot reports the ring banner again.
+`0x00800080` (both words donor-aligned). The first cycle lost fastboot and
+needed a physical power + volume-down recovery; a later boot answered with
+the new kernel (`Darwin Kernel Version 22.6.0: Sat Nov 28 23:23:10 CET 2026`):
+
+    MONDRIAN VENUS: V19 props: 128x128, 6 DPB + 6 raw fmt=2
+    MONDRIAN VENUS: bitstream 38949 bytes loaded
+    MONDRIAN VENUS: HFI buffer type=2 index=0..5 size=262144 data=0 flags=0x0
+    MONDRIAN VENUS: pas shutdown(9) -> rc=0
+
+Still zero raw buffers with `data!=0`. The donor-aligned stride is not the
+gate either. Every short lead on this path is now measured negative (mapping,
+re-queue, color enum, sample, stride); do not spend another boot on Venus
+without a new hypothesis from the firmware's own response words.

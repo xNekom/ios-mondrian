@@ -211,5 +211,5 @@ note = "Measured: the 60-frame sample (38949 bytes) loads and queues but all sev
 [[local]]
 branch = "feat/mondrian-venus-stride"
 area = "video"
-verdict = "in-review"
-note = "Built but not measured: the cycle lost fastboot and the device stopped answering the ring; recovery needs physical power + volume down. Do not promote until a boot answers."
+verdict = "taken"
+note = "Measured after recovery: donor-aligned stride sends fmt=2 and a 38949-byte frame, but all seven raw buffers still return data=0."
