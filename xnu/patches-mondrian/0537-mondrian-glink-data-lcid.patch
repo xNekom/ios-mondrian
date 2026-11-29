@@ -1,0 +1,19 @@
+xnu 0537: match incoming GLINK DATA by local channel id too
+
+0536 made the battery requests leave the AP, but no BATTMGR reply arrives:
+handle_data() only looks up channels by rcid, while the PMIC server tags
+the packets it sends with our local channel id (measured for INTENT in
+0535). Fall back to by_lcid for DATA so the replies reach the PMIC client
+callback, which logs their bytes.
+
+--- a/bsd/dev/mondrian_glink.c
++++ b/bsd/dev/mondrian_glink.c
+@@ -207,6 +207,8 @@
+     if (chunk > g->rx.length || align8(16 + chunk) < chunk) return QcomGlinkCorrupt;
+     if (avail < 16 + chunk) return 0;  /* not all there yet */
+     QcomGlinkChannel *c = by_rcid(g, rcid);
++    /* 0537: the PMIC server also tags DATA with our local channel id. */
++    if (!c) c = by_lcid(g, rcid);
+     const unsigned index = liid - 1;
+     if (!c || !liid || index >= c->intent_count || !c->local[index].advertised) {
+         g->dropped++;
