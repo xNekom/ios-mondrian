@@ -219,3 +219,9 @@ branch = "feat/safari-pref-dom-rendering"
 area = "gpu"
 verdict = "taken"
 note = "Measured: writing the preference plist directly still leaves WebContent crashing at startup with SIG 11 before any surface; the file was deleted again."
+
+[[local]]
+branch = "feat/webcontent-no-color-hook"
+area = "gpu"
+verdict = "taken"
+note = "Measured: without /private/var/vm/mondrian-webkit-color.dylib WebContent execs and stays alive; the injected hook caused the SIG 11. Keep the file off the device."

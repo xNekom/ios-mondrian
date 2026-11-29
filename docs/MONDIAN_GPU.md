@@ -2051,6 +2051,22 @@ caller stays unnamed. The file was deleted again after the boot. Do not repeat
 the preference write or the exec-time flag injection: both are measured, and
 the blocker is WebContent's own startup crash.
 
+**Measured 2026-11-29: that startup crash is caused by the injected 8-bit
+colour hook.** Deleting `/private/var/vm/mondrian-webkit-color.dylib` removes
+the `MONDRIAN HOOK: WebContent gets the 8-bit colour hook` line, and the next
+boot with the same kernel shows:
+
+    exec com.apple.WebKit.WebContent
+    (no CRASH com.apple.WebKit, no exit com.apple.WebKit)
+
+WebContent stays alive, so the SIG 11 above was not a WebKit-on-this-port
+defect: it was the injected dylib. Keep that file off the device; `0513` only
+injects it when present, so no kernel change is needed. `mondrian-open` with
+the local `http://192.168.7.1:8000/` page still produced no `w30r` surface and
+no WebContent surface line, so removing the hook fixes the crash but does not
+by itself paint the page. The colour hook is not the lever for Safari's black
+page; do not reinstall it as a "fix".
+
 
 ### A warm reboot can leave the boot core unstarted
 
