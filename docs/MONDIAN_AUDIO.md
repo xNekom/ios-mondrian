@@ -374,6 +374,14 @@ there is no plug-in property in that path to satisfy by changing the driver.
 Any further probe needs to observe the host's device-manager list at runtime,
 which this host cannot instrument without patching the dyld shared cache.
 
+A 2026-11-30 attempt scheduled the query on mediaserverd's main runloop 30 s
+in (`CFRunLoopTimer`) and also logged from the injected pthread after a 30 s
+sleep. The ring shows hundreds of `main timer scheduled` and `thread start`
+lines but neither callout ever logged a device-list result: mediaserverd
+relaunches constantly under this hook, so the delay never completes in one
+process. The timer code in `tools/mondrian-audio-route.c` is unverified; do
+not treat it as a working probe.
+
 **Measured 2026-11-28, negative result: setting the default by ID does not make
 CoreAudio open the device.** `probe11` called
 `AudioObjectSetPropertyData(kAudioHardwarePropertyDefaultOutputDevice, 41)`,
