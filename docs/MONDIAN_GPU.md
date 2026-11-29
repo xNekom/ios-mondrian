@@ -2079,6 +2079,16 @@ so instrumenting WebKit drawing entry points through an injected dylib is a
 dead end. Both files were deleted again and the default state is WebContent
 without the hook; do not repeat this probe.
 
+The kernel side already has the instrumentation: `MondrianSurface.cpp` logs
+every `IOSurfaceRootUserClient::create` with `proc_selfname` (32 bytes), with
+no size filter on that line. Across a boot in which WebContent execs and stays
+alive, the create labels are only `backboardd` (3), `SpringBoard` (386),
+`CollectionsPoster` (19), `mediaserverd` (14) and `Spotlight` (8); there are
+**zero** create lines from WebKit. Adding the caller pid would not change the
+answer, so no kernel rebuild is warranted for this question. WebKit never
+reaches IOSurface creation; that decision is upstream of anything the kernel
+or an injected dylib can observe here.
+
 
 ### A warm reboot can leave the boot core unstarted
 
