@@ -1,0 +1,23 @@
+xnu 0536: match remote GLINK INTENT by local channel id
+
+0535 logged every INTENT from the ADSP as "rcid=2 count=1" while the PMIC
+channel has lcid 2 and rcid 3 from OPEN_ACK. by_rcid() therefore drops the
+intents and qcom_glink_send() has no TX intent for battery requests. Try
+by_lcid() first in the INTENT handler, falling back to by_rcid() for the
+existing adsp_apps traffic.
+
+--- a/bsd/dev/mondrian_glink.c
++++ b/bsd/dev/mondrian_glink.c
+@@ -345,7 +345,11 @@
+         if (param2 > (g->rx.length - 8) / 8) return QcomGlinkCorrupt;
+         const uint32_t bytes = 8 + 8 * param2;
+         if (avail < bytes) return 0;
+-        c = by_rcid(g, param1);
++        /* 0536: measured 2026-11-29, the PMIC server tags INTENT with
++         * our local channel id (2), not the id from its OPEN_ACK (3).
++         * Try both so the TX intent table is populated. */
++        c = by_lcid(g, param1);
++        if (!c) c = by_rcid(g, param1);
+         for (uint32_t i = 0; i < param2; ++i) {
+             uint8_t pair[8];
+             rx_peek(&g->rx, 8 + 8 * i, pair, 8);
