@@ -244,6 +244,14 @@ answer these packets. The remaining hypothesis is the client/owner id: the
 fixed 32778 is the server's id in its notifications; probe a different owner
 or the reply routing before trying more property opcodes.
 
+`0539`–`0541` made the owner selectable with the short `mbowner=N` boot arg
+(the long name does not fit the 607-byte line). Measured with the same
+kernel: owners **32778**, **32779** and **32780** all reach
+`subscribe rc=0` and send the three property requests, and none produces a
+reply byte. The owner id is not the gate. Do not spend another boot on
+owners or on the same property requests; the next hypothesis needs to
+explain why BATTMGR ignores well-formed GLINK requests from the AP.
+
 ## Heat
 
 **The heat is static, not load.** In the last two ring dumps the boot CPU's
