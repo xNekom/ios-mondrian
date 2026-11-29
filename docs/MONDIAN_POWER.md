@@ -213,6 +213,26 @@ What remains:
    protocol), which is the same piece `docs/MONDIAN_REFERENCE.md` lists as
    absent; nothing on the AP side substitutes for it.
 
+## The pmic_glink transport is live (2026-11-29)
+
+With `mondrianadsp=1` and `/private/var/vm/adsp.mbn` present, the ADSP boots
+and opens GLINK channels. `0528` logged the six names it asks for: `IPCRTR`,
+`pcie_drv`, `fastrpcglink-apps-dsp`, `LOOPBACK_CTL_LPASS`,
+`PMIC_RTR_ADSP_APPS` and `PMIC_LOGS_ADSP_APPS`. The charger channel is the
+fifth, not `pmic_glink`; `0529` serves that name and the ring shows:
+
+    MONDRIAN ADSP: pmic glink PMIC_RTR_ADSP_APPS up
+    MONDRIAN ADSP: pmic glink rx 16 0a 80 00 00 02 00 00 00 07 00 00 00 32 00 00 00
+
+The header decodes with Linux `pmic_glink.h`: owner `0x800a` = 32778
+(`PMIC_GLINK_OWNER_BATTMGR`), type `2` (`PMIC_GLINK_NOTIFY`), opcode `7`,
+then a 32-bit payload seen as `0x30`, `0x32` and `0x50`. So the transport and
+the battery notification stream work on this port; the AP was simply not
+serving the channel. No request has been sent yet, so the payload values and
+the charger status/voltage opcodes remain undecoded. Next step is to send a
+`PMIC_GLINK_REQ_RESP` header with a battery property opcode and read the
+reply. Do not repeat the channel-name or byte-log probes: both are measured.
+
 ## Heat
 
 **The heat is static, not load.** In the last two ring dumps the boot CPU's
