@@ -1,0 +1,30 @@
+xnu 0534: log the PMIC GLINK channel state at the end of the probe
+
+0533 records the remote channel id from OPEN_ACK but the property requests
+still cannot find a remote TX intent. Log the channel's rcid, remote_open
+flag and the pending property in the existing glink-done line so the next
+boot says whether the ACK/INTENT handshake completed. Instrumentation only.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1327,14 +1327,18 @@
+ 	}
+ 	adsp_log("glink done version=%d agreed=%d up=%d rx=%u tx=%u "
+ 	    "unknown=%u names=%s broken=%d spf=%u status=%u queries=%u "
+-	    "answers=%u errors=%u timeouts=%u",
++	    "answers=%u errors=%u timeouts=%u pmic_rcid=%u pmic_intents=%u "
++	    "pmic_pending=%d",
+ 	    adsp_glink.version_sent, adsp_glink.version_agreed,
+ 	    adsp_glink_ch != NULL ? adsp_glink_ch->up : 0,
+ 	    adsp_glink.rx_messages, adsp_glink.tx_messages,
+ 	    adsp_glink.unknown_opens, adsp_glink.unknown_names,
+ 	    adsp_glink.broken, adsp_spf.state,
+ 	    adsp_spf.last_status, adsp_spf.queries, adsp_spf.answers,
+-	    adsp_spf.errors, adsp_spf.timeouts);
++	    adsp_spf.errors, adsp_spf.timeouts,
++	    adsp_pmic_ch != NULL ? adsp_pmic_ch->rcid : 0,
++	    adsp_pmic_ch != NULL ? adsp_pmic_ch->remote_open : 0,
++	    pmic_pending);
+ }
+ 
+ static uint32_t
