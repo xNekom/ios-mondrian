@@ -1,0 +1,32 @@
+xnu 0544: inspect the raw buffer even when the HFI drain reports errors
+
+0543's check sits after the DRAIN_ERROR return, but the measured boot takes
+that branch ("V19 firmware rejected the decode buffers"). Capture the drain
+result, inspect the pixels first, then apply the error branch so the ring
+reports whether any decoded data landed on a rejected decode.
+
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -2810,10 +2810,7 @@
+         return -1;
+     }
+     venus_log("V19 frame queued data=%u from the second region", bytes);
+-    if (venus_hfi_decode_wait(6000) == VENUS_HFI_DRAIN_ERROR) {
+-        venus_log("V19 firmware rejected the decode buffers");
+-        return -1;
+-    }
++    rc = venus_hfi_decode_wait(6000);
+     {
+         /* 0543: check whether decoded pixels landed despite data=0. */
+         const uint8_t *raw = (const uint8_t *)venus_raw_va;
+@@ -2827,6 +2824,10 @@
+         venus_log("V21 raw bytes %02x %02x %02x %02x sum=%u nonzero=%u/4096",
+             raw[0], raw[1], raw[2], raw[3], sum, nonzero);
+     }
++    if (rc == VENUS_HFI_DRAIN_ERROR) {
++        venus_log("V19 firmware rejected the decode buffers");
++        return -1;
++    }
+     /*
+      * 0520: the first frame answers SETTINGS_CHANGE after it was queued and
+      * the raw port returns 0 with LAST/data=0. Re-queue the raw buffers and
