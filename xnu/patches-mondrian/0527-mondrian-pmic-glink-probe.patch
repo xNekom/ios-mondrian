@@ -1,0 +1,58 @@
+xnu 0527: probe pmic_glink on the ADSP GLINK transport
+
+The ADSP boots with mondrianadsp=1 and its GLINK channel "adsp_apps" is up.
+docs/MONDIAN_POWER.md places the battery charger behind qcom,pmic_glink on
+the ADSP's PMIC_RTR_ADSP_APPS rpmsg, but no AP-side client exists.
+
+Register a second GLINK channel named "pmic_glink" on the same transport
+with one 256-byte intent, and log state transitions and received lengths.
+An "up" line means the ADSP exposes the service and a charger protocol can
+be implemented; no answer closes this route. Instrumentation only: the
+existing adsp_apps channel and GPR traffic are untouched.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -528,6 +528,25 @@
+ 	    adsp_spf.last_status, adsp_spf.last_opcode);
+ }
+ 
++/* 0527: probe pmic_glink on the same ADSP GLINK transport. */
++static QcomGlinkChannel *adsp_pmic_ch;
++
++static void
++adsp_pmic_state(void *context, QcomGlinkChannel *channel, int up)
++{
++	(void)context;
++	adsp_log("pmic glink %s %s", channel->name, up ? "up" : "down");
++}
++
++static void
++adsp_pmic_receive(void *context, QcomGlinkChannel *channel,
++    const uint8_t *data, uint32_t length)
++{
++	(void)context;
++	(void)channel;
++	adsp_log("pmic glink rx %u", length);
++}
++
+ static int
+ adsp_glink_start(void)
+ {
+@@ -567,6 +586,17 @@
+ 		return -1;
+ 	}
+ 	gpr_spf_init(&adsp_spf, ADSP_GLINK_PORT, 8);
++	{
++		static uint8_t pmic_intent[256];
++		const QcomGlinkClient pmic_client = {
++		    adsp_pmic_state, adsp_pmic_receive
++		};
++
++		adsp_pmic_ch = qcom_glink_channel(&adsp_glink, "pmic_glink",
++		    sizeof(pmic_intent), 1, pmic_intent, &pmic_client, NULL, 1);
++		adsp_log("pmic_glink channel %s",
++		    adsp_pmic_ch != NULL ? "registered" : "failed");
++	}
+ 	adsp_log("glink desc=0x%x tx=0x%x size=0x%x; channel adsp_apps",
+ 	    desc, data, size);
+ 	return 0;
