@@ -1,0 +1,28 @@
+xnu 0541: declare pmic_owner before the subscribe probe
+
+0539 declared pmic_owner after adsp_pmic_subscribe(), which uses it, so the
+build fails with "use of undeclared identifier". Move the definition above
+that helper; no behaviour change.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -539,6 +539,9 @@
+ #define BATT_VOLT_NOW       7u
+ #define BATT_CURR_NOW       9u
+ 
++static uint32_t pmic_owner = PMIC_OWNER_BATTMGR;
++static int pmic_pending = -1;
++
+ /* Linux qcom_battmgr: subscribe with a NOTIFY header before properties. */
+ static void
+ adsp_pmic_subscribe(void)
+@@ -554,9 +557,6 @@
+ 	adsp_log("pmic glink subscribe rc=%d owner=%u", rc, pmic_owner);
+ }
+ 
+-static int pmic_pending = -1;
+-static uint32_t pmic_owner = PMIC_OWNER_BATTMGR;
+-
+ static int
+ adsp_pmic_request(uint32_t property)
+ {
