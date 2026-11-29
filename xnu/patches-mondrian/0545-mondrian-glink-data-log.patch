@@ -1,0 +1,24 @@
+xnu 0545: log incoming GLINK DATA routing
+
+0531-0540 proved the PMIC requests leave the AP but no reply bytes appear.
+Log the first 16 incoming DATA packets with command, channel id, intent id,
+size and matched channel name, so the next boot says whether BATTMGR replies
+arrive at all and whether they are dropped by intent/routing checks.
+
+--- a/bsd/dev/mondrian_glink.c
++++ b/bsd/dev/mondrian_glink.c
+@@ -209,6 +209,14 @@
+     QcomGlinkChannel *c = by_rcid(g, rcid);
+     /* 0537: the PMIC server also tags DATA with our local channel id. */
+     if (!c) c = by_lcid(g, rcid);
++    {
++        static unsigned data_logs;
++        extern int printf(const char *, ...);
++        if (data_logs++ < 16)
++            printf("GLINK DATA cmd=%u id=%u liid=%u chunk=%u left=%u "
++                "ch=%s\n", cmd, rcid, liid, chunk, left,
++                c != NULL ? c->name : "none");
++    }
+     const unsigned index = liid - 1;
+     if (!c || !liid || index >= c->intent_count || !c->local[index].advertised) {
+         g->dropped++;
