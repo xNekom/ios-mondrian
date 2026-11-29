@@ -263,7 +263,9 @@ the first 512 KiB (ath11k's `sbl_size`) to BHI. Measured 2026-11-26:
   through the already-mapped AHB window, and `W6 BHI status=0x0 errcode=0x0
   polls=10000`. The register is fuse-backed from the AP's point of view, so
   writing the stock value is not the missing platform input. Do not spend
-  another boot on this strap.
+  another boot on this strap. A web search on 2026-11-30 (QCA6490/csn2 PBL
+  authentication) found only vendor driver trees and generic QCS6490 pages,
+  no description of that input.
 - BHI, per Linux `drivers/bus/mhi/host/boot.c`: the block is at
   `BAR0 + BHIOFF` (`BHIOFF` read from `BAR0+0x28`, `0x100` on this family), so
   doorbell `+0x18`, `EXECENV +0x28`, `STATUS +0x2c`, `ERRCODE +0x30`. BHI only
