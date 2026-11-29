@@ -1,0 +1,28 @@
+xnu 0543: inspect the raw buffer after the first decode
+
+0542's check sat after 0520's second decode, which this series does not
+reach. Put the same 4 KiB sum/nonzero inspection immediately after the
+first decode wait so it runs on every boot that reaches the data path.
+
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -2814,6 +2814,19 @@
+         venus_log("V19 firmware rejected the decode buffers");
+         return -1;
+     }
++    {
++        /* 0543: check whether decoded pixels landed despite data=0. */
++        const uint8_t *raw = (const uint8_t *)venus_raw_va;
++        uint32_t sum = 0, nonzero = 0;
++
++        for (unsigned i = 0; i < 4096; i++) {
++            sum += raw[i];
++            if (raw[i] != 0)
++                nonzero++;
++        }
++        venus_log("V21 raw bytes %02x %02x %02x %02x sum=%u nonzero=%u/4096",
++            raw[0], raw[1], raw[2], raw[3], sum, nonzero);
++    }
+     /*
+      * 0520: the first frame answers SETTINGS_CHANGE after it was queued and
+      * the raw port returns 0 with LAST/data=0. Re-queue the raw buffers and
