@@ -1,0 +1,30 @@
+xnu 0542: check whether decoded pixels landed despite data=0
+
+Every HFI raw buffer comes back with data=0, but that field may be reported
+differently by this firmware. Sum and count the first 4 KiB of the raw VA
+after the second decode: if non-zero, the decode succeeded and only the
+buffer-size reporting needs fixing; if zero, the firmware really produced
+no output.
+
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -2839,6 +2839,19 @@
+         venus_log("V20 second decode rejected");
+         return -1;
+     }
++    {
++        /* 0542: HFI reports data=0; check whether pixels landed anyway. */
++        const uint8_t *raw = (const uint8_t *)venus_raw_va;
++        uint32_t sum = 0, nonzero = 0;
++
++        for (unsigned i = 0; i < 4096; i++) {
++            sum += raw[i];
++            if (raw[i] != 0)
++                nonzero++;
++        }
++        venus_log("V21 raw bytes %02x %02x %02x %02x sum=%u nonzero=%u/4096",
++            raw[0], raw[1], raw[2], raw[3], sum, nonzero);
++    }
+     return 0;
+ }
+ 
