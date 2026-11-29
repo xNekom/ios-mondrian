@@ -1,0 +1,20 @@
+xnu 0529: serve the ADSP's PMIC_RTR_ADSP_APPS GLINK channel
+
+0528 logged the six unserved remote opens: IPCRTR, pcie_drv,
+fastrpcglink-apps-dsp, LOOPBACK_CTL_LPASS, PMIC_RTR_ADSP_APPS and
+PMIC_LOGS_ADSP_APPS. docs/MONDIAN_POWER.md places the battery charger
+behind pmic_glink on the ADSP's PMIC_RTR_ADSP_APPS rpmsg, so the channel
+name the probe registered ("pmic_glink") was wrong. Serve the name the ADSP
+actually opens; a state "up" means the charger protocol can be implemented.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -592,7 +592,7 @@
+ 		    adsp_pmic_state, adsp_pmic_receive
+ 		};
+ 
+-		adsp_pmic_ch = qcom_glink_channel(&adsp_glink, "pmic_glink",
++		adsp_pmic_ch = qcom_glink_channel(&adsp_glink, "PMIC_RTR_ADSP_APPS",
+ 		    sizeof(pmic_intent), 1, pmic_intent, &pmic_client, NULL, 1);
+ 		adsp_log("pmic_glink channel %s",
+ 		    adsp_pmic_ch != NULL ? "registered" : "failed");
