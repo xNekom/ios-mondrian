@@ -229,5 +229,5 @@ note = "Measured: without /private/var/vm/mondrian-webkit-color.dylib WebContent
 [[local]]
 branch = "feat/webkit-layer-probe"
 area = "gpu"
-verdict = "in-review"
-note = "Replace the crashing colour hook with a minimal CALayer setContents logger in the same injection slot to find where WebKit page content stops."
+verdict = "taken"
+note = "Measured: the benign probe injects without crashing WebContent, but neither syslog nor fd 2 reaches the ring and the kernel has no rd handler, so WebContent cannot be observed from inside; files deleted again."

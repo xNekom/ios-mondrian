@@ -2067,6 +2067,18 @@ no WebContent surface line, so removing the hook fixes the crash but does not
 by itself paint the page. The colour hook is not the lever for Safari's black
 page; do not reinstall it as a "fix".
 
+A minimal probe (`tools/mondrian-webkit-probe.m`) was built into the same
+injection slot to find where page content stops. Measured 2026-11-29: the
+kernel logs `MONDRIAN HOOK: WebContent gets the 8-bit colour hook` and
+WebContent runs without the SIG 11, so the slot itself is fine. But none of
+the probe's lines reach the console ring: neither `syslog(5, ...)` nor
+`write(STDERR_FILENO, ...)`, and the kernel has no `rd` handler to read back
+the probe's `/private/var/tmp/wkprobe.log` (the ring answers `no answer`).
+There is no usable observation channel from inside WebContent on this port,
+so instrumenting WebKit drawing entry points through an injected dylib is a
+dead end. Both files were deleted again and the default state is WebContent
+without the hook; do not repeat this probe.
+
 
 ### A warm reboot can leave the boot core unstarted
 
