@@ -1,0 +1,21 @@
+xnu 0540: short mbowner=N alias for the BATTMGR request owner
+
+0539's mondrianbattowner= name does not fit the 607-byte command line
+alongside mondrianadsp=1 (589 bytes base). Accept mbowner=N as a short
+alias so different client ids can be tested without a rebuild.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1591,8 +1591,10 @@
+ 	{
+ 		int owner = 0;
+ 
+-		if (PE_parse_boot_argn("mondrianbattowner", &owner,
+-		    sizeof(owner)) && owner > 0 && owner <= 0xffff) {
++		if ((PE_parse_boot_argn("mondrianbattowner", &owner,
++		    sizeof(owner)) ||
++		    PE_parse_boot_argn("mbowner", &owner, sizeof(owner))) &&
++		    owner > 0 && owner <= 0xffff) {
+ 			pmic_owner = (uint32_t)owner;
+ 		}
+ 	}
