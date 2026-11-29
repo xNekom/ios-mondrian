@@ -1,0 +1,65 @@
+xnu 0532: retry battery property requests after GLINK TX opens
+
+0531's requests all returned QcomGlinkAgain (-1): the channel had just
+come up and the intents/FIFO room were not available yet. Queue the first
+property in the state callback and retry it from adsp_glink_run after each
+poll, advancing capacity -> voltage -> current only on QcomGlinkOk. Reply
+bytes are already logged by 0530, so the ring can decode the values.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -539,7 +539,9 @@
+ #define BATT_VOLT_NOW       7u
+ #define BATT_CURR_NOW       9u
+ 
+-static void
++static int pmic_pending = -1;
++
++static int
+ adsp_pmic_request(uint32_t property)
+ {
+ 	uint8_t request[24] = {0};
+@@ -558,8 +560,12 @@
+ 		int rc = qcom_glink_send(&adsp_glink, adsp_pmic_ch, request,
+ 		    sizeof(request));
+ 
+-		adsp_log("pmic glink prop %u request rc=%d", property, rc);
++		if (rc == QcomGlinkOk) {
++			adsp_log("pmic glink prop %u request sent", property);
++		}
++		return rc;
+ 	}
++	return QcomGlinkNotOpen;
+ }
+ 
+ static void
+@@ -568,9 +574,7 @@
+ 	(void)context;
+ 	adsp_log("pmic glink %s %s", channel->name, up ? "up" : "down");
+ 	if (up) {
+-		adsp_pmic_request(BATT_CAPACITY);
+-		adsp_pmic_request(BATT_VOLT_NOW);
+-		adsp_pmic_request(BATT_CURR_NOW);
++		pmic_pending = (int)BATT_CAPACITY;
+ 	}
+ }
+ 
+@@ -1273,6 +1277,18 @@
+ 			    ADSP_GLINK_RX, data, bytes);
+ 		}
+ 		(void)qcom_glink_poll(&adsp_glink);
++		if (pmic_pending >= 0 && adsp_pmic_ch != NULL &&
++		    adsp_pmic_ch->up) {
++			if (adsp_pmic_request((uint32_t)pmic_pending) ==
++			    QcomGlinkOk) {
++				if (pmic_pending == (int)BATT_CAPACITY)
++					pmic_pending = (int)BATT_VOLT_NOW;
++				else if (pmic_pending == (int)BATT_VOLT_NOW)
++					pmic_pending = (int)BATT_CURR_NOW;
++				else
++					pmic_pending = -1;
++			}
++		}
+ 		if (adsp_glink_ch != NULL && adsp_glink_ch->up) {
+ 			if (adsp_glink_pkt_len == 0 && adsp_spf.state == SpfIdle) {
+ 				adsp_glink_pkt_len = gpr_spf_next(&adsp_spf,
