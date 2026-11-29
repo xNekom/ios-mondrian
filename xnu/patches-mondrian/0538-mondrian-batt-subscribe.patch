@@ -1,0 +1,40 @@
+xnu 0538: subscribe to BATTMGR notifications before property requests
+
+Linux qcom_battmgr.c enables the service with a 12-byte header-only request
+(owner BATTMGR, type 2 PMIC_GLINK_NOTIFY, opcode 4 REQUEST_NOTIFICATION).
+0537 gets the property requests out but the server sends no reply; try the
+documented subscribe step first, then run the same capacity/voltage/current
+requests. Reply bytes are still logged by 0530.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -539,6 +539,21 @@
+ #define BATT_VOLT_NOW       7u
+ #define BATT_CURR_NOW       9u
+ 
++/* Linux qcom_battmgr: subscribe with a NOTIFY header before properties. */
++static void
++adsp_pmic_subscribe(void)
++{
++	uint8_t request[12] = {0x0a, 0x80, 0x00, 0x00,
++	    0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00};
++	int rc = QcomGlinkNotOpen;
++
++	if (adsp_pmic_ch != NULL && adsp_pmic_ch->up) {
++		rc = qcom_glink_send(&adsp_glink, adsp_pmic_ch, request,
++		    sizeof(request));
++	}
++	adsp_log("pmic glink subscribe rc=%d", rc);
++}
++
+ static int pmic_pending = -1;
+ 
+ static int
+@@ -574,6 +589,7 @@
+ 	(void)context;
+ 	adsp_log("pmic glink %s %s", channel->name, up ? "up" : "down");
+ 	if (up) {
++		adsp_pmic_subscribe();
+ 		pmic_pending = (int)BATT_CAPACITY;
+ 	}
+ }
