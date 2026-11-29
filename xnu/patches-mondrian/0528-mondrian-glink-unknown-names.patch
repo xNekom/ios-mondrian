@@ -1,0 +1,27 @@
+xnu 0528: log GLINK channel names the ADSP opens that we do not serve
+
+0527 registered "pmic_glink" on the ADSP transport but the remote never
+opened it, and the existing glink-done line reports unknown=6 without
+saying which names those opens used. qcom_glink already collects them in
+g->unknown_names. Print that string in the same line so the next boot names
+the remote service, if any. Instrumentation only.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1265,12 +1265,13 @@
+ 		delay(10000);
+ 	}
+ 	adsp_log("glink done version=%d agreed=%d up=%d rx=%u tx=%u "
+-	    "unknown=%u broken=%d spf=%u status=%u queries=%u answers=%u "
+-	    "errors=%u timeouts=%u",
++	    "unknown=%u names=%s broken=%d spf=%u status=%u queries=%u "
++	    "answers=%u errors=%u timeouts=%u",
+ 	    adsp_glink.version_sent, adsp_glink.version_agreed,
+ 	    adsp_glink_ch != NULL ? adsp_glink_ch->up : 0,
+ 	    adsp_glink.rx_messages, adsp_glink.tx_messages,
+-	    adsp_glink.unknown_opens, adsp_glink.broken, adsp_spf.state,
++	    adsp_glink.unknown_opens, adsp_glink.unknown_names,
++	    adsp_glink.broken, adsp_spf.state,
+ 	    adsp_spf.last_status, adsp_spf.queries, adsp_spf.answers,
+ 	    adsp_spf.errors, adsp_spf.timeouts);
+ }
