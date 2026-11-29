@@ -235,5 +235,5 @@ note = "Measured: the benign probe injects without crashing WebContent, but neit
 [[local]]
 branch = "feat/mondrian-camera-i2c-scan"
 area = "camera"
-verdict = "in-review"
-note = "Implement the si ring command as a bit-bang CCI I2C scan on the DT-named gpio110/111, 112/113 and 114/115 pads to find a camera sensor."
+verdict = "taken"
+note = "Measured: GDSC powers on and CCI branches enable, but all three buses give stretch@08 found=0 with either pin order; no sensor answers."
