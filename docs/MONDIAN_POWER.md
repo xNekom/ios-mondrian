@@ -233,6 +233,17 @@ the charger status/voltage opcodes remain undecoded. Next step is to send a
 `PMIC_GLINK_REQ_RESP` header with a battery property opcode and read the
 reply. Do not repeat the channel-name or byte-log probes: both are measured.
 
+`0531`–`0538` sent the documented requests: a `PMIC_GLINK_NOTIFY` subscribe
+(opcode 4) and `BATTMGR_BAT_PROPERTY_GET` (opcode `0x30`) for capacity (4),
+voltage (7) and current (9), with owner 32778. `0536`/`0537` were needed to
+match the server's INTENT and DATA packets by our local channel id; after
+those fixes the ring shows `pmic glink subscribe rc=0` followed by the three
+`prop N request sent` lines. No reply bytes appear, even with the subscribe
+step first. The channel, intents and TX path work, but BATTMGR does not
+answer these packets. The remaining hypothesis is the client/owner id: the
+fixed 32778 is the server's id in its notifications; probe a different owner
+or the reply routing before trying more property opcodes.
+
 ## Heat
 
 **The heat is static, not load.** In the last two ring dumps the boot CPU's
