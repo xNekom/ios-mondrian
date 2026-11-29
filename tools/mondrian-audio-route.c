@@ -51,6 +51,55 @@ static get_size_fn get_size;
 static get_data_fn get_data;
 static set_data_fn set_data;
 
+/* 0546: ask on the main runloop, 30 s in, rather than from an early pthread. */
+static void
+mondrian_runloop_query(CFRunLoopTimerRef timer, void *context)
+{
+	struct audio_property_address devs = {
+		kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, 0
+	};
+	struct audio_property_address owned = {
+		kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, 0
+	};
+	uint32_t ndev = 0, nowned = 0;
+	OSStatus e1, e2;
+
+	(void)timer;
+	(void)context;
+	if (get_size == NULL) {
+		void *handle = dlopen(
+		    "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
+		    RTLD_LAZY);
+
+		get_size = (get_size_fn)dlsym(handle != NULL ? handle :
+		    RTLD_DEFAULT, "AudioObjectGetPropertyDataSize");
+	}
+	if (get_size == NULL) {
+		printf("MONDRIAN ROUTE: main query has no size symbol\n");
+		return;
+	}
+	e1 = get_size(kAudioObjectSystemObject, &devs, 0, NULL, &ndev);
+	e2 = get_size(kAudioObjectSystemObject, &owned, 0, NULL, &nowned);
+	printf("MONDRIAN ROUTE: main dev#=%u err=%d owned=%u err=%d\n",
+	    (unsigned)ndev, (int)e1, (unsigned)nowned, (int)e2);
+}
+
+static void
+mondrian_schedule_main_query(void)
+{
+	CFRunLoopTimerContext context = {0, NULL, NULL, NULL, NULL};
+	CFRunLoopTimerRef timer = CFRunLoopTimerCreate(kCFAllocatorDefault,
+	    CFAbsoluteTimeGetCurrent() + 30.0, 0, 0, 0,
+	    mondrian_runloop_query, &context);
+
+	if (timer != NULL) {
+		CFRunLoopAddTimer(CFRunLoopGetMain(), timer,
+		    kCFRunLoopDefaultMode);
+		CFRelease(timer);
+	}
+	printf("MONDRIAN ROUTE: main timer scheduled\n");
+}
+
 static uint32_t
 find_speaker(void)
 {
@@ -161,6 +210,24 @@ mondrian_route_thread(void *unused)
 	    handle != NULL, get_size != NULL, get_data != NULL, set_data != NULL);
 	if (get_size == NULL || get_data == NULL || set_data == NULL)
 		return NULL;
+	{
+		struct audio_property_address devs = {
+			kAudioHardwarePropertyDevices,
+			kAudioObjectPropertyScopeGlobal, 0
+		};
+		struct audio_property_address owned = {
+			kAudioObjectPropertyOwnedObjects,
+			kAudioObjectPropertyScopeGlobal, 0
+		};
+		uint32_t ndev = 0, nowned = 0;
+		OSStatus e1, e2;
+
+		sleep(30);
+		e1 = get_size(kAudioObjectSystemObject, &devs, 0, NULL, &ndev);
+		e2 = get_size(kAudioObjectSystemObject, &owned, 0, NULL, &nowned);
+		printf("MONDRIAN ROUTE: late dev#=%u err=%d owned=%u err=%d\n",
+		    (unsigned)ndev, (int)e1, (unsigned)nowned, (int)e2);
+	}
 	/*
 	 * Measured 2026-11-28: a standalone probe spawned by mondrian-run sees
 	 * the plug-in and its devices, but the same owned-object query from
@@ -207,4 +274,5 @@ mondrian_route_init(void)
 
 	if (pthread_create(&thread, NULL, mondrian_route_thread, NULL) == 0)
 		pthread_detach(thread);
+	mondrian_schedule_main_query();
 }

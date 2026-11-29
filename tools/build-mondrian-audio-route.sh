@@ -11,7 +11,8 @@ clang -target arm64-apple-ios16.0 -isysroot "$sdk" -c -Os -Wall \
 	"$src" -o "$obj"
 "$ld" -arch arm64 -platform_version ios 16.0 16.0 -dylib -adhoc_codesign \
 	-install_name /private/var/vm/mondrian-msg-guard.dylib \
-	-syslibroot "$sdk" -L"$sdk/usr/lib" -lSystem \
+	-syslibroot "$sdk" -F"$sdk/System/Library/Frameworks" \
+	-framework CoreFoundation -L"$sdk/usr/lib" -lSystem \
 	-undefined dynamic_lookup -o "$out" "$obj"
 chmod 0755 "$out"
 echo "built $out"
