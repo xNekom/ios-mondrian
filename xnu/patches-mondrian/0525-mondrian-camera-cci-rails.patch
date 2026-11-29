@@ -1,0 +1,73 @@
+xnu 0525: power the camera CCI clocks before the I2C scan
+
+0524's si scan answers but every bus reports "stretch@08 found=0": the
+pads never release, consistent with the camera domain being collapsed.
+The live DT names cam_cc_titan_top_gdsc (qcom,gdsc@adf31dc) as the CCI
+gdscr supply; clk-camcc-sm8450.c puts it at CAMCC+0x131dc and the two CCI
+branch enables at +0x13144 and +0x13160. Power the GDSC (clear HW_CONTROL
+and SW_COLLAPSE, poll PWRSTS_ON) and enable the branch for the scanned bus
+before bit-banging, logging the register values.
+
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2404,6 +2404,52 @@
+ 	mondrian_tlmm_write(page, CAM_TLMM_IN_OUT, 2);
+ }
+ 
++/* CAMCC at 0xade0000: offsets from clk-camcc-sm8450.c (GPL-2.0, facts only). */
++#define CAM_CC_BASE         0x0ade0000UL
++#define CAM_CC_SIZE         0x20000UL
++#define CAM_CC_CBCR0        0x13144u        /* cam_cc_cci_0_clk */
++#define CAM_CC_CBCR1        0x13160u        /* cam_cc_cci_1_clk */
++#define CAM_CC_GDSC         0x131dcu        /* cam_cc_titan_top_gdsc */
++#define CAM_GDSC_COLLAPSE   0x1u
++#define CAM_GDSC_HWCTL      0x10u
++#define CAM_GDSC_PWRSTS_ON  0x80000000u
++
++static vm_offset_t cam_cc_page;
++
++static void
++cam_power_up(uint32_t bus, char *out, int *np)
++{
++	uint32_t gdsc, cbcr;
++
++	if (cam_cc_page == 0)
++		cam_cc_page = ml_io_map(CAM_CC_BASE, CAM_CC_SIZE);
++	if (cam_cc_page == 0) {
++		*np += snprintf(out + *np, 512 - (size_t)*np, " camcc-map-failed");
++		return;
++	}
++	gdsc = mondrian_tlmm_read(cam_cc_page, CAM_CC_GDSC);
++	*np += snprintf(out + *np, 512 - (size_t)*np, " gdsc=%08x", gdsc);
++	if ((gdsc & CAM_GDSC_PWRSTS_ON) == 0) {
++		mondrian_tlmm_write(cam_cc_page, CAM_CC_GDSC,
++		    gdsc & ~CAM_GDSC_HWCTL);
++		delay(1000);
++		mondrian_tlmm_write(cam_cc_page, CAM_CC_GDSC,
++		    gdsc & ~(CAM_GDSC_HWCTL | CAM_GDSC_COLLAPSE));
++		for (unsigned i = 0; i < 1000; i++) {
++			delay(1000);
++			gdsc = mondrian_tlmm_read(cam_cc_page, CAM_CC_GDSC);
++			if ((gdsc & CAM_GDSC_PWRSTS_ON) != 0)
++				break;
++		}
++		*np += snprintf(out + *np, 512 - (size_t)*np, " ->%08x", gdsc);
++	}
++	cbcr = bus == 0 ? CAM_CC_CBCR0 : CAM_CC_CBCR1;
++	mondrian_tlmm_write(cam_cc_page, cbcr, 1);
++	delay(1000);
++	*np += snprintf(out + *np, 512 - (size_t)*np, " cbcr=%08x",
++	    mondrian_tlmm_read(cam_cc_page, cbcr));
++}
++
+ static int
+ cam_scl_high(vm_offset_t scl)
+ {
+@@ -2490,6 +2536,7 @@
+ 	}
+ 	n = snprintf(out, sizeof(out), "si bus %u gpio %u/%u:", bus,
+ 	    110 + bus * 2, 111 + bus * 2);
++	cam_power_up(bus, out, &n);
+ 	for (addr = 0x08; addr < 0x78; addr++) {
+ 		int rc = cam_probe_addr(pages[bus][0], pages[bus][1], addr);
+ 
