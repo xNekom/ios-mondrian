@@ -1,0 +1,29 @@
+xnu 0533: record the remote channel id from GLINK OPEN_ACK
+
+0532's battery property requests never leave the AP: qcom_glink_send()
+returns QcomGlinkAgain because no remote intent is registered. The server
+sends its INTENT messages tagged with its channel id, but our OPEN_ACK
+handler only sets open_acked and never records that id, so by_rcid() drops
+them. Save param2 as c->rcid and mark remote_open on OPEN_ACK. adsp_apps is
+unaffected because the remote's OPEN already takes the same path.
+
+--- a/bsd/dev/mondrian_glink.c
++++ b/bsd/dev/mondrian_glink.c
+@@ -314,7 +314,16 @@
+         return 1;
+     }
+     case QCOM_GLINK_OPEN_ACK:
+-        if ((c = by_lcid(g, param1)) && c->open_sent == 1) c->open_acked = 1;
++        if ((c = by_lcid(g, param1)) && c->open_sent == 1) {
++            c->open_acked = 1;
++            /* 0533: the ACK carries the remote channel id; without it
++             * by_rcid() cannot match the server's INTENT messages and
++             * qcom_glink_send() always answers QcomGlinkAgain. */
++            if (param2 != 0) {
++                c->rcid = param2;
++                c->remote_open = 1;
++            }
++        }
+         break;
+     case QCOM_GLINK_CLOSE:
+         if (command(g, QCOM_GLINK_CLOSE_ACK, param1, 0)) return 0;
