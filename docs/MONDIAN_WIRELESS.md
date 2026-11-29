@@ -255,7 +255,10 @@ the first 512 KiB (ath11k's `sbl_size`) to BHI. Measured 2026-11-26:
   still 0 after the poll and the SMMU records no read past the hash segment
   (FSR holds only the AArch64 format bits), so the PBL neither raises the MSI
   nor loads a segment. The remaining difference is an input the platform must
-  supply before `WLAN_EN`, not a host sequence.
+  supply before `WLAN_EN`, not a host sequence. A web search on 2026-11-30
+  (QCA6490/csn2 PBL authentication) found only vendor driver trees and generic
+  QCS6490 pages, no description of that input; no further host probe is
+  justified without platform documentation.
 - BHI, per Linux `drivers/bus/mhi/host/boot.c`: the block is at
   `BAR0 + BHIOFF` (`BHIOFF` read from `BAR0+0x28`, `0x100` on this family), so
   doorbell `+0x18`, `EXECENV +0x28`, `STATUS +0x2c`, `ERRCODE +0x30`. BHI only
