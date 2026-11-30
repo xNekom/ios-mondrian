@@ -121,12 +121,26 @@ back at a time, so the additions are bisected over boots instead of builds.
 Measured 2026-11-30: the bare 27 sequence answers `0xffcfffb9` like the full
 one, and so does a **cold boot** (the ring's `poweroff`, then Power + Volume
 Down into fastboot): the block's state across warm resets is not it either.
-Every variable that can be changed from the AP has now been measured; the
-only unmeasured one is the exact 11-27 image. The phone's TZ is
-`TZ.XF.5.18-40341-9` (the `tz_b` partition is a readable ELF64, 4 MiB, 35
-PT_LOAD segments), so the other route is to trace `auth_and_reset` inside
-the TZ; the workstation has no Ghidra/Hopper/IDA configured, so that route
-needs a decompiler installed first.
+Every variable that can be changed from the AP has now been measured. The
+phone's TZ is `TZ.XF.5.18-40341-9`; the `tz_b` partition is a readable ELF64
+(4 MiB, 35 PT_LOAD segments) and Ghidra 12.1.4 with its arm64 decompiler
+gives its pseudocode.
+
+The decompilation names the PAS path. `FUN_1c0604c4` parses the metadata and
+calls `FUN_1c05ec04` (`init_image`); `FUN_1c06020c` is the auth entry and
+**negates** the handler's status, which is why a TZ status `0x3000NN` reaches
+the AP as `0x3NN00000`-style negative: our `0xffcfffb9` is the TZ's
+`0x300047`. `FUN_1c05e6b8` is `auth_and_reset`: it checks the DEVCFG load
+region (`FUN_1c05e1f0`), powers the subsystem (`FUN_1c05ea48`), verifies the
+segment hashes (`FUN_1c05fe0c` -> `FUN_1c05f34c` -> `FUN_1c05f178`) and only
+then releases the reset. `0x300047` is not one of the region (`0x300015/16`,
+`0x30004c`) or hash (`0x30002f/30/31/32`) codes, and `FUN_1c05ea48` returns
+its callee's status unchanged: the refusal points at the **power-on step**,
+which runs before the hash comparison and matches the `adspcorrupt` probe. The platform
+power call is an unrecovered jump table (`FUN_1c038424`), and the AP-side
+RPMh vote it may depend on reports status `0x10101` for every command (the
+GPU's own batch reports the same), so whether the rails are actually raised
+is the next measurement.
 
 ## GLINK and GPR
 
