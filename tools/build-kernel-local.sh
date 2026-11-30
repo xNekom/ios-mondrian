@@ -82,6 +82,12 @@ else
 fi
 
 echo "== copying the $BOARD series into $DXB_DIR/patches"
+# dxb applies every *.patch in patches/, and the series changes between
+# builds (a patch gets merged into another or renumbered), so the copies from
+# the last run have to go or a stale one fails and takes the build with it.
+if [ -d "$DXB_DIR/patches" ]; then
+	git -C "$DXB_DIR" clean -qfdx patches/ 2>/dev/null || true
+fi
 mkdir -p "$DXB_DIR/patches"
 cp "$SERIES"/*.patch "$DXB_DIR/patches/"
 cp "$SERIES"/*.sh "$DXB_DIR/patches/" 2>/dev/null || true
