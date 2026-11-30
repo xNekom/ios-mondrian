@@ -37,8 +37,10 @@ ramas listadas en `MANIFEST.txt`: cambia con `git checkout <rama>` para verlos.
 
 - Estado del tracker: 5/18 áreas en `works` (boot, touch, battery, bluetooth,
   keyboard); 7 parciales y 6 rotas. Ver `NOTES.md` y `docs/MONDIAN_PORT.md`.
-- Puerta de audio: `HALS_System::_CopyDeviceManagerList` en el dyld shared cache;
-  el plug-in ya registra sus devices y `PropertiesChanged` es aceptado.
+- Puerta de audio: cerrada. CoreAudio filtraba los `HALS_PlugInDevice` en
+  `HALS_System::GetDeviceList`/`GetNumberDevices` (`kind==1`), y
+  `tools/dsc-patch.py` la abre en la imagen; medido 2026-11-30, la lista nombra
+  Speaker, Hawking, Actuator y Codec. Ver `docs/MONDIAN_AUDIO.md`.
 - Wi-Fi: PBL del QCA6490 detenido en autenticación; ver `docs/MONDIAN_WIRELESS.md`.
 - Vídeo: `docs/MONDIAN_VIDEO.md`; Venus llega a HFI pero los buffers raw están vacíos.
 - Cámara: `docs/MONDIAN_CAMERA.md`; ningún sensor responde en CCI.
@@ -51,6 +53,17 @@ ramas listadas en `MANIFEST.txt`: cambia con `git checkout <rama>` para verlos.
     bash tools/check-patches.sh
     IOS_SDK=<sdk> bash tools/build-mondrian-ui-hook.sh out/mondrian-ui-hook.dylib
     bash tools/install-ui-hook.sh <root.img> <dylib>
+    python3 tools/dsc-patch.py <root.img> --check|--apply|--revert
+    IOS_SDK=<sdk> LD64_LLD=$(xcrun -f ld) bash tools/build-mondrian-hal.sh out/MondrianAudio.driver
+    KERNEL=<kernel.development.mondrian> tools/phone-deploy.sh build
+    fastboot boot /tmp/boot-mondrian.img
+
+El kernel no se compila en este Mac: el `iig` de Xcode 16 o posterior emite
+`IORPC.kernelContent` y xnu-8796 no lo tiene, y `mondrian_gpu.c` necesita
+`mondrian_gmu_fw.h` del blob del vendor. El binario viene del host de Windows o
+del CI. `phone-deploy.sh build` sí funciona aquí: usa `mkadt.py` y cabecera v3
+(sin DTB), pero necesita `research/ipsw-x/d22ap.adt` copiado del checkout donante
+(está en `.gitignore`) y el toolchain `aarch64-elf-` con `lz4`.
 
 ## MCP / REA
 

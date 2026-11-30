@@ -498,12 +498,15 @@ The kernel side is complete: the ADSP graph starts with `status=0`, the HAL
 loads and opens `/dev/mondrian-audio` (`opened=1`), and the SMMU map no longer
 fails. Since 2026-11-30 the device list is no longer the gap: the four devices
 are published, so the next step is the node and then the route, in that order.
-Boot with `mondrianadsp=1` so the worker creates `/dev/mondrian-audio` (without
-it the driver logs
-`MondrianAudio:/dev/mondrian-audio: No such file or directory` and drops the
-Speaker output), then make `Speaker` the default output and start an
-`AudioQueue` at it. `VirtualAudio.plugin` stays disabled until the NULL
-bundle-id crash in `DeviceManagerCreated` is fixed.
+Booting with `mondrianadsp=1` creates `/dev/mondrian-audio` (measured
+2026-11-30: `MONDRIAN ADSP: audio node /dev/mondrian-audio major 20`, then the
+HAL's `audio node opened` and `client: init: sink 3`), and the worker then waits
+for `/private/var/vm/adsp.mbn`, which this root does not carry; without the
+argument the driver logs `No such file or directory` and drops the output. The
+next step is the route: make `Speaker` the default output and start an
+`AudioQueue` at it, with the firmware in place when the graph has to run.
+`VirtualAudio.plugin` stays disabled until the NULL bundle-id crash in
+`DeviceManagerCreated` is fixed.
 
 **Measured 2026-11-28: a direct write to the node used to hang, and that is why
 `audio node: PCM` stayed 0.** `0509`'s write copied samples through
