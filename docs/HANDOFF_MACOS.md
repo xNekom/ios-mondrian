@@ -58,10 +58,28 @@ ramas listadas en `MANIFEST.txt`: cambia con `git checkout <rama>` para verlos.
     KERNEL=<kernel.development.mondrian> tools/phone-deploy.sh build
     fastboot boot /tmp/boot-mondrian.img
 
-El kernel no se compila en este Mac: el `iig` de Xcode 16 o posterior emite
-`IORPC.kernelContent` y xnu-8796 no lo tiene, y `mondrian_gpu.c` necesita
-`mondrian_gmu_fw.h` del blob del vendor. El binario viene del host de Windows o
-del CI. `phone-deploy.sh build` sí funciona aquí: usa `mkadt.py` y cabecera v3
+El kernel sí se compila en este Mac con `tools/build-kernel-local.sh`. El
+script baja el `iig` de Python del toolchain de Linux (commit fijo) y se lo pasa
+a make con `IIG=`, porque el de Xcode 16 o posterior emite
+`IORPC.kernelContent`, que xnu-8796 no tiene. Los headers generados de inputs
+que no están en git se dejan en `$DXB_DIR/local/` y se reinstalan después del
+reset del árbol:
+
+    mkdir -p ~/Library/Caches/ios-mondrian/dxb/local
+    cp <ruta>/mondrian_gmu_fw.h ~/Library/Caches/ios-mondrian/dxb/local/
+    python3 tools/gen-cp-profile-open.py <dir con adreno-gpulist.h, adreno_gen7.c, gen7_reg.h> \
+        ~/Library/Caches/ios-mondrian/dxb/local/mondrian_cp_profile.h
+    bash tools/build-kernel-local.sh
+
+`mondrian_gmu_fw.h` sale de `tools/gen-gmu-fw.py` con el blob del vendor, o se
+reconstruye de un kernel ya construido (los arrays `mondrian_gmu_b*` están en el
+Mach-O). El perfil de CP, cuando no está el fichero del vendor, sale del driver
+KGSL abierto de Qualcomm con `gen-cp-profile-open.py` (rama `sm8475/t` de
+NothingOSS). Medido 2026-11-30: compila a `xnu/out/kernel.development.mondrian`
+con `__TEXT` en `0xfffffe0007004000`, y ese kernel arranca por RAM y el probe
+sigue viendo Speaker, Hawking, Actuator y Codec.
+
+`phone-deploy.sh build` también funciona aquí: usa `mkadt.py` y cabecera v3
 (sin DTB), pero necesita `research/ipsw-x/d22ap.adt` copiado del checkout donante
 (está en `.gitignore`) y el toolchain `aarch64-elf-` con `lz4`.
 
