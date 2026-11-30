@@ -109,6 +109,14 @@ if [ -z "${IIG:-}" ]; then
 fi
 export IIG
 
+# The Linux iig emits a set of DriverKit _Invoke overloads that Apple's does
+# not, and check_all_exports refuses them on a from-scratch symbolset build
+# (an incremental build skips the check by timestamp, which is why this only
+# shows up after a full rebuild). The port's kernel is monolithic -- no kexts
+# load against those lists -- so skip the check like the Linux build does.
+XNU_SKIP_SYMBOLSETS=1
+export XNU_SKIP_SYMBOLSETS
+
 # plain arm64 for libfirehose (idempotent)
 sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' "$DXB_DIR/build.sh"
 grep -q 'VALID_ARCHS="x86_64 arm64e arm64"' "$DXB_DIR/build.sh" || {
