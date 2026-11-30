@@ -24,6 +24,7 @@ typedef OSStatus (*size_fn)(AudioObjectID, const struct pa *, uint32_t,
     const void *, uint32_t *);
 typedef OSStatus (*data_fn)(AudioObjectID, const struct pa *, uint32_t,
     const void *, uint32_t *, void *);
+typedef unsigned char (*cfstring_fn)(const void *, char *, long, uint32_t);
 
 int
 main(void)
@@ -62,13 +63,20 @@ main(void)
 	e = get_data(SYS, &devs, 0, NULL, &size, ids);
 	printf("MONDRIAN AUDIO PROBE: get data err=%d\n", (int)e);
 	n = size / sizeof(*ids);
+	/* The UID property is a CFStringRef, not a C string. */
+	void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+	    RTLD_LAZY);
+	cfstring_fn cfstr = cf ? (cfstring_fn)dlsym(cf, "CFStringGetCString") : NULL;
 	for (i = 0; i < n; i++) {
-		char buf[128] = { 0 };
-		uint32_t us = sizeof(buf);
+		const void *ref = NULL;
+		uint32_t us = sizeof(ref);
+		char text[128] = { 0 };
 
-		e = get_data(ids[i], &uidp, 0, NULL, &us, buf);
+		e = get_data(ids[i], &uidp, 0, NULL, &us, &ref);
+		if (e == 0 && ref != NULL && cfstr != NULL)
+			cfstr(ref, text, sizeof(text), 0x08000100);  /* UTF-8 */
 		printf("MONDRIAN AUDIO PROBE: device %u uid='%s' err=%d\n",
-		    (unsigned)ids[i], buf, (int)e);
+		    (unsigned)ids[i], text, (int)e);
 	}
 	free(ids);
 	printf("MONDRIAN AUDIO PROBE: done\n");
