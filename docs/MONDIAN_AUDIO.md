@@ -84,12 +84,11 @@ command, the same value the GPU's own batch reports, so that return is not a
 usable error (the GPU's rails are up regardless).
 
 With the id, the hashes, the AOP vote and the supplies all checked, the
-**image version** was the next test. The newest retail build (China
-`OS3.0.8.0.VMNCNXM`, 2026-06) carries a third ADSP image (`NON-HLOS.bin` in
-the fastboot ROM, `adsp.*` dated 2026-06-01, 23,605,672 B joined, its
-SHA-384 table verified): it answers `0xffcfffb9` exactly like the phone's
-2025-10 and 2026-03 images. The image version is therefore not the gate
-either.
+**image version** was the next test. Four retail builds now: the phone's 2025-10 and 2026-03, the newest China
+`OS3.0.8.0.VMNCNXM` (2026-06, `NON-HLOS.bin`, 23,605,672 B joined) and MIUI 14
+Global `V14.0.4.0.TMNMIXM` (2023-04, 23,347,624 B), each with its SHA-384
+table verified. All four answer `0xffcfffb9`. The image class and its
+version are therefore not the gate either.
 
 What is left is **when** the worker runs. The 2026-11-27 boot that
 authenticated loaded `adsp.mbn` after the root was up (it was pushed over
