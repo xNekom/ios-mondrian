@@ -119,6 +119,16 @@ image still in the root, so the additions and the image are separated by one
 boot. `adsprails=1`, `adspqmp=1` and `adspshutdown=1` add one of those steps
 back at a time, so the additions are bisected over boots instead of builds.
 
+Measured 2026-11-30: the bare 27 sequence answers `0xffcfffb9` like the full
+one, and so does a **cold boot** (the ring's `poweroff`, then Power + Volume
+Down into fastboot): the block's state across warm resets is not it either.
+Every variable that can be changed from the AP has now been measured; the
+only unmeasured one is the exact 11-27 image. The phone's TZ is
+`TZ.XF.5.18-40341-9` (the `tz_b` partition is a readable ELF64, 4 MiB, 35
+PT_LOAD segments), so the other route is to trace `auth_and_reset` inside
+the TZ; the workstation has no Ghidra/Hopper/IDA configured, so that route
+needs a decompiler installed first.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the
