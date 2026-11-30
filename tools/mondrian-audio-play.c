@@ -1,0 +1,419 @@
+/*
+ * Play a 1 kHz tone through the system's default output device, from a
+ * process whose stdout is the kernel ring. tools/usb-ring.py arms it through
+ * the UI hook's run watcher, like the audio probe:
+ *
+ *   /private/var/vm/mondrian-audio-play
+ *
+ * It makes the HAL device whose UID is Speaker the default output, starts an
+ * AudioQueue on it and runs for three seconds. The kernel logs the frames the
+ * HAL writes as "audio node: PCM N frames", which is the evidence that
+ * CoreAudio reached the node; with the ADSP graph up, the speaker plays them.
+ */
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+typedef uint32_t AudioObjectID;
+typedef int32_t OSStatus;
+struct pa { uint32_t selector, scope, element; };
+struct asbd {
+	double mSampleRate;     /* Float64, not UInt32: the rest shifts if it is */
+	uint32_t mFormatID;
+	uint32_t mFormatFlags;
+	uint32_t mBytesPerPacket;
+	uint32_t mFramesPerPacket;
+	uint32_t mBytesPerFrame;
+	uint32_t mChannelsPerFrame;
+	uint32_t mBitsPerChannel;
+	uint32_t mReserved;
+};
+/*
+ * AudioQueueBuffer: UInt32 capacity, padding, void *data, UInt32 size,
+ * padding, void *userData. Writing the size at offset 8 lands in the middle
+ * of the data pointer and the first fill faults (measured 2026-11-30).
+ */
+struct aqbuf {
+	uint32_t capacity;
+	uint32_t pad0;
+	void *data;
+	uint32_t size;
+	uint32_t pad1;
+	void *user;
+};
+typedef void (*aq_cb)(void *user, void *aq, void *buf);
+
+#define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | \
+    ((uint32_t)(c) << 8) | (uint32_t)(d))
+#define SYS ((AudioObjectID)1)
+#define GLOBAL FOURCC('g', 'l', 'o', 'b')
+#define DEVICES FOURCC('d', 'e', 'v', '#')
+#define DEFAULT_OUT FOURCC('d', 'O', 'u', 't')
+#define UIDPROP FOURCC('u', 'i', 'd', ' ')
+#define STREAMS FOURCC('s', 't', 'm', '#')
+#define ALIVE FOURCC('l', 'i', 'v', 'n')
+#define LAYOUT FOURCC('s', 'l', 'a', 'y')
+#define OUTP FOURCC('o', 'u', 't', 'p')
+#define DIRECTION FOURCC('s', 'd', 'i', 'r')
+#define TERMINAL FOURCC('t', 'e', 'r', 'm')
+#define STARTCH FOURCC('s', 'c', 'h', 'n')
+#define VFORMAT FOURCC('s', 'f', 'm', 't')
+
+typedef OSStatus (*size_fn)(AudioObjectID, const struct pa *, uint32_t,
+    const void *, uint32_t *);
+typedef OSStatus (*data_fn)(AudioObjectID, const struct pa *, uint32_t,
+    const void *, uint32_t *, void *);
+typedef OSStatus (*set_fn)(AudioObjectID, const struct pa *, uint32_t,
+    const void *, uint32_t, const void *);
+typedef unsigned char (*cfstr_fn)(const void *, char *, long, uint32_t);
+
+typedef OSStatus (*aq_new_fn)(const struct asbd *, aq_cb, void *, void *, void *,
+    uint32_t, void **);
+typedef OSStatus (*aq_alloc_fn)(void *, uint32_t, struct aqbuf **);
+typedef OSStatus (*aq_enqueue_fn)(void *, struct aqbuf *, uint32_t, const void *);
+typedef OSStatus (*aq_start_fn)(void *, void *);
+typedef OSStatus (*aq_stop_fn)(void *, int);
+typedef OSStatus (*aq_dispose_fn)(void *, int);
+
+static aq_enqueue_fn aq_enqueue;
+static uint32_t phase;
+static double sample_rate = 44100.0;
+
+/* AudioBufferList: UInt32 count, then {UInt32 channels, UInt32 bytes, void *data}. */
+struct abl { uint32_t count; struct { uint32_t channels; uint32_t bytes; void *data; } b[8]; };
+
+static OSStatus
+ioproc(AudioObjectID dev, const void *now, const void *inData, const void *inTime,
+    struct abl *out, const void *outTime, void *user)
+{
+	uint32_t i, k, frames;
+	static int calls;
+
+	(void)dev; (void)now; (void)inData; (void)inTime; (void)outTime; (void)user;
+	if (out == NULL) {
+		return 0;
+	}
+	for (i = 0; i < out->count && i < 8; i++) {
+		int16_t *p = (int16_t *)out->b[i].data;
+		frames = out->b[i].bytes / 2;
+		for (k = 0; k < frames; k++) {
+			p[k] = (((phase++ / 22) & 1) != 0) ? 12000 : -12000;
+		}
+	}
+	if (calls++ == 0) {
+		printf("MONDRIAN PLAY: ioproc first call, %u buffers\n",
+		    (unsigned)out->count);
+	}
+	return 0;
+}
+static struct asbd dev_fmt;      /* the stream's own format, when it reads */
+
+static void
+fill(struct aqbuf *buf)
+{
+	int16_t *p = (int16_t *)buf->data;
+	uint32_t frames = buf->size / 4;
+	uint32_t i;
+
+	for (i = 0; i < frames; i++) {
+		/* ~1 kHz square at 44.1 kHz: 22 samples per half period. */
+		int16_t v = (((phase / 22) & 1) != 0) ? 12000 : -12000;
+		p[2 * i] = v;
+		p[2 * i + 1] = v;
+		phase++;
+	}
+}
+
+static void
+callback(void *user, void *aq, void *buf)
+{
+	(void)user;
+	fill((struct aqbuf *)buf);
+	(void)aq_enqueue(aq, (struct aqbuf *)buf, 0, NULL);
+}
+
+int
+main(void)
+{
+	const char *ao = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio";
+	void *h = dlopen(ao, RTLD_LAZY);
+	if (h == NULL) {
+		h = dlopen("/usr/lib/libAudioObject.dylib", RTLD_LAZY);
+	}
+	if (h == NULL) {
+		printf("MONDRIAN PLAY: no CoreAudio\n");
+		return 1;
+	}
+	size_fn get_size = (size_fn)dlsym(h ? h : RTLD_DEFAULT,
+	    "AudioObjectGetPropertyDataSize");
+	data_fn get_data = (data_fn)dlsym(h ? h : RTLD_DEFAULT,
+	    "AudioObjectGetPropertyData");
+	set_fn set_data = (set_fn)dlsym(h ? h : RTLD_DEFAULT,
+	    "AudioObjectSetPropertyData");
+	void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+	    RTLD_LAZY);
+	cfstr_fn cfstr = cf ? (cfstr_fn)dlsym(cf, "CFStringGetCString") : NULL;
+	if (get_size == NULL || get_data == NULL || set_data == NULL || cfstr == NULL) {
+		printf("MONDRIAN PLAY: missing symbols\n");
+		return 1;
+	}
+
+	struct pa devs = { DEVICES, GLOBAL, 0 };
+	struct pa uidp = { UIDPROP, GLOBAL, 0 };
+	struct pa dout = { DEFAULT_OUT, GLOBAL, 0 };
+	uint32_t size = 0, i, n;
+	AudioObjectID *ids;
+	AudioObjectID speaker = 0;
+	const void *speaker_ref = NULL;
+
+	get_size(SYS, &devs, 0, NULL, &size);
+	if (size == 0) {
+		printf("MONDRIAN PLAY: no devices\n");
+		return 1;
+	}
+	ids = malloc(size);
+	get_data(SYS, &devs, 0, NULL, &size, ids);
+	n = size / sizeof(*ids);
+	for (i = 0; i < n; i++) {
+		const void *ref = NULL;
+		uint32_t us = sizeof(ref);
+		char text[64] = { 0 };
+
+		if (get_data(ids[i], &uidp, 0, NULL, &us, &ref) != 0 || ref == NULL) {
+			continue;
+		}
+		cfstr(ref, text, sizeof(text), 0x08000100);
+		if (strcmp(text, "Speaker") == 0) {
+			speaker = ids[i];
+			speaker_ref = ref;
+		}
+	}
+	printf("MONDRIAN PLAY: %u devices, speaker=%u\n", n, (unsigned)speaker);
+	if (speaker == 0) {
+		printf("MONDRIAN PLAY: no Speaker uid\n");
+		return 1;
+	}
+	{
+		struct pa strm = { STREAMS, OUTP, 0 };
+		struct pa alive = { ALIVE, GLOBAL, 0 };
+		struct pa lay = { LAYOUT, OUTP, 0 };
+		uint32_t ss = 0, as = sizeof(uint32_t), ls = 0;
+		uint32_t isalive = 0;
+
+		(void)get_size(speaker, &strm, 0, NULL, &ss);
+		(void)get_data(speaker, &alive, 0, NULL, &as, &isalive);
+		(void)get_size(speaker, &lay, 0, NULL, &ls);
+		printf("MONDRIAN PLAY: streams=%u alive=%u layout=%u\n",
+		    (unsigned)ss, (unsigned)isalive, (unsigned)ls);
+		if (ls > 0 && ls <= 128) {
+			uint8_t laybuf[128] = { 0 };
+			uint32_t lb = ls;
+
+			if (get_data(speaker, &lay, 0, NULL, &lb, laybuf) == 0) {
+				uint32_t nb = *(uint32_t *)laybuf;
+				printf("MONDRIAN PLAY: layout buffers=%u\n",
+				    (unsigned)nb);
+				if (nb > 0 && 8 + 16 <= (int)lb) {
+					uint32_t chans = *(uint32_t *)(laybuf + 8);
+					uint32_t bytes = *(uint32_t *)(laybuf + 12);
+					printf("MONDRIAN PLAY: layout chans=%u bytes=%u\n",
+					    (unsigned)chans, (unsigned)bytes);
+				}
+			}
+		}
+		if (ss > 0 && ss <= 64) {
+			AudioObjectID sid[16];
+			uint32_t got = ss <= sizeof(sid) ? ss : sizeof(sid);
+
+			if (get_data(speaker, &strm, 0, NULL, &got, sid) == 0) {
+				uint32_t k;
+				for (k = 0; k < got / sizeof(*sid); k++) {
+					struct pa dir = { DIRECTION, GLOBAL, 0 };
+					struct pa term = { TERMINAL, GLOBAL, 0 };
+					struct pa schn = { STARTCH, GLOBAL, 0 };
+					struct pa vf = { VFORMAT, GLOBAL, 0 };
+					struct asbd f = { 0 };
+					uint32_t dv = 0, tv = 0, sv = 0, fs = sizeof(f);
+
+					(void)get_data(sid[k], &dir, 0, NULL,
+					    (uint32_t[]){4}, &dv);
+					(void)get_data(sid[k], &term, 0, NULL,
+					    (uint32_t[]){4}, &tv);
+					(void)get_data(sid[k], &schn, 0, NULL,
+					    (uint32_t[]){4}, &sv);
+					if (get_data(sid[k], &vf, 0, NULL, &fs, &f) == 0 &&
+					    f.mSampleRate > 0) {
+						dev_fmt = f;
+					}
+					printf("MONDRIAN PLAY: stream %u id=%u dir=%u"
+					    " term=0x%x ch=%u rate=%.0f fmt=0x%x"
+					    " chans=%u bits=%u\n", k, (unsigned)sid[k],
+					    (unsigned)dv, (unsigned)tv, (unsigned)sv,
+					    f.mSampleRate, (unsigned)f.mFormatID,
+					    (unsigned)f.mChannelsPerFrame,
+					    (unsigned)f.mBitsPerChannel);
+				}
+			}
+		}
+	}
+	{
+		OSStatus se = set_data(SYS, &dout, 0, NULL, sizeof(speaker), &speaker);
+		AudioObjectID back = 0;
+		uint32_t bs = sizeof(back);
+
+		(void)get_data(SYS, &dout, 0, NULL, &bs, &back);
+		printf("MONDRIAN PLAY: default set=%d read=%u\n", (int)se,
+		    (unsigned)back);
+	}
+
+	void *at = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+	    RTLD_LAZY);
+	aq_new_fn aq_new = at ? (aq_new_fn)dlsym(at, "AudioQueueNewOutput") : NULL;
+	aq_alloc_fn aq_alloc = at ? (aq_alloc_fn)dlsym(at,
+	    "AudioQueueAllocateBuffer") : NULL;
+	aq_enqueue = at ? (aq_enqueue_fn)dlsym(at, "AudioQueueEnqueueBuffer") : NULL;
+	aq_start_fn aq_start = at ? (aq_start_fn)dlsym(at, "AudioQueueStart") : NULL;
+	aq_stop_fn aq_stop = at ? (aq_stop_fn)dlsym(at, "AudioQueueStop") : NULL;
+	aq_dispose_fn aq_dispose = at ? (aq_dispose_fn)dlsym(at,
+	    "AudioQueueDispose") : NULL;
+	typedef OSStatus (*aq_setprop_fn)(void *, uint32_t, const void *, uint32_t);
+	aq_setprop_fn aq_setprop = at ? (aq_setprop_fn)dlsym(at,
+	    "AudioQueueSetProperty") : NULL;
+	if (aq_new == NULL || aq_alloc == NULL || aq_enqueue == NULL ||
+	    aq_start == NULL) {
+		printf("MONDRIAN PLAY: no AudioQueue\n");
+		return 1;
+	}
+
+	struct asbd fmt = {
+		.mSampleRate = sample_rate,
+		.mFormatID = FOURCC('l', 'p', 'c', 'm'),
+		.mFormatFlags = 0xc,     /* signed int, packed */
+		.mBytesPerPacket = 4,
+		.mFramesPerPacket = 1,
+		.mBytesPerFrame = 4,
+		.mChannelsPerFrame = 2,
+		.mBitsPerChannel = 16,
+	};
+	if (dev_fmt.mSampleRate > 0) {
+		fmt = dev_fmt;  /* what the device publishes, so the start can match */
+		printf("MONDRIAN PLAY: using device format %.0f/0x%x/%u ch\n",
+		    fmt.mSampleRate, (unsigned)fmt.mFormatID,
+		    (unsigned)fmt.mChannelsPerFrame);
+	}
+	void *aq = NULL;
+	OSStatus e = aq_new(&fmt, callback, NULL, NULL, NULL, 0, &aq);
+	printf("MONDRIAN PLAY: new %d %p\n", (int)e, aq);
+	if (e != 0 || aq == NULL) {
+		return 1;
+	}
+	{
+		/* iOS refuses to start a queue for a process with no audio session:
+		 * activate the Playback category through the ObjC runtime first. */
+		void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY);
+		typedef void *(*msg_fn)(void *, const char *, ...);
+		msg_fn msg = objc ? (msg_fn)dlsym(objc, "objc_msgSend") : NULL;
+		void *(*getclass)(const char *) = objc ?
+		    (void *(*)(const char *))dlsym(objc, "objc_getClass") : NULL;
+		const char *(*selreg)(const char *) = objc ?
+		    (const char *(*)(const char *))dlsym(objc, "sel_registerName") : NULL;
+		void *avf = dlopen("/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+		    RTLD_LAZY);
+		if (avf == NULL) {
+			avf = dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+			    RTLD_LAZY);
+		}
+		printf("MONDRIAN PLAY: session avf=%p msg=%p\n", avf, (void *)msg);
+		if (msg && getclass && selreg && avf) {
+			void *cls = getclass("AVAudioSession");
+			void *str = getclass("NSString");
+
+			if (cls && str) {
+				void *session = msg(cls, selreg("sharedInstance"));
+				void *cat = msg(str, selreg("stringWithUTF8String:"),
+				    "AVAudioSessionCategoryPlayback");
+
+				if (session) {
+					msg(session, selreg("setCategory:error:"), cat, NULL);
+					msg(session, selreg("setActive:error:"), (void *)1, NULL);
+					printf("MONDRIAN PLAY: session active\n");
+				}
+			}
+		}
+	}
+	{
+		typedef OSStatus (*mk_fn)(AudioObjectID, void *, void *, void **);
+		typedef OSStatus (*devstart_fn)(AudioObjectID, void *);
+		typedef OSStatus (*devstop_fn)(AudioObjectID, void *);
+		typedef OSStatus (*rm_fn)(AudioObjectID, void *);
+		mk_fn mk = (mk_fn)dlsym(h, "AudioDeviceCreateIOProcID");
+		devstart_fn dstart = (devstart_fn)dlsym(h, "AudioDeviceStart");
+		devstop_fn dstop = (devstop_fn)dlsym(h, "AudioDeviceStop");
+		rm_fn rm = (rm_fn)dlsym(h, "AudioDeviceDestroyIOProcID");
+		void *proc = NULL;
+
+		printf("MONDRIAN PLAY: lowlevel mk=%p start=%p\n", (void *)mk,
+		    (void *)dstart);
+		if (mk != NULL && dstart != NULL) {
+			OSStatus ce = mk(speaker, (void *)ioproc, NULL, &proc);
+
+			printf("MONDRIAN PLAY: create ioproc -> %d %p\n", (int)ce,
+			    proc);
+			if (ce == 0 && proc != NULL) {
+				OSStatus se = dstart(speaker, proc);
+
+				printf("MONDRIAN PLAY: device start -> %d\n", (int)se);
+				if (se == 0) {
+					struct timespec ts = { 2, 0 };
+
+					nanosleep(&ts, NULL);
+					if (dstop) {
+						printf("MONDRIAN PLAY: device stop -> %d\n",
+						    (int)dstop(speaker, proc));
+					}
+				}
+				if (rm) {
+					rm(speaker, proc);
+				}
+			}
+		}
+	}
+	if (aq_setprop != NULL && speaker_ref != NULL) {
+		OSStatus de = aq_setprop(aq, FOURCC('a', 'q', 'c', 'd'),
+		    &speaker_ref, sizeof(speaker_ref));
+
+		printf("MONDRIAN PLAY: queue device -> %d\n", (int)de);
+	}
+	for (i = 0; i < 3; i++) {
+		struct aqbuf *buf = NULL;
+		e = aq_alloc(aq, 4096, &buf);
+		if (e != 0) {
+			printf("MONDRIAN PLAY: alloc %d\n", (int)e);
+			return 1;
+		}
+		buf->size = 4096;
+		fill(buf);
+		e = aq_enqueue(aq, buf, 0, NULL);
+		printf("MONDRIAN PLAY: enqueue %u -> %d\n", i, (int)e);
+	}
+	e = aq_start(aq, NULL);
+	printf("MONDRIAN PLAY: start -> %d\n", (int)e);
+	if (e != 0) {
+		return 1;
+	}
+	for (i = 0; i < 60; i++) {
+		struct timespec ts = { 0, 50 * 1000 * 1000 };
+		nanosleep(&ts, NULL);
+	}
+	if (aq_stop) {
+		aq_stop(aq, 1);
+	}
+	printf("MONDRIAN PLAY: done\n");
+	if (aq_dispose) {
+		aq_dispose(aq, 1);
+	}
+	return 0;
+}
