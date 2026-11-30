@@ -165,10 +165,11 @@ them. A fact that only mattered while debugging is not documentation.
 - **Nothing durable outside the repository.** `out/`, `shim/out/` and
   `xnu/out*/` hold build products and are ignored; a script that passes a check
   belongs in `tools/` in the same turn, never in a temporary directory.
-- **Commit completed changes, then push from Windows.** `git push` inside WSL
-  stops at `could not read Username for 'https://github.com'` (no credential
-  helper); the same push from PowerShell uses Git Credential Manager. CI only
-  sees `origin/mondrian`, so push before dispatching a run.
+- **Commit completed changes, then push from a host that holds the
+  credentials.** On macOS `git push` uses the keychain helper; inside WSL it
+  stops at `could not read Username for 'https://github.com'`, so there the
+  push runs from PowerShell. CI only sees `origin/mondrian`, so push before
+  dispatching a run.
 - **One branch per change:** `feat/`, `fix/`, `docs/`, `chore/`, `test/`.
   `mondrian` is the main line and only takes boot-proven bases. Hardware
   probes live on their own branch and merge only with a green build and a

@@ -21,6 +21,10 @@ No se incluyen `out/`, `backup/`, los árboles de compilación de `xnu/`, volcad
 del dispositivo ni credenciales. El token del tracker y las credenciales de git
 deben configurarse en el portátil.
 
+En macOS `git push` usa el helper `osxkeychain`, así que una rama se publica
+desde el propio portátil; solo el `git` de WSL carece de credenciales y necesita
+el desvío por PowerShell.
+
 Si macOS bloquea el `.command` al abrirlo por venir de un zip descargado:
 
     xattr -d com.apple.quarantine setup-macos.command
