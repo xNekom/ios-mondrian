@@ -56,11 +56,21 @@ DROPPED = {
 }
 
 
+def mapping_table(image):
+    """Yield (vmaddr, size, file offset) from a subcache header (mmap or bytes)."""
+    offset, count = struct.unpack_from("<II", image, 0x10)
+    for i in range(count):
+        at = offset + i * 32
+        vmaddr, size, fileoffset = struct.unpack_from("<QQQ", image, at)
+        yield vmaddr, size, fileoffset
+
+
 class Cache:
     """Every subcache file, mapped, plus the vmaddr to file mapping each one declares."""
 
     def __init__(self, directory):
         self.files = []
+        self.paths = []         # file path for each index in self.files
         self.maps = []          # (vmaddr, size, index, file offset)
         for path in sorted(glob.glob(os.path.join(directory, "dyld_shared_cache*"))):
             if path.endswith(".symbols") or path.endswith(".bad") or path.endswith(".map"):
@@ -75,10 +85,8 @@ class Cache:
                 continue
             index = len(self.files)
             self.files.append(image)
-            offset, count = struct.unpack_from("<II", image, 0x10)
-            for i in range(count):
-                at = offset + i * 32
-                vmaddr, size, fileoffset = struct.unpack_from("<QQQ", image, at)
+            self.paths.append(path)
+            for vmaddr, size, fileoffset in mapping_table(image):
                 self.maps.append((vmaddr, size, index, fileoffset))
 
     def read(self, vmaddr, size):

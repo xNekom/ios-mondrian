@@ -194,6 +194,7 @@ def parse_file(node, node_size, off):
 		                "extents": extents}
 	return {"cnid": struct.unpack(">I", rec[8:12])[0],
 	        "mode": struct.unpack(">H", rec[42:44])[0],
+	        "special": struct.unpack(">I", rec[44:48])[0],
 	        "name": name, "fork": forks}
 
 
