@@ -23,8 +23,12 @@
 # cache, never /private/tmp: macOS empties /private/tmp on reboot, and losing
 # the tree there costs a full re-fetch and rebuild.
 #
-# Requires Xcode (its iig must be the one of the xnu generation: Xcode 15
-# for xnu-8796) and Homebrew's jq/cmake/ninja.
+# Requires Xcode (any recent one: the DriverKit iig is the Python shim from the
+# Linux toolchain at a pinned commit, because Xcode 16+ emits IORPC fields this
+# xnu does not have) and Homebrew's jq/cmake/ninja. Headers generated from
+# inputs that are not in git (mondrian_gmu_fw.h from the GMU blob,
+# mondrian_cp_profile.h from the open KGSL driver) go in LOCAL and are
+# reinstalled after the tree reset.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -81,6 +85,30 @@ echo "== copying the $BOARD series into $DXB_DIR/patches"
 mkdir -p "$DXB_DIR/patches"
 cp "$SERIES"/*.patch "$DXB_DIR/patches/"
 cp "$SERIES"/*.sh "$DXB_DIR/patches/" 2>/dev/null || true
+
+# Xcode 16 and newer ship an iig that emits IORPC.kernelContent, a field this
+# xnu (8796) does not have; the CI pins Xcode 15 for that reason. The Linux
+# toolchain carries a Python iig written for this tree, so fetch it at the
+# pinned commit and hand it to make: MakeInc.cmd only looks iig up with xcrun
+# when IIG is not already in the environment.
+SHIMS_REPO=${SHIMS_REPO:-https://github.com/Allenwdk/xnu-linux-toolchain}
+SHIMS_SHA=${SHIMS_SHA:-909990e4ec2c6cda30c20cdb23219946918c7fd6}
+SHIMS_DIR=${SHIMS_DIR:-$HOME/Library/Caches/ios-mondrian/shims}
+if [ -z "${IIG:-}" ]; then
+	IIG=$SHIMS_DIR/toolchain/iig
+	if [ ! -x "$IIG" ]; then
+		echo "== fetching the Linux toolchain's iig ($SHIMS_SHA)"
+		mkdir -p "$SHIMS_DIR"
+		[ -d "$SHIMS_DIR/.git" ] || git init -q "$SHIMS_DIR"
+		git -C "$SHIMS_DIR" fetch -q --depth 1 "$SHIMS_REPO" "$SHIMS_SHA" &&
+			git -C "$SHIMS_DIR" checkout -qf FETCH_HEAD || {
+			echo "error: could not fetch the iig shim from $SHIMS_REPO" >&2
+			exit 1
+		}
+	fi
+fi
+export IIG
+
 # plain arm64 for libfirehose (idempotent)
 sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' "$DXB_DIR/build.sh"
 grep -q 'VALID_ARCHS="x86_64 arm64e arm64"' "$DXB_DIR/build.sh" || {
