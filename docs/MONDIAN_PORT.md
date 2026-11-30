@@ -263,18 +263,23 @@ the SMMU driver to remap the PCM buffer when a client re-runs the worker.
 
 **Kernel side is complete; the iOS side now sees the device but still writes
 nothing into the node.** The HAL plug-in loads and opens `/dev/mondrian-audio`
-(`audio node opened`, `client: init: sink 3`), and the APM graph starts with
-`status=0`, but the ring never shows an `audio node: PCM` frame: no client has
-made `Speaker` the default output and started a queue yet. The device list was
-the earlier gate: CoreAudio's kind-1 filter hid every `HALS_PlugInDevice` from
-`kAudioHardwarePropertyDevices`, which `tools/dsc-patch.py` closes; measured
-2026-11-30, the list then names Speaker, Hawking, Actuator and Codec
-(`docs/MONDIAN_AUDIO.md`). With `VirtualAudio.plugin` active, ANY plug-in that
-initialises makes `mediaserverd` crash in `HALS_System::DeviceManagerCreated`
-(CoreFoundation `+0x7ab64`, NULL C-string), so the root tweak disables it. See
-`docs/REFERENCE_FINDINGS.md` for the controlled A/B table and the exhausted
-hypotheses; do not re-test UID, BundleID, ResourceBundle, open timing, the
-Bluetooth plug-in or `/product/audio`.
+(`audio node opened`, `client: init: sink 3`), and the ring never shows an
+`audio node: PCM` frame: no client has made `Speaker` the default output and
+started a queue yet. The device list was the earlier gate: CoreAudio's kind-1
+filter hid every `HALS_PlugInDevice` from `kAudioHardwarePropertyDevices`,
+which `tools/dsc-patch.py` closes; measured 2026-11-30, the list then names
+Speaker, Hawking, Actuator and Codec (`docs/MONDIAN_AUDIO.md`). The ADSP
+firmware now comes out of the phone's own `modem` partition (patch `0519` plus
+`usb-ring.py blkdump`); with the 2026-11-27 firmware the APM graph reached
+`status=0`, while the stock image pulled from the phone authenticates
+(`auth_and_reset` returns 0) and leaves the AOSS link at `0xffff` - that is the
+next measurement. With `VirtualAudio.plugin` active, ANY plug-in that
+initialises makes `mediaserverd` crash in
+`HALS_System::DeviceManagerCreated` (CoreFoundation `+0x7ab64`, NULL C-string),
+so the root tweak disables it. See `docs/REFERENCE_FINDINGS.md` for the
+controlled A/B table and the exhausted hypotheses; do not re-test UID,
+BundleID, ResourceBundle, open timing, the Bluetooth plug-in or
+`/product/audio`.
 
 ## Getting the numbers off the device
 

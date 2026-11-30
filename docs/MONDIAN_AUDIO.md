@@ -24,6 +24,26 @@ The QMP `load_state` vote and the RPMh `lcx`/`lmx` votes are **not** needed for
 this step on mondrian: the ADSP answers with the AOSS mailbox still closed.
 They stay the fallback for a service that needs the rails.
 
+**The firmware, without Windows (2026-11-30).** The stock ROM is not needed to
+get `adsp.mbn`: the phone's own `modem_b` partition carries the images in a
+FAT16 volume. Patch `0519` exposes it read-only as `/dev/rufsmodem0` (the stock
+GPT pads names with spaces, and the firmware lives on a LUN other than the one
+carrying userdata, so the search trims the padding and walks LUN 0..7 with the
+LUN in the CDB). `tools/usb-ring.py blkdump /dev/rufsmodem0 modem.img 0x17C00000`
+pulls the 380 MiB with sector-aligned `rf` reads (physio truncates the offset to
+512 bytes, so an unaligned request shifts the image), `mtools` copies
+`image/adsp.mdt` and `image/adsp.bNN` out of the FAT, `tools/adsp-image.py`
+joins them, and the file goes into the root image at
+`/private/var/vm/adsp.mbn` before the flash.
+
+Measured on the firmware that stock ROM carries: the carveout maps, the segment
+copies and `pas auth_and_reset` return 0 (`rc=0 transport=-3145799 result=0`),
+the HAL opens `/dev/mondrian-audio` and logs `client: init: sink 3 (open)`, but
+the AOSS mailbox still reads `link=0xffff ack=0xffff` and neither `slave-kernel`
+nor the GLINK handshake appears. This image does not reach the graph the
+2026-11-27 firmware did; the host path above is not the difference, so the next
+measurement is the ADSP/SMP2P side with that image.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the
