@@ -55,6 +55,14 @@ def open_socket(timeout=2.0, wait=20.0):
     while True:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # wfile keeps its data socket open while it asks for wstat on a second
+        # one, and Linux accepts that with REUSEADDR alone while macOS needs
+        # REUSEPORT as well (otherwise the second bind is EADDRINUSE).
+        if hasattr(socket, "SO_REUSEPORT"):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except OSError:
+                pass
         try:
             s.bind(HOST)
             break
