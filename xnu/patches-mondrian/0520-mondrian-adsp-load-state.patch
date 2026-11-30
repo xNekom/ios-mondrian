@@ -1,0 +1,248 @@
+xnu 0520: tell the AOP the adsp image is loading and vote its rails
+
+The worker runs at bsd_init, before the GPU's attach votes cx/mx, and it
+called PAS with the AOP still holding LPASS in reset: every boot whose
+firmware is in the root answers auth_and_reset with transport 0xffcfffb9
+(0x300047) and the worker returns without a word. The 2026-11-27 boot that
+worked pushed adsp.mbn over the ring after the root was up, so the rails
+were already voted.
+
+Send the donor's AOSS QMP load_state message and vote cx/mx/mxc at 0x1a0
+before PAS, reset a DSP the bootloader may have left running, and retry
+the init/mem/auth ladder three times 15 s apart. The log names the QMP
+result and each attempt's transport, so the next boot says whether the
+AOP or the rails were the gate.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -13,8 +13,12 @@
+  * After the ready bit the worker opens the donor's GLINK transport on the
+  * SMEM FIFOs and asks the ADSP audio framework manager (APM) for its SPF
+  * state; QcomGlink.c and ShengGpr.c are ported into mondrian_glink.c and
+- * mondrian_gpr.c (BSD-2-Clause-Patent). No QMP load-state vote and no RPMh
+- * rail vote: PAS alone brought the ADSP up on this unit.
++ * mondrian_gpr.c (BSD-2-Clause-Patent). PAS alone is not enough once the
++ * worker runs at bsd_init: the AOP keeps LPASS collapsed until it is told the
++ * image is loading over AOSS QMP, and TZ's auth_and_reset then answers
++ * transport 0xffcfffb9 (measured 2026-11-30). The worker sends that message
++ * and votes cx/mx/mxc before PAS, as the donor does, and retries the ladder
++ * after the GPU's attach has voted the rails.
+  */
+ #include <sys/param.h>
+ #include <sys/conf.h>
+@@ -40,6 +44,9 @@
+ extern vm_offset_t ml_io_map_unmappable(vm_offset_t, vm_size_t, unsigned int);
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern uint64_t ml_get_timebase(void);
++extern uint32_t mondrian_cmd_db_addr(const char *id);
++extern int mondrian_rpmh_write_batch(const uint32_t *addr,
++    const uint32_t *data, uint32_t n);
+ extern void mondrian_log_flush_now(void);
+ extern int mondrian_root_read(const char *, void *, unsigned, off_t);
+ extern kern_return_t thread_terminate(thread_t);
+@@ -62,7 +69,15 @@
+ #define ADSP_SCM_INIT		1u
+ #define ADSP_SCM_MEM_SETUP	2u
+ #define ADSP_SCM_AUTH		5u
++#define ADSP_SCM_SHUTDOWN	6u
+ 
++/* AOSS QMP descriptor words (QcomQmp.c) and the message the AOP takes. */
++#define ADSP_QMP_MAGIC		0x4d41494cu
++#define ADSP_QMP_UP		0xffffu
++#define ADSP_QMP_MESSAGE	0x64u
++/* The level the ADSP's parent supplies run at in the working vendor state. */
++#define ADSP_RAIL_LEVEL		0x1a0u
++
+ /* dtb/mondrian-live.dtb: /reserved-memory/adsp_region@9fd00000. */
+ #define ADSP_CARVEOUT_BASE	0x9fd00000ULL
+ #define ADSP_CARVEOUT_SIZE	0x3100000ULL
+@@ -1280,6 +1295,104 @@
+ 	adsp_log("pas %s -> rc=%d transport=%d result=%lld", name, rc,
+ 	    transport, (long long)result);
+ 	return (rc == 0 && transport == 0 && result == 0) ? 0 : -1;
++}
++
++/*
++ * Tell the AOP the ADSP image is loading. The AOP owns the LPASS power
++ * island: without this vote it stays collapsed and TZ's auth_and_reset
++ * fails with transport 0xffcfffb9 (measured 2026-11-30, the same value on
++ * every boot whose worker ran at bsd_init). The link, channel and mailbox
++ * sequence is the one the GPU's ACD path already uses on this unit
++ * (mondrian_qmp_acd), polled because the QMP IRQ is not wired here; the
++ * message text is the donor's (QcomQmp.h).
++ */
++static int
++adsp_qmp_load_state(void)
++{
++	static const char msg[] =
++	    "{class: image, res: load_state, name: adsp, val: on}";
++	uint32_t off, i, j, left = 0xffffffffu;
++
++	if (adsp_aoss == 0 || adsp_ipcc == 0) {
++		return -1;
++	}
++	if (adsp_rd32(adsp_aoss, 0x0) != ADSP_QMP_MAGIC ||
++	    adsp_rd32(adsp_aoss, 0x4) != 1) {
++		adsp_log("qmp no descriptor (magic=0x%x ver=0x%x)",
++		    adsp_rd32(adsp_aoss, 0x0), adsp_rd32(adsp_aoss, 0x4));
++		return -1;
++	}
++	off = adsp_rd32(adsp_aoss, 0x38);
++	if ((off & 3u) != 0 || off < 0x3cu ||
++	    off + ADSP_QMP_MESSAGE + 4u > 0x400u) {
++		adsp_log("qmp bad mailbox 0x%x", off);
++		return -1;
++	}
++	adsp_wr32(adsp_aoss, 0x10, adsp_rd32(adsp_aoss, 0x0c));
++	adsp_wr32(adsp_aoss, 0x2c, ADSP_QMP_UP);
++	adsp_wr32(adsp_ipcc, ADSP_IPCC_SEND, 0);
++	for (i = 0; i < 1000; i++) {
++		if (adsp_rd32(adsp_aoss, 0x14) == ADSP_QMP_UP) {
++			break;
++		}
++		delay(1);
++	}
++	adsp_wr32(adsp_aoss, 0x18, ADSP_QMP_UP);
++	adsp_wr32(adsp_ipcc, ADSP_IPCC_SEND, 0);
++	for (i = 0; i < 1000; i++) {
++		if (adsp_rd32(adsp_aoss, 0x30) == ADSP_QMP_UP) {
++			break;
++		}
++		delay(1);
++	}
++	for (i = 0; i < ADSP_QMP_MESSAGE; i += 4) {
++		uint32_t w = 0;
++
++		for (j = 0; j < 4 && i + j < sizeof(msg) - 1; j++) {
++			((uint8_t *)&w)[j] = (uint8_t)msg[i + j];
++		}
++		adsp_wr32(adsp_aoss, off + 4 + i, w);
++	}
++	adsp_wr32(adsp_aoss, off, ADSP_QMP_MESSAGE);
++	adsp_wr32(adsp_ipcc, ADSP_IPCC_SEND, 0);
++	for (i = 0; i < 1000; i++) {
++		left = adsp_rd32(adsp_aoss, off);
++		if (left == 0) {
++			break;
++		}
++		delay(1);
++	}
++	adsp_log("qmp load_state adsp len=0x%x left=0x%x after %u ms",
++	    ADSP_QMP_MESSAGE, left, i);
++	return left == 0 ? 0 : -1;
++}
++
++/* cx/mx/mxc at the vendor level: the ADSP's parent supplies. */
++static void
++adsp_vote_rails(void)
++{
++	static const char *rails[] = { "cx.lvl", "mx.lvl", "mxc.lvl" };
++	uint32_t addr[3], data[3], n = 0, r;
++
++	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
++		uint32_t a = mondrian_cmd_db_addr(rails[r]);
++
++		if (a == 0) {
++			adsp_log("rail %s not in the cmd-db", rails[r]);
++			continue;
++		}
++		addr[n] = a;
++		data[n] = ADSP_RAIL_LEVEL;
++		n++;
++	}
++	if (n == 0) {
++		return;
++	}
++	if (mondrian_rpmh_write_batch(addr, data, n) != 0) {
++		adsp_log("rail vote failed");
++	} else {
++		adsp_log("rails voted to 0x%x (%u)", ADSP_RAIL_LEVEL, n);
++	}
+ }
+ 
+ static void
+@@ -1293,6 +1406,7 @@
+ 	ppnum_t pn;
+ 	int reloc = 0, have_pre = 0;
+ 	uint32_t i;
++	int auth, attempt;
+ 
+ 	adsp_log("worker start; waiting for %s (last read=%d)",
+ 	    ADSP_FW_PATH, adsp_last_read);
+@@ -1387,7 +1501,20 @@
+ 	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
+ 	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
+ 
++	/*
++	 * The AOP and the rails come first: the worker runs at bsd_init, long
++	 * before the GPU's attach votes cx/mx, and without both votes TZ's
++	 * reset release answers transport 0xffcfffb9. A boot that left the
++	 * ADSP running (the bootloader's charger image) is reset first.
++	 */
++	adsp_vote_rails();
++	(void)adsp_qmp_load_state();
+ 	args[0] = ADSP_PAS_ID;
++	args[1] = 0;
++	args[2] = 0;
++	(void)adsp_pas_call(ADSP_SCM_SHUTDOWN, 1, args, "shutdown(before)");
++
++	args[0] = ADSP_PAS_ID;
+ 	args[1] = meta_pa;
+ 	args[2] = 0;
+ 	if (adsp_pas_call(ADSP_SCM_INIT, 2u | (2u << 6), args,
+@@ -1440,11 +1567,50 @@
+ 		    at, p->filesz, p->memsz);
+ 	}
+ 
+-	args[0] = ADSP_PAS_ID;
+-	args[1] = 0;
+-	args[2] = 0;
+-	start = mach_absolute_time();
+-	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0) {
++	/*
++	 * The first ladder can still land before the GPU attach has voted the
++	 * rails (its gfx vote and RPMh transaction are what lift cx/mx on this
++	 * unit). Three attempts, 15 s apart, each a full init/mem/auth with
++	 * the image already in the carve-out: the successful 2026-11-27 boot
++	 * authenticated after the root was up, not at bsd_init.
++	 */
++	auth = -1;
++	for (attempt = 0; attempt < 3; attempt++) {
++		if (attempt != 0) {
++			adsp_vote_rails();
++			(void)adsp_qmp_load_state();
++			args[0] = ADSP_PAS_ID;
++			args[1] = meta_pa;
++			args[2] = 0;
++			auth = adsp_pas_call(ADSP_SCM_INIT, 2u | (2u << 6),
++			    args, "init_image(retry)");
++			if (auth == 0) {
++				args[0] = ADSP_PAS_ID;
++				args[1] = ADSP_CARVEOUT_BASE;
++				args[2] = span;
++				auth = adsp_pas_call(ADSP_SCM_MEM_SETUP, 3,
++				    args, "mem_setup(retry)");
++			}
++		}
++		if (auth == 0) {
++			args[0] = ADSP_PAS_ID;
++			args[1] = 0;
++			args[2] = 0;
++			auth = adsp_pas_call(ADSP_SCM_AUTH, 1, args,
++			    "auth_and_reset");
++			if (auth == 0) {
++				start = mach_absolute_time();
++				break;
++			}
++		}
++		if (attempt < 2) {
++			adsp_log("PAS attempt %u failed; waiting 15 s for the "
++			    "rails", attempt + 1);
++			delay(15000);
++		}
++	}
++	if (auth != 0) {
++		adsp_log("auth failed after 3 attempts");
+ 		return;
+ 	}
+ 	ready = adsp_wait_ready();

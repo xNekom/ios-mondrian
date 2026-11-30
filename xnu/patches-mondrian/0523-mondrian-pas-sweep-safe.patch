@@ -1,0 +1,129 @@
+xnu 0523: sweep PAS support on commands 7 and 8, drop the TZ diag read
+
+The 0522 boot that read the TZ diag area (pointer 0x14696000 from
+qcom,tz-log@146AA720) died before USB: that area is not readable from the
+AP, so the worker no longer touches it. What is left is the support table,
+now on both command 7 (mainline PAS_IS_SUPPORTED) and command 8 (the
+tzbsp_pil_is_subsystem_supported id in the TZ handler table), over ids 0..15
+and 36, before and after the failed authentication. The table answers
+whether the query or the id is what returned 0 for PAS1.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -18,8 +18,9 @@
+  * image is loading over AOSS QMP, and TZ's auth_and_reset then answers
+  * transport 0xffcfffb9 (measured 2026-11-30). The worker sends that message
+  * and votes cx/mx/mxc before PAS, as the donor does. When the TZ still
+- * refuses, the worker asks PAS_IS_SUPPORTED and prints the TZ diag ring, so
+- * the refusal is read instead of inferred.
++ * refuses, the worker sweeps PAS_IS_SUPPORTED (commands 7 and 8) over the ids
++ * this SoC family uses; the diag area the IMEM pointer names is not readable
++ * from the AP (the 0523 boot died reading it), so it stays untouched.
+  */
+ #include <sys/param.h>
+ #include <sys/conf.h>
+@@ -72,6 +73,7 @@
+ #define ADSP_SCM_AUTH		5u
+ #define ADSP_SCM_SHUTDOWN	6u
+ #define ADSP_SCM_SUPPORTED	7u
++#define ADSP_SCM_SUPPORTED_ALT	8u
+ 
+ /* The live TZ log: qcom,tz-log@146AA720 holds the pointer to the diag area
+  * (drivers/firmware/qcom/tz_log.c); the region after it is the area itself. */
+@@ -1418,75 +1420,21 @@
+ 	uint32_t i;
+ 
+ 	for (i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+-		uint64_t args[3] = { ids[i], 0, 0 };
+-		int32_t transport = -1;
+-		int64_t result = -1;
+-		int rc = mondrian_scm_call(ADSP_SCM_PIL_BASE | ADSP_SCM_SUPPORTED,
+-		    1, args, &transport, &result);
++		static const uint32_t cmds[] = {
++			ADSP_SCM_SUPPORTED, ADSP_SCM_SUPPORTED_ALT
++		};
++		uint32_t c;
+ 
+-		adsp_log("pas %s supported(%u) -> rc=%d transport=%d result=%lld",
+-		    when, ids[i], rc, transport, (long long)result);
+-	}
+-}
+-
+-/*
+- * The TZ's own diag ring. Its first word points at the area; the area is the
+- * tzdbg_t header plus the per-category rings (tz_log.c). The area is printed
+- * as words and as printable runs: if the log is encrypted the runs are
+- * absent, and the words say so.
+- */
+-static void
+-adsp_tzlog_dump(void)
+-{
+-	vm_offset_t imem, area;
+-	uint32_t phys, i, j;
+-	char text[96];
++		for (c = 0; c < sizeof(cmds) / sizeof(cmds[0]); c++) {
++			uint64_t args[3] = { ids[i], 0, 0 };
++			int32_t transport = -1;
++			int64_t result = -1;
++			int rc = mondrian_scm_call(ADSP_SCM_PIL_BASE | cmds[c],
++			    1, args, &transport, &result);
+ 
+-	imem = ml_io_map_unmappable(ADSP_IMEM_BASE, 0x2000, VM_WIMG_IO);
+-	if (imem == 0) {
+-		adsp_log("tzlog: imem map failed");
+-		return;
+-	}
+-	phys = adsp_rd32(imem, ADSP_TZLOG_PTR_OFF);
+-	adsp_log("tzlog: imem+0x%x -> ptr=0x%x", ADSP_TZLOG_PTR_OFF, phys);
+-	/* The area is not DDR (measured pointer 0x14696000, near IMEM), so
+-	 * accept any 4 KiB-aligned address the mapping can reach. */
+-	if (phys < 0x10000000u || phys > 0xc0000000u || (phys & 0xfffu) ||
+-	    phys == 0xfffff000u) {
+-		adsp_log("tzlog: implausible pointer, no area");
+-		return;
+-	}
+-	area = ml_io_map_unmappable(phys, ADSP_TZLOG_SIZE, VM_WIMG_IO);
+-	if (area == 0) {
+-		adsp_log("tzlog: area map failed");
+-		return;
+-	}
+-	for (i = 0; i < 24; i += 4) {
+-		adsp_log("tzlog[%02x]=0x%08x 0x%08x 0x%08x 0x%08x", i * 4,
+-		    adsp_rd32(area, i * 4), adsp_rd32(area, (i + 1) * 4),
+-		    adsp_rd32(area, (i + 2) * 4), adsp_rd32(area, (i + 3) * 4));
+-	}
+-	for (i = 0; i < ADSP_TZLOG_SIZE; ) {
+-		if (adsp_rd32(area, i) == 0 && (i % 4) == 0) {
+-			i += 4;
+-			continue;
+-		}
+-		j = 0;
+-		while (j < sizeof(text) - 1 && i + j < ADSP_TZLOG_SIZE) {
+-			uint8_t c = *(volatile uint8_t *)(area + i + j);
+-
+-			if (c < 0x20 || c > 0x7e) {
+-				break;
+-			}
+-			text[j] = (char)c;
+-			j++;
+-		}
+-		if (j >= 8) {
+-			text[j] = 0;
+-			adsp_log("tzlog[%04x] \"%s\"", i, text);
+-			i += j;
+-		} else {
+-			i++;
++			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
++			    when, cmds[c], ids[i], rc, transport,
++			    (long long)result);
+ 		}
+ 	}
+ }
+@@ -1672,7 +1620,6 @@
+ 		 * refusal is the TZ's own: ask which PAS ids it knows and read
+ 		 * its diag ring while the failed state is fresh. */
+ 		adsp_pas_probe("post");
+-		adsp_tzlog_dump();
+ 		return;
+ 	}
+ 	ready = adsp_wait_ready();

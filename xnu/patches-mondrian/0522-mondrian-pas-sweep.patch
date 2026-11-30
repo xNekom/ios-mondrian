@@ -1,0 +1,80 @@
+xnu 0522: sweep the PAS ids the TZ knows and fix the tz-log range
+
+PAS_IS_SUPPORTED(1) answers transport 0 with result 0 on the 0521 boot, so
+the TZ's PIL does not list PAS1 - or the query's id does not mean what the
+vendor trees use. Sweep 0..15 and 36 before PAS and again after the failure,
+so the answer is a table and not an inference. The TZ diag pointer read from
+qcom,tz-log@146AA720 was 0x14696000 (not DDR, near IMEM), which the 0521
+range check rejected; accept any 4 KiB-aligned mapping address instead.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1403,18 +1403,30 @@
+ 	}
+ }
+ 
+-/* 0x1 = PAS1 is a subsystem this TZ's PIL knows. */
++/*
++ * Which PAS ids this TZ's PIL knows. PAS_IS_SUPPORTED on PAS1 answered 0
++ * (measured 2026-11-30: transport=0, result=0), so sweep the ids this SoC
++ * family uses instead of assuming 1: 1 and 13 are ADSP and ZAP on the
++ * vendor trees, 36 is the SM8550 ADSP DTB.
++ */
+ static void
+-adsp_pas_probe(void)
++adsp_pas_probe(const char *when)
+ {
+-	uint64_t args[3] = { ADSP_PAS_ID, 0, 0 };
+-	int32_t transport = -1;
+-	int64_t result = -1;
+-	int rc = mondrian_scm_call(ADSP_SCM_PIL_BASE | ADSP_SCM_SUPPORTED, 1,
+-	    args, &transport, &result);
++	static const uint32_t ids[] = {
++		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 36
++	};
++	uint32_t i;
+ 
+-	adsp_log("pas supported(%u) -> rc=%d transport=%d result=%lld",
+-	    ADSP_PAS_ID, rc, transport, (long long)result);
++	for (i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
++		uint64_t args[3] = { ids[i], 0, 0 };
++		int32_t transport = -1;
++		int64_t result = -1;
++		int rc = mondrian_scm_call(ADSP_SCM_PIL_BASE | ADSP_SCM_SUPPORTED,
++		    1, args, &transport, &result);
++
++		adsp_log("pas %s supported(%u) -> rc=%d transport=%d result=%lld",
++		    when, ids[i], rc, transport, (long long)result);
++	}
+ }
+ 
+ /*
+@@ -1437,7 +1449,10 @@
+ 	}
+ 	phys = adsp_rd32(imem, ADSP_TZLOG_PTR_OFF);
+ 	adsp_log("tzlog: imem+0x%x -> ptr=0x%x", ADSP_TZLOG_PTR_OFF, phys);
+-	if (phys < 0x80000000u || phys > 0xc0000000u || (phys & 0xfffu)) {
++	/* The area is not DDR (measured pointer 0x14696000, near IMEM), so
++	 * accept any 4 KiB-aligned address the mapping can reach. */
++	if (phys < 0x10000000u || phys > 0xc0000000u || (phys & 0xfffu) ||
++	    phys == 0xfffff000u) {
+ 		adsp_log("tzlog: implausible pointer, no area");
+ 		return;
+ 	}
+@@ -1589,6 +1604,7 @@
+ 	 */
+ 	adsp_vote_rails();
+ 	(void)adsp_qmp_load_state();
++	adsp_pas_probe("pre");
+ 	args[0] = ADSP_PAS_ID;
+ 	args[1] = 0;
+ 	args[2] = 0;
+@@ -1655,7 +1671,7 @@
+ 		/* The rails and the AOP vote are already in (measured), so the
+ 		 * refusal is the TZ's own: ask which PAS ids it knows and read
+ 		 * its diag ring while the failed state is fresh. */
+-		adsp_pas_probe();
++		adsp_pas_probe("post");
+ 		adsp_tzlog_dump();
+ 		return;
+ 	}

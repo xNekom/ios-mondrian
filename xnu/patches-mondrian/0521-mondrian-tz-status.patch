@@ -1,0 +1,188 @@
+xnu 0521: ask the TZ which PAS ids it knows and read its diag ring
+
+auth_and_reset on PAS1 answers transport 0xffcfffb9 (TZ status 0x46) on
+every boot, with the AOP load_state accepted and cx/mx/mxc voted before the
+call, so the refusal is inside TZ. The retry ladder 0520 added never helped
+and its two 15 s delay() spins are what made the boot's first minute crawl;
+drop it. On the failure, ask PAS_IS_SUPPORTED for PAS1 and dump the TZ diag
+ring the live tree exposes at qcom,tz-log@146AA720 (the first word points at
+the area), so the next boot names the failing check instead of guessing.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -17,8 +17,9 @@
+  * worker runs at bsd_init: the AOP keeps LPASS collapsed until it is told the
+  * image is loading over AOSS QMP, and TZ's auth_and_reset then answers
+  * transport 0xffcfffb9 (measured 2026-11-30). The worker sends that message
+- * and votes cx/mx/mxc before PAS, as the donor does, and retries the ladder
+- * after the GPU's attach has voted the rails.
++ * and votes cx/mx/mxc before PAS, as the donor does. When the TZ still
++ * refuses, the worker asks PAS_IS_SUPPORTED and prints the TZ diag ring, so
++ * the refusal is read instead of inferred.
+  */
+ #include <sys/param.h>
+ #include <sys/conf.h>
+@@ -70,7 +71,14 @@
+ #define ADSP_SCM_MEM_SETUP	2u
+ #define ADSP_SCM_AUTH		5u
+ #define ADSP_SCM_SHUTDOWN	6u
++#define ADSP_SCM_SUPPORTED	7u
+ 
++/* The live TZ log: qcom,tz-log@146AA720 holds the pointer to the diag area
++ * (drivers/firmware/qcom/tz_log.c); the region after it is the area itself. */
++#define ADSP_IMEM_BASE		0x146aa000ULL
++#define ADSP_TZLOG_PTR_OFF	0x720u
++#define ADSP_TZLOG_SIZE		0x3000u
++
+ /* AOSS QMP descriptor words (QcomQmp.c) and the message the AOP takes. */
+ #define ADSP_QMP_MAGIC		0x4d41494cu
+ #define ADSP_QMP_UP		0xffffu
+@@ -1392,6 +1400,79 @@
+ 		adsp_log("rail vote failed");
+ 	} else {
+ 		adsp_log("rails voted to 0x%x (%u)", ADSP_RAIL_LEVEL, n);
++	}
++}
++
++/* 0x1 = PAS1 is a subsystem this TZ's PIL knows. */
++static void
++adsp_pas_probe(void)
++{
++	uint64_t args[3] = { ADSP_PAS_ID, 0, 0 };
++	int32_t transport = -1;
++	int64_t result = -1;
++	int rc = mondrian_scm_call(ADSP_SCM_PIL_BASE | ADSP_SCM_SUPPORTED, 1,
++	    args, &transport, &result);
++
++	adsp_log("pas supported(%u) -> rc=%d transport=%d result=%lld",
++	    ADSP_PAS_ID, rc, transport, (long long)result);
++}
++
++/*
++ * The TZ's own diag ring. Its first word points at the area; the area is the
++ * tzdbg_t header plus the per-category rings (tz_log.c). The area is printed
++ * as words and as printable runs: if the log is encrypted the runs are
++ * absent, and the words say so.
++ */
++static void
++adsp_tzlog_dump(void)
++{
++	vm_offset_t imem, area;
++	uint32_t phys, i, j;
++	char text[96];
++
++	imem = ml_io_map_unmappable(ADSP_IMEM_BASE, 0x2000, VM_WIMG_IO);
++	if (imem == 0) {
++		adsp_log("tzlog: imem map failed");
++		return;
++	}
++	phys = adsp_rd32(imem, ADSP_TZLOG_PTR_OFF);
++	adsp_log("tzlog: imem+0x%x -> ptr=0x%x", ADSP_TZLOG_PTR_OFF, phys);
++	if (phys < 0x80000000u || phys > 0xc0000000u || (phys & 0xfffu)) {
++		adsp_log("tzlog: implausible pointer, no area");
++		return;
++	}
++	area = ml_io_map_unmappable(phys, ADSP_TZLOG_SIZE, VM_WIMG_IO);
++	if (area == 0) {
++		adsp_log("tzlog: area map failed");
++		return;
++	}
++	for (i = 0; i < 24; i += 4) {
++		adsp_log("tzlog[%02x]=0x%08x 0x%08x 0x%08x 0x%08x", i * 4,
++		    adsp_rd32(area, i * 4), adsp_rd32(area, (i + 1) * 4),
++		    adsp_rd32(area, (i + 2) * 4), adsp_rd32(area, (i + 3) * 4));
++	}
++	for (i = 0; i < ADSP_TZLOG_SIZE; ) {
++		if (adsp_rd32(area, i) == 0 && (i % 4) == 0) {
++			i += 4;
++			continue;
++		}
++		j = 0;
++		while (j < sizeof(text) - 1 && i + j < ADSP_TZLOG_SIZE) {
++			uint8_t c = *(volatile uint8_t *)(area + i + j);
++
++			if (c < 0x20 || c > 0x7e) {
++				break;
++			}
++			text[j] = (char)c;
++			j++;
++		}
++		if (j >= 8) {
++			text[j] = 0;
++			adsp_log("tzlog[%04x] \"%s\"", i, text);
++			i += j;
++		} else {
++			i++;
++		}
+ 	}
+ }
+ 
+@@ -1406,7 +1487,6 @@
+ 	ppnum_t pn;
+ 	int reloc = 0, have_pre = 0;
+ 	uint32_t i;
+-	int auth, attempt;
+ 
+ 	adsp_log("worker start; waiting for %s (last read=%d)",
+ 	    ADSP_FW_PATH, adsp_last_read);
+@@ -1567,50 +1647,16 @@
+ 		    at, p->filesz, p->memsz);
+ 	}
+ 
+-	/*
+-	 * The first ladder can still land before the GPU attach has voted the
+-	 * rails (its gfx vote and RPMh transaction are what lift cx/mx on this
+-	 * unit). Three attempts, 15 s apart, each a full init/mem/auth with
+-	 * the image already in the carve-out: the successful 2026-11-27 boot
+-	 * authenticated after the root was up, not at bsd_init.
+-	 */
+-	auth = -1;
+-	for (attempt = 0; attempt < 3; attempt++) {
+-		if (attempt != 0) {
+-			adsp_vote_rails();
+-			(void)adsp_qmp_load_state();
+-			args[0] = ADSP_PAS_ID;
+-			args[1] = meta_pa;
+-			args[2] = 0;
+-			auth = adsp_pas_call(ADSP_SCM_INIT, 2u | (2u << 6),
+-			    args, "init_image(retry)");
+-			if (auth == 0) {
+-				args[0] = ADSP_PAS_ID;
+-				args[1] = ADSP_CARVEOUT_BASE;
+-				args[2] = span;
+-				auth = adsp_pas_call(ADSP_SCM_MEM_SETUP, 3,
+-				    args, "mem_setup(retry)");
+-			}
+-		}
+-		if (auth == 0) {
+-			args[0] = ADSP_PAS_ID;
+-			args[1] = 0;
+-			args[2] = 0;
+-			auth = adsp_pas_call(ADSP_SCM_AUTH, 1, args,
+-			    "auth_and_reset");
+-			if (auth == 0) {
+-				start = mach_absolute_time();
+-				break;
+-			}
+-		}
+-		if (attempt < 2) {
+-			adsp_log("PAS attempt %u failed; waiting 15 s for the "
+-			    "rails", attempt + 1);
+-			delay(15000);
+-		}
+-	}
+-	if (auth != 0) {
+-		adsp_log("auth failed after 3 attempts");
++	args[0] = ADSP_PAS_ID;
++	args[1] = 0;
++	args[2] = 0;
++	start = mach_absolute_time();
++	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0) {
++		/* The rails and the AOP vote are already in (measured), so the
++		 * refusal is the TZ's own: ask which PAS ids it knows and read
++		 * its diag ring while the failed state is fresh. */
++		adsp_pas_probe();
++		adsp_tzlog_dump();
+ 		return;
+ 	}
+ 	ready = adsp_wait_ready();
