@@ -99,6 +99,22 @@ elif [ -d "$DXB_DIR/xnu" ]; then
 	echo "warning: $DXB_DIR/xnu has no git HEAD; leaving it untouched" >&2
 fi
 
+# Headers generated from inputs that are not in git (the GMU firmware blob, the
+# CP profile) survive the reset only if they are installed again afterwards.
+LOCAL=${LOCAL:-$DXB_DIR/local}
+if [ -d "$LOCAL" ]; then
+	for h in "$LOCAL"/*.h; do
+		[ -e "$h" ] || continue
+		echo "== installing local header $(basename "$h")"
+		cp -f "$h" "$DXB_DIR/xnu/bsd/dev/"
+	done
+fi
+if [ "$BOARD" = mondrian ] && [ ! -f "$DXB_DIR/xnu/bsd/dev/mondrian_gmu_fw.h" ]; then
+	echo "error: no mondrian_gmu_fw.h; generate it from gmu_gen70000.bin" >&2
+	echo "       (tools/gen-gmu-fw.py) and put it in $LOCAL" >&2
+	exit 1
+fi
+
 # Xcode 16 and newer ship an iig that emits IORPC.kernelContent, a field this
 # xnu (8796) does not have: the CI pins Xcode 15 for that reason. The generated
 # DriverKit stubs do not depend on the kernel config, so reuse the ones an
