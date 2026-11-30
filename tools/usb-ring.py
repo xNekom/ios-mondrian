@@ -564,7 +564,7 @@ def main():
                                  "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw", "spmimap",
                                  "btuart", "wififw", "wifibhi", "wifistat",
                                  "wifistage",
-                                 "rf", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs"))
+                                 "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs"))
     parser.add_argument("args", nargs="*")
     parser.add_argument("--timeout", type=float, default=60.0,
                         help="seconds to wait for the dump (default 60)")
@@ -620,6 +620,77 @@ def main():
         sys.stdout.buffer.write(answer)
         sys.stdout.buffer.flush()
         return 0
+    if args.command == "blkdump":
+        # Pull a raw block device through the kernel's 1000-byte "rf" read:
+        # /dev/rufsmodem0 is the modem partition (xnu 0519), which is where a
+        # phone with no Android keeps its stock ADSP firmware. One socket for
+        # the whole transfer, because process startup costs more than a read.
+        if len(args.args) < 2:
+            print("usage: usb-ring.py blkdump PATH OUT [SIZE]", file=sys.stderr)
+            return 2
+        path, out = args.args[0], args.args[1]
+        size = int(args.args[2], 0) if len(args.args) > 2 else 0
+        # The kernel's cdev read goes through physio, which truncates the uio
+        # offset to the 512-byte sector before the strategy sees it: an
+        # unaligned request returns the data from the sector start and shifts
+        # the whole image. Keep both the offset and the length sector-aligned.
+        step = 1024
+
+        # The reply is raw bytes with no sequence number, so a lost datagram
+        # must not be retried on the same source port: a late answer would be
+        # read as the next chunk and shift the whole image. Each socket gets an
+        # ephemeral port and is replaced after a timeout, which leaves the late
+        # answer at a closed port and keeps the stream aligned.
+        def fresh():
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(5.0)
+            return s
+
+        s = fresh()
+        off = 0
+        misses = 0
+        try:
+            with open(out, "wb") as f:
+                while size == 0 or off < size:
+                    want = step if size == 0 else min(step, size - off)
+                    s.sendto(b"rf %s %d %d" % (path.encode(), off, want), PHONE)
+                    try:
+                        data, _ = s.recvfrom(2048)
+                    except socket.timeout:
+                        s.close()
+                        s = fresh()
+                        misses += 1
+                        if misses > 8:
+                            print("\nblkdump: no answer at %#x" % off, file=sys.stderr)
+                            return 1
+                        continue
+                    misses = 0
+                    if len(data) < want:
+                        if data[:3] == b"rf ":
+                            print("\n%s" % data.decode(errors="replace").strip(),
+                                  file=sys.stderr)
+                            break
+                        f.write(data)
+                        off += len(data)
+                        break
+                    f.write(data)
+                    off += len(data)
+                    if off % (1 << 20) < want:
+                        print("\r%u MiB" % (off >> 20), end="", file=sys.stderr)
+        finally:
+            s.close()
+        print("\nblkdump: %u bytes -> %s" % (off, out), file=sys.stderr)
+        return 0
+    if args.command == "alt":
+        # Pick the raw partition /dev/rufsmodem0 reads (xnu 0519): the probe
+        # tries the A/B and plain names, and this overrides the choice.
+        if not args.args:
+            print("usage: usb-ring.py alt NAME", file=sys.stderr)
+            return 2
+        answer = simple("alt %s" % args.args[0])
+        print(answer.decode(errors="replace").strip() if answer else "no answer",
+              file=sys.stderr)
+        return 0 if answer and b"alt 0" in answer else 1
     if args.command == "mem":
         simple("mem")
         print("mem requested: the histogram goes to the live log (udp/5140)")
