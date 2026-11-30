@@ -364,15 +364,29 @@ object 1) returns 0 and does not change that: the host needs something else
 before it publishes them globally. Inspecting the host's decision is the next
 step; the plug-in side is as complete as it can be made from the public API.
 
-Static pass on the shipped host (2026-11-30): the calls of
-`HALS_System::GetDeviceList` resolve to
-`HALS_System::_CopyDeviceManagerList` and
-`HALS_DeviceManager::CopyDeviceList(..., HALS_Client*)`, with
-`_GetVisibleTapList` and `HALS_ObjectMap::CopyObjectByObjectID` alongside.
-So the global list is built from device managers, then filtered per client;
-there is no plug-in property in that path to satisfy by changing the driver.
-Any further probe needs to observe the host's device-manager list at runtime,
-which this host cannot instrument without patching the dyld shared cache.
+The host side of that path is now read end to end (2026-11-30).
+`HALS_System::GetDeviceList` (`0x1af7e0734`) and
+`HALS_System::GetNumberDevices` (`0x1af7e2a34`) walk the device managers, call
+`HALS_DeviceManager::CopyDeviceList`, then pass every device through
+`HALS_IODevice::CanBeAggregated()` (vtable `+0xe0`), selected by an internal
+`DeviceListKind`:
+
+| kind | keeps | used by |
+| --- | --- | --- |
+| 0 | `CanBeAggregated() != 0` | `'rdv#'` |
+| 1 | `CanBeAggregated() == 0` | `'dev#'`, for both the size and the data query |
+| 2 | every device | the all-device scan `DeviceManagerCreated` runs |
+
+`HALS_PlugInDevice` does not override `HALS_IODevice::CanBeAggregated()`, which
+is `mov w0, #1; ret` (`0x1af6554b4`); the classes the host otherwise publishes
+return 0 (`HALS_MetaDevice` `0x1af7874d4`, `HALS_AHPDevice` `0x1af77534c`). So
+`kAudioHardwarePropertyDevices` (`'dev#'`, kind 1) counts zero for every device
+a HAL plug-in creates, while the system's own kind-2 scan still sees them: the
+default-output property answered our Actuator (ID 50) with the same plug-in
+loaded (measured). The gates inside `HALS_DeviceManager::CopyDeviceList` are not
+the reason: for an output device `IsHidden` is 0 (the driver answers `'hidn'`),
+`CanBeSeenByProcess` is true without an access entitlement, and the input-only
+flag at `+0x1b0` is clear.
 
 A 2026-11-30 attempt scheduled the query on mediaserverd's main runloop 30 s
 in (`CFRunLoopTimer`) and also logged from the injected pthread after a 30 s
@@ -382,13 +396,26 @@ relaunches constantly under this hook, so the delay never completes in one
 process. The timer code in `tools/mondrian-audio-route.c` is unverified; do
 not treat it as a working probe.
 
-Patching the dyld shared cache was checked on 2026-11-30 instead of assumed:
-the kernel ring has no `ls` or `rd` handler (`ls` answers only `ls 0`, `rd`
-answers `no answer`), so the on-device cache cannot even be inspected through
-the control channel, and its subcache files are ~115 MB each. `wfile` of that
-size is known to damage the HFS userdata volume (the 6.6 MB limit is already
-documented). Building a patched CoreAudio image off-device therefore has no
-safe install path here; this closes the host-patch route from this host.
+The cache can be patched off-device without mounting the root read-write:
+`tools/dsc-patch.py` addresses four-byte writes by cache VM address, checks the
+instruction it replaces, and accepts either a mounted cache directory or the
+unmounted root image, where it resolves the cache files through the HFS+
+catalog (hard links included) and writes through their fork extents. The patch
+closes the kind-1 filter in both functions, so `'dev#'` returns every device the
+managers hold, exactly as kind 2 already does internally:
+
+| VM address | instruction | replacement |
+| --- | --- | --- |
+| `0x1af7e2b48` | `tbnz w0, #0, ...` (size, kind 1) | `nop` |
+| `0x1af7e0858` | `tbnz w0, #0, ...` (data, kind 1) | `nop` |
+
+Both sites live in `dyld_shared_cache_arm64.13`.
+`python3 tools/dsc-patch.py <image> --check` reports `expected` on the stock
+image and `patched` after `--apply`; `--revert` restores the original words.
+Expected on the next boot, and TODO until one runs it:
+`kAudioHardwarePropertyDevices` reports the same devices the plug-in lists and
+`AudioQueueStart` stops answering `-66680`. A root rebuilt from the IPSWs needs
+the write again.
 
 **Measured 2026-11-28, negative result: setting the default by ID does not make
 CoreAudio open the device.** `probe11` called
@@ -441,9 +468,9 @@ either. An early query inside mediaserverd returns `!obj`
 (`kAudioHardwareBadObjectError`) because its CoreAudio object graph is not
 ready yet; a spawned probe later sees the empty list.
 
-The remaining gate is therefore in CoreAudio's host-side device publication
-or client filtering. No plug-in-side property, notification timing or URI
-change is evidence-backed; do not spend another boot on them.
+The gate is the kind-1 filter above, not a plug-in property: no plug-in-side
+property, notification timing or URI change is evidence-backed, so do not spend
+another boot on them.
 
 
 After a userdata reflash the stock root brings VirtualAudio back. Delete
@@ -458,12 +485,12 @@ still 0, so the missing piece remains a userland route into this device.
 The kernel side is complete: the ADSP graph starts with `status=0`, the HAL
 loads and opens `/dev/mondrian-audio` (`opened=1`), and the SMMU map no longer
 fails. The remaining gap is userland routing: **iOS never writes samples**
-(`audio node: PCM` stays 0 when a tone is played). `VirtualAudio.plugin` is the
-routing layer that would select our `Speaker`, but it crashes mediaserverd here
-and the root tweak disables it. Work out a route to the HAL device that does
-not depend on that plug-in - either make `Speaker` the default output from our
-own plug-in, or fix the NULL bundle-id in CoreAudio's device manager. Keep
-`mondrianadsp=1` for every audio boot.
+(`audio node: PCM` stays 0 when a tone is played). With the kind-1 filter closed
+the device is expected to appear in `kAudioHardwarePropertyDevices`, so retry
+the smallest route first - make `Speaker` the default output and start an
+`AudioQueue` at it - before touching VirtualAudio again.
+`VirtualAudio.plugin` stays disabled until the NULL bundle-id crash in
+`DeviceManagerCreated` is fixed. Keep `mondrianadsp=1` for every audio boot.
 
 **Measured 2026-11-28: a direct write to the node used to hang, and that is why
 `audio node: PCM` stayed 0.** `0509`'s write copied samples through
