@@ -261,25 +261,35 @@ ring slots complete through apps-SMMU SID 0x1801. `0506` unmutes the pair and
 makes it **play a 1 kHz tone audibly** (two slots drive nothing). `0510` fixes
 the SMMU driver to remap the PCM buffer when a client re-runs the worker.
 
-**Kernel side is complete; the iOS side now sees the device but still writes
-nothing into the node.** The HAL plug-in loads and opens `/dev/mondrian-audio`
-(`audio node opened`, `client: init: sink 3`), and the ring never shows an
-`audio node: PCM` frame: no client has made `Speaker` the default output and
-started a queue yet. The device list was the earlier gate: CoreAudio's kind-1
-filter hid every `HALS_PlugInDevice` from `kAudioHardwarePropertyDevices`,
-which `tools/dsc-patch.py` closes; measured 2026-11-30, the list then names
-Speaker, Hawking, Actuator and Codec (`docs/MONDIAN_AUDIO.md`). The ADSP
-firmware now comes out of the phone's own `modem` partition (patch `0519` plus
-`usb-ring.py blkdump`); with the 2026-11-27 firmware the APM graph reached
-`status=0`, while the stock image pulled from the phone authenticates
-(`auth_and_reset` returns 0) and leaves the AOSS link at `0xffff` - that is the
-next measurement. With `VirtualAudio.plugin` active, ANY plug-in that
-initialises makes `mediaserverd` crash in
-`HALS_System::DeviceManagerCreated` (CoreFoundation `+0x7ab64`, NULL C-string),
-so the root tweak disables it. See `docs/REFERENCE_FINDINGS.md` for the
-controlled A/B table and the exhausted hypotheses; do not re-test UID,
-BundleID, ResourceBundle, open timing, the Bluetooth plug-in or
-`/product/audio`.
+**The iOS side writes into the node through an aggregate device.** The HAL
+plug-in loads and opens `/dev/mondrian-audio` (`audio node opened`,
+`client: init: sink 3`), and iOS gives a raw plug-in device no I/O context, so
+`AudioQueueStart`/`AudioDeviceCreateIOProcID` on `Speaker` answer `-66680` /
+`'unop'`. An aggregate device created from `Speaker` (master, clock and only
+sub-device) accepts the IOProc, reaches the plug-in (`client: start io 2`) and
+the plug-in's writer puts 143,360 frames (2.98 s) into the node, none dropped
+(measured 2026-11-30, `tools/mondrian-audio-aggregate.c`). The device list was
+the earlier gate: CoreAudio's kind-1 filter hid every `HALS_PlugInDevice` from
+`kAudioHardwarePropertyDevices`, which `tools/dsc-patch.py` closes; the list
+then names Speaker, Hawking, Actuator and Codec (`docs/MONDIAN_AUDIO.md`).
+
+The **ADSP** firmware now comes out of the phone's own `modem` partition (patch
+`0519` plus `usb-ring.py blkdump`) and is in the root as
+`/private/var/vm/adsp.mbn`. With the stock image `auth_and_reset` answers
+transport `0xffcfffb9`, so the 2026-11-27 "every call returns 0" was a
+different firmware **and** a different ordering: that boot pushed the file over
+the ring after the root was up, so the GPU had already voted cx/mx. The worker
+now votes the rails and sends the AOP's QMP `load_state` before PAS and
+retries the ladder (patch `0520`); the next boot answers whether the AOP or the
+rails were the gate. Patch `0510` already remaps the PCM buffer when a client
+re-runs the worker.
+
+With `VirtualAudio.plugin` active, ANY plug-in that initialises makes
+`mediaserverd` crash in `HALS_System::DeviceManagerCreated` (CoreFoundation
+`+0x7ab64`, NULL C-string), so the root tweak disables it; the aggregate route
+does not need it. See `docs/REFERENCE_FINDINGS.md` for the controlled A/B
+table and the exhausted hypotheses; do not re-test UID, BundleID,
+ResourceBundle, open timing, the Bluetooth plug-in or `/product/audio`.
 
 ## Getting the numbers off the device
 

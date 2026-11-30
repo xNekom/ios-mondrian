@@ -11,8 +11,12 @@ joined `/private/var/vm/adsp.mbn` (`tools/adsp-image.py` joins the stock
 `init_image`, `mem_setup`, the ELF segment copies and `auth_and_reset`.
 Measured 2026-11-27: every call returns 0, and the ADSP's `slave-kernel`
 SMP2P entry answers `0x6` (READY | HANDOVER, the donor's bits 1 and 2) two
-milliseconds after the reset. The `master-kernel` outbound SMP2P item and its
-LPASS doorbell go in before the load, because the ADSP looks for it at boot.
+milliseconds after the reset. That boot pushed the firmware over the ring
+after the root was up; a worker that runs at `bsd_init` with the file already
+in the root fails `auth_and_reset` with transport `0xffcfffb9` (measured
+2026-11-30), so the preconditions below are part of the sequence. The
+`master-kernel` outbound SMP2P item and its LPASS doorbell go in before the
+load, because the ADSP looks for it at boot.
 
 The standard `tools/boards.py` line has no `mondrianadsp` and only eight bytes
 of headroom. The audio test boots with a trimmed override: drop `battfix=`,
@@ -20,9 +24,13 @@ of headroom. The audio test boots with a trimmed override: drop `battfix=`,
 `mondrianadsp=1`, and let `image.sh` stamp `mondriantime` (558 bytes). Without
 the argument the image reaches SpringBoard and runs no ADSP worker.
 
-The QMP `load_state` vote and the RPMh `lcx`/`lmx` votes are **not** needed for
-this step on mondrian: the ADSP answers with the AOSS mailbox still closed.
-They stay the fallback for a service that needs the rails.
+The AOP's QMP `load_state` (`{class: image, res: load_state, name: adsp, val:
+on}`) and the RPMh `cx`/`mx`/`mxc` votes at `0x1a0` go in before PAS, as the
+donor does (patch `0520`): the AOP owns the LPASS power island and the worker's
+`bsd_init` slot is before the GPU's attach votes the rails. Measured
+2026-11-30: the AOP takes the message on the first try (`left=0x0` in 12-14
+ms) and the GPU's `rpmh batch 4` precedes the PAS calls, yet `auth_and_reset`
+still answers `0xffcfffb9`; the two are necessary but not the whole gate.
 
 **The firmware, without Windows (2026-11-30).** The stock ROM is not needed to
 get `adsp.mbn`: the phone's own `modem_b` partition carries the images in a
@@ -36,13 +44,30 @@ pulls the 380 MiB with sector-aligned `rf` reads (physio truncates the offset to
 joins them, and the file goes into the root image at
 `/private/var/vm/adsp.mbn` before the flash.
 
-Measured on the firmware that stock ROM carries: the carveout maps, the segment
-copies and `pas auth_and_reset` return 0 (`rc=0 transport=-3145799 result=0`),
-the HAL opens `/dev/mondrian-audio` and logs `client: init: sink 3 (open)`, but
-the AOSS mailbox still reads `link=0xffff ack=0xffff` and neither `slave-kernel`
-nor the GLINK handshake appears. This image does not reach the graph the
-2026-11-27 firmware did; the host path above is not the difference, so the next
-measurement is the ADSP/SMP2P side with that image.
+The `modem_b` image (the 2026-03-11 build) is not accepted as it stands:
+`init_image` and `mem_setup` answer 0 but `auth_and_reset` returns transport
+`0xffcfffb9` (`rc=0` is the SMC wrapper's return, not the PAS status; the
+worker used to treat that as success and return without a word). `modem_a`
+carries the older 2025-10-24 build. Both are kept on the host, not in git.
+
+The 0xffcfffb9 is a TZ status, not a lost call: `0xFFCFFFFF - 0x46`, and
+`shutdown` on the same boot answers `0xFFCFFFFF - 0x47`. Measured
+2026-11-30 on a `modem_a` root: the older 2025-10-24 image answers exactly
+the same pair (`init_image`/`mem_setup` 0, `auth_and_reset` `0xffcfffb9`,
+`shutdown` `0xffcfffb8`), so the refusal is not the difference between these
+two Xiaomi builds. The preconditions
+`0520` adds are measured insufficient on their own: `qmp load_state adsp
+left=0x0 after 14 ms` (the AOP takes it), and the GPU's `rpmh batch 4` has
+already voted cx/mx/mxc when the worker runs. Patch `0521` therefore drops
+the retry ladder (its two 15 s `delay()` spins cost the UI and never helped)
+and, on the failure, asks `PAS_IS_SUPPORTED` for PAS1. That query answers
+transport 0 / result 0, which is not conclusive on its own: PAS1 did
+authenticate on 2026-11-27, so `0523` sweeps commands 7 and 8 over ids 0..15
+and 36, before and after the failure, to tell a wrong query from a wrong id.
+The TZ's own diag area is **not** a readable source: its IMEM pointer
+(`0x14696000`) kills the boot before USB when mapped and read from the AP, so
+the worker no longer touches it. A newer retail firmware remains the fallback
+when the image is the reason.
 
 ## GLINK and GPR
 
@@ -287,6 +312,12 @@ what the phone's amplifier actually runs.
   before the mute release and treat SWS/BSTS as information.
 - The firmware must be pushed to `/private/var/vm/adsp.mbn`; the worker waits
   up to 60 s for it and logs every segment it copies.
+- **The TZ diag area is not readable from the AP.** The first word at
+  `qcom,tz-log@146AA720` points at `0x14696000`; mapping and reading that
+  area kills the boot before USB enumerates (measured 2026-11-30, no ring and
+  no fastboot). It is TZ-owned memory. Read the TZ's verdict from the SCM
+  return instead; the status is `0xFFCFFFFF - code` (`0xffcfffb9` is code
+  `0x46`).
 - **A restarted `mediaserverd` segfaults, and the dead audio server freezes the
   whole UI.** Measured 2026-11-27: after `killname mediaserverd`, every fresh
   instance dies at startup in CoreFoundation (`pc` `CoreFoundation+0x7ab64`,
@@ -350,6 +381,21 @@ this path.
 With the list fixed, the probe answers from any process, so the earlier "call
 AudioObject from mediaserverd's own run loop" requirement was a symptom of the
 empty list, not a property of the port.
+
+**Measured 2026-11-30: the playable object is an aggregate, not the raw
+device.** iOS gives a HAL plug-in's device no I/O context of its own:
+`AudioDeviceCreateIOProcID` on `Speaker` answers
+`kAudioHardwareUnsupportedOperationError` (`'unop'`, HALS's
+`CreateIOProcID: no IO context`), and `AudioQueueStart` on it then answers
+`-66680`. `AudioHardwareCreateAggregateDevice` (exported by CoreAudio,
+selector `'cagg'`) with `Speaker` as `master`, `clock` and its only sub-device
+returns a device that accepts the IOProc: `AudioDeviceStart` reaches the
+plug-in (`MONDRIAN ADSP: client: start io 2`) and the plug-in's writer puts
+143,360 frames (2.98 s) into `/dev/mondrian-audio`, none dropped.
+`tools/mondrian-audio-aggregate.c` builds that aggregate, sets it as the
+default output and plays a tone; its `hold` argument keeps the aggregate and
+the default alive, because a non-private aggregate belongs to the client
+connection. VirtualAudio is not part of this path.
 
 **Measured 2026-11-28: the plug-in now registers, but its devices still do not
 appear in the client device list.** `tools/mondrian-audio-probe.c` runs from a
