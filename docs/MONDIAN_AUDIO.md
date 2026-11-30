@@ -315,10 +315,10 @@ not reach a usable CoreAudio object graph in this process; do not repeat the
 same injection. The route attempt was then moved inside `MondrianAudio.driver` itself, where
 CoreAudio is already loaded (2026-11-28): `dlopen` and all three AudioObject
 symbols resolve (`dlopen=1 syms=111`), but
-`AudioObjectGetPropertyDataSize(kAudioHardwarePropertyDevices)` answers
-`size=0 err=0`. CoreAudio's device list is empty on this port, so there is no
-device to make default and no route can be created from either inside or
-outside the HAL. This is the concrete reason `audio node: PCM` stays 0.
+`AudioObjectGetPropertyDataSize(kAudioHardwarePropertyDevices)` answered
+`size=0 err=0` (the kind-1 filter below; closed on 2026-11-30), so with the
+device list empty there was nothing to make default. That is why the route
+work of this round could not reach `audio node: PCM`.
 
 A 2026-11-28 follow-up tried dispatching the same work onto
 `mediaserverd`'s main queue (`dispatch_after_f`, 15 s). The constructor logs a
@@ -327,9 +327,9 @@ valid queue pointer but the block never runs (no `dlsym` line), and
 CoreAudio object graph by either a pthread or the main queue; stop retrying
 this path.
 
-A future attempt has to call AudioObject from mediaserverd's
-own run loop (or route at the HAL plug-in level) and log before/after each call
-to see where it stops.
+With the list fixed, the probe answers from any process, so the earlier "call
+AudioObject from mediaserverd's own run loop" requirement was a symptom of the
+empty list, not a property of the port.
 
 **Measured 2026-11-28: the plug-in now registers, but its devices still do not
 appear in the client device list.** `tools/mondrian-audio-probe.c` runs from a
@@ -412,10 +412,22 @@ managers hold, exactly as kind 2 already does internally:
 Both sites live in `dyld_shared_cache_arm64.13`.
 `python3 tools/dsc-patch.py <image> --check` reports `expected` on the stock
 image and `patched` after `--apply`; `--revert` restores the original words.
-Expected on the next boot, and TODO until one runs it:
-`kAudioHardwarePropertyDevices` reports the same devices the plug-in lists and
-`AudioQueueStart` stops answering `-66680`. A root rebuilt from the IPSWs needs
-the write again.
+Measured 2026-11-30, on the flashed root with `MondrianAudio.driver` installed
+as a flat bundle over the ring (`AppleAOPAudioPlugin.driver/MondrianAudio` plus
+its `Info.plist`): `kAudioHardwarePropertyDevices` answers `size=20 err=0` and
+names five devices, the four the plug-in publishes and the stock `Null_Device`:
+
+| id | UID |
+| --- | --- |
+| 36 | `Speaker` |
+| 42 | `Hawking` |
+| 45 | `Actuator` |
+| 49 | `Codec` |
+| 63 | `Null_Device` |
+
+The same query answered `size=0 err=0` before the write, and `size=4` with the
+stock root (only `Null_Device`), which is what pins the difference to this
+filter. A root rebuilt from the IPSWs needs the write again.
 
 **Measured 2026-11-28, negative result: setting the default by ID does not make
 CoreAudio open the device.** `probe11` called
@@ -484,13 +496,14 @@ still 0, so the missing piece remains a userland route into this device.
 
 The kernel side is complete: the ADSP graph starts with `status=0`, the HAL
 loads and opens `/dev/mondrian-audio` (`opened=1`), and the SMMU map no longer
-fails. The remaining gap is userland routing: **iOS never writes samples**
-(`audio node: PCM` stays 0 when a tone is played). With the kind-1 filter closed
-the device is expected to appear in `kAudioHardwarePropertyDevices`, so retry
-the smallest route first - make `Speaker` the default output and start an
-`AudioQueue` at it - before touching VirtualAudio again.
-`VirtualAudio.plugin` stays disabled until the NULL bundle-id crash in
-`DeviceManagerCreated` is fixed. Keep `mondrianadsp=1` for every audio boot.
+fails. Since 2026-11-30 the device list is no longer the gap: the four devices
+are published, so the next step is the node and then the route, in that order.
+Boot with `mondrianadsp=1` so the worker creates `/dev/mondrian-audio` (without
+it the driver logs
+`MondrianAudio:/dev/mondrian-audio: No such file or directory` and drops the
+Speaker output), then make `Speaker` the default output and start an
+`AudioQueue` at it. `VirtualAudio.plugin` stays disabled until the NULL
+bundle-id crash in `DeviceManagerCreated` is fixed.
 
 **Measured 2026-11-28: a direct write to the node used to hang, and that is why
 `audio node: PCM` stayed 0.** `0509`'s write copied samples through
