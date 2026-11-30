@@ -25,12 +25,14 @@ of headroom. The audio test boots with a trimmed override: drop `battfix=`,
 the argument the image reaches SpringBoard and runs no ADSP worker.
 
 The AOP's QMP `load_state` (`{class: image, res: load_state, name: adsp, val:
-on}`) and the RPMh `cx`/`mx`/`mxc` votes at `0x1a0` go in before PAS, as the
-donor does (patch `0520`): the AOP owns the LPASS power island and the worker's
-`bsd_init` slot is before the GPU's attach votes the rails. Measured
-2026-11-30: the AOP takes the message on the first try (`left=0x0` in 12-14
-ms) and the GPU's `rpmh batch 4` precedes the PAS calls, yet `auth_and_reset`
-still answers `0xffcfffb9`; the two are necessary but not the whole gate.
+on}`) and the RPMh votes go in before PAS, as the donor does (patch `0520`):
+the AOP owns the LPASS power island and the worker's `bsd_init` slot is before
+the GPU's attach votes the rails. Measured 2026-11-30: the AOP takes the
+message on the first try (`left=0x0` in 12-14 ms) and the GPU's `rpmh batch
+4` precedes the PAS calls, yet `auth_and_reset` still answers `0xffcfffb9`.
+CX/MX alone are not the ADSP's supply: the node names
+`power-domains = <&rpmhpd RPMHPD_LCX>, <&rpmhpd RPMHPD_LMX>`, so `0524` votes
+`lcx.lvl` and `lmx.lvl` at their cmd-db table maximum too.
 
 **The firmware, without Windows (2026-11-30).** The stock ROM is not needed to
 get `adsp.mbn`: the phone's own `modem_b` partition carries the images in a
@@ -60,14 +62,33 @@ two Xiaomi builds. The preconditions
 left=0x0 after 14 ms` (the AOP takes it), and the GPU's `rpmh batch 4` has
 already voted cx/mx/mxc when the worker runs. Patch `0521` therefore drops
 the retry ladder (its two 15 s `delay()` spins cost the UI and never helped)
-and, on the failure, asks `PAS_IS_SUPPORTED` for PAS1. That query answers
-transport 0 / result 0, which is not conclusive on its own: PAS1 did
-authenticate on 2026-11-27, so `0523` sweeps commands 7 and 8 over ids 0..15
-and 36, before and after the failure, to tell a wrong query from a wrong id.
-The TZ's own diag area is **not** a readable source: its IMEM pointer
-(`0x14696000`) kills the boot before USB when mapped and read from the AP, so
-the worker no longer touches it. A newer retail firmware remains the fallback
-when the image is the reason.
+and, on the failure, sweeps `PAS_IS_SUPPORTED` over the ids this SoC uses.
+The answer is the SMC status, not the payload: supported ids answer transport
+0 and every other id answers `0xFFCFFFC0`. Measured 2026-11-30: **1**, 4, 9,
+12, 13, 14 and 15 are supported, so PAS1 is the ADSP's id (mainline's
+`sm8450-adsp-pas` uses `sm8350_adsp_resource`, pas_id 1) and the id was never
+the problem. The TZ's own diag area is **not** a readable source: its IMEM
+pointer (`0x14696000`) kills the boot before USB when mapped and read from the
+AP, so the worker no longer touches it.
+
+The image itself verifies: its hash segment is MBN v7 (`sw_id` 4 = LPA QDSP6,
+26 SHA-384 entries over `filesz`), and recomputing those hashes from
+`adsp.mdt` + `adsp.bNN` matches every entry, so the worker's byte-exact copy to
+`base + (paddr - min)` is not a hash mismatch. What the worker was **not**
+doing is voting the supplies that node names: `power-domains = <&rpmhpd
+RPMHPD_LCX>, <&rpmhpd RPMHPD_LMX>`. `0524` votes `lcx.lvl` and `lmx.lvl` at
+their cmd-db table maximum next to `cx`/`mx`/`mxc`. Measured 2026-11-30 with
+all five voted: the TZ still answers `0xffcfffb9`, so the power domains are
+not the gate either. The RPMh batch reports status `0x10101` for every
+command, the same value the GPU's own batch reports, so that return is not a
+usable error (the GPU's rails are up regardless).
+
+With the id, the hashes, the AOP vote and the supplies all checked, the
+remaining variable is the **image version**. The two Xiaomi builds on the
+phone (2025-10 and 2026-03) answer identically; the 2026-11-27 boot that
+authenticated used a ROM image. The test is the newest retail build (China
+`OS3.0.8.0.VMNCNXM`, 2026-06): its `images/modem.img` FAT carries `adsp.*`,
+and `tools/adsp-image.py` joins them the same way.
 
 ## GLINK and GPR
 

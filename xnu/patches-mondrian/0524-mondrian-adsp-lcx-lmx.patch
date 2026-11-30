@@ -1,0 +1,105 @@
+xnu 0524: vote the ADSP's lcx/lmx power domains before PAS
+
+The SM8450 ADSP resource names power-domains = lcx, lmx, and the donor
+votes both lcx.lvl and lmx.lvl before auth_and_reset; the worker only voted
+the global cx/mx/mxc corners. Without those two domains the ADSP core's
+supply stays off and the TZ's reset release answers 0xffcfffb9 (status
+0x46) even though init_image, mem_setup and the segment copies are exact
+(their SHA-384 hashes match the signed table over filesz). Vote lcx/lmx at
+their cmd-db table maximum, next to cx/mx/mxc, and log every level.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -17,7 +17,8 @@
+  * worker runs at bsd_init: the AOP keeps LPASS collapsed until it is told the
+  * image is loading over AOSS QMP, and TZ's auth_and_reset then answers
+  * transport 0xffcfffb9 (measured 2026-11-30). The worker sends that message
+- * and votes cx/mx/mxc before PAS, as the donor does. When the TZ still
++ * and votes its power domains (lcx/lmx) and the CX/MX corners before PAS, as
++ * the donor does. When the TZ still
+  * refuses, the worker sweeps PAS_IS_SUPPORTED (commands 7 and 8) over the ids
+  * this SoC family uses; the diag area the IMEM pointer names is not readable
+  * from the AP (the 0523 boot died reading it), so it stays untouched.
+@@ -47,6 +48,7 @@
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern uint64_t ml_get_timebase(void);
+ extern uint32_t mondrian_cmd_db_addr(const char *id);
++extern const void *mondrian_cmd_db_data(const char *id, uint32_t *len);
+ extern int mondrian_rpmh_write_batch(const uint32_t *addr,
+     const uint32_t *data, uint32_t n);
+ extern void mondrian_log_flush_now(void);
+@@ -1377,22 +1379,46 @@
+ 	return left == 0 ? 0 : -1;
+ }
+ 
+-/* cx/mx/mxc at the vendor level: the ADSP's parent supplies. */
++/*
++ * The ADSP's parent supplies are its two RPMh power domains (lcx/lmx) plus the
++ * global CX/MX corners; the ADSP resource in the vendor tree names
++ * power-domains = lcx, lmx and the donor votes both lcx.lvl and lmx.lvl
++ * before PAS. lcx/lmx take their table's top level (the donor's level index),
++ * cx/mx/mxc the vendor corner the GPU already runs at.
++ */
+ static void
+ adsp_vote_rails(void)
+ {
+-	static const char *rails[] = { "cx.lvl", "mx.lvl", "mxc.lvl" };
+-	uint32_t addr[3], data[3], n = 0, r;
++	static const char *rails[] = {
++		"cx.lvl", "mx.lvl", "mxc.lvl", "lcx.lvl", "lmx.lvl"
++	};
++	uint32_t addr[5], data[5], n = 0, r;
+ 
+ 	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
+ 		uint32_t a = mondrian_cmd_db_addr(rails[r]);
++		uint32_t level = ADSP_RAIL_LEVEL;
+ 
+ 		if (a == 0) {
+ 			adsp_log("rail %s not in the cmd-db", rails[r]);
+ 			continue;
+ 		}
++		if (r >= 3) {
++			uint32_t len = 0, i, max = 0;
++			const uint16_t *tbl = mondrian_cmd_db_data(rails[r], &len);
++
++			if (tbl == NULL || len < 2) {
++				adsp_log("rail %s has no level table", rails[r]);
++				continue;
++			}
++			for (i = 0; i < len / 2; i++) {
++				if (tbl[i] > max) {
++					max = tbl[i];
++				}
++			}
++			level = max;
++		}
+ 		addr[n] = a;
+-		data[n] = ADSP_RAIL_LEVEL;
++		data[n] = level;
+ 		n++;
+ 	}
+ 	if (n == 0) {
+@@ -1401,15 +1427,18 @@
+ 	if (mondrian_rpmh_write_batch(addr, data, n) != 0) {
+ 		adsp_log("rail vote failed");
+ 	} else {
+-		adsp_log("rails voted to 0x%x (%u)", ADSP_RAIL_LEVEL, n);
++		for (r = 0; r < n; r++) {
++			adsp_log("rail 0x%x -> 0x%x", addr[r], data[r]);
++		}
+ 	}
+ }
+ 
+ /*
+- * Which PAS ids this TZ's PIL knows. PAS_IS_SUPPORTED on PAS1 answered 0
+- * (measured 2026-11-30: transport=0, result=0), so sweep the ids this SoC
+- * family uses instead of assuming 1: 1 and 13 are ADSP and ZAP on the
+- * vendor trees, 36 is the SM8550 ADSP DTB.
++ * Which PAS ids this TZ's PIL knows. The answer is the SMC status, not the
++ * payload: supported ids answer transport 0, the others transport
++ * 0xFFCFFFC0 (measured 2026-11-30: 1, 4, 9, 12, 13, 14 and 15 are supported,
++ * 0, 2, 3, 5-8, 10, 11 and 36 are not). PAS1 is therefore the right id; the
++ * table stays in the ring so a future boot can see it in one line.
+  */
+ static void
+ adsp_pas_probe(const char *when)
