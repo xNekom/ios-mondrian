@@ -84,11 +84,23 @@ command, the same value the GPU's own batch reports, so that return is not a
 usable error (the GPU's rails are up regardless).
 
 With the id, the hashes, the AOP vote and the supplies all checked, the
-remaining variable is the **image version**. The two Xiaomi builds on the
-phone (2025-10 and 2026-03) answer identically; the 2026-11-27 boot that
-authenticated used a ROM image. The test is the newest retail build (China
-`OS3.0.8.0.VMNCNXM`, 2026-06): its `images/modem.img` FAT carries `adsp.*`,
-and `tools/adsp-image.py` joins them the same way.
+**image version** was the next test. The newest retail build (China
+`OS3.0.8.0.VMNCNXM`, 2026-06) carries a third ADSP image (`NON-HLOS.bin` in
+the fastboot ROM, `adsp.*` dated 2026-06-01, 23,605,672 B joined, its
+SHA-384 table verified): it answers `0xffcfffb9` exactly like the phone's
+2025-10 and 2026-03 images. The image version is therefore not the gate
+either.
+
+What is left is **when** the worker runs. The 2026-11-27 boot that
+authenticated loaded `adsp.mbn` after the root was up (it was pushed over
+the ring); every boot since loads it at `bsd_init`. `0525` adds
+`adspdelay=N`, which holds the worker N seconds before the firmware parse
+and gives the pre-PAS `PAS_SHUTDOWN` 500 ms to complete. One boot with
+`adspdelay=120` separates a boot-state refusal (the bootloader's charger
+image still owning PAS1) from everything else. `adspcorrupt=1` flips one
+byte of the first segment's copy: a different TZ status names the segment
+hash check as the failing step, the same status puts the refusal before the
+comparison.
 
 ## GLINK and GPR
 

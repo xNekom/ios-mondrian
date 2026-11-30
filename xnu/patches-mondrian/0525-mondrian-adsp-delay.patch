@@ -1,0 +1,80 @@
+xnu 0525: adspdelay=N and adspcorrupt=1, two boot-arg probes
+
+The only boot that authenticated PAS1 loaded adsp.mbn after the root was up
+(the file was pushed over the ring), not from bsd_init as it does now.
+adspdelay=N holds the worker N seconds before the firmware parse and gives
+the pre-PAS PAS_SHUTDOWN 500 ms to complete, which reproduces that timing
+with nothing else changed.
+
+adspcorrupt=1 flips one byte of the first loadable segment after the copies.
+If the TZ answers with a different status than 0xffcfffb9, the clean
+image's status is the segment hash check (and the placement is wrong); if
+it answers the same, the refusal comes before the comparison.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1478,10 +1478,21 @@
+ 	kern_return_t kr;
+ 	ppnum_t pn;
+ 	int reloc = 0, have_pre = 0;
+-	uint32_t i;
++	uint32_t i, late = 0;
+ 
+ 	adsp_log("worker start; waiting for %s (last read=%d)",
+ 	    ADSP_FW_PATH, adsp_last_read);
++	/*
++	 * The 2026-11-27 boot that authenticated loaded the image after the
++	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
++	 * without changing anything else, so one boot tells whether the TZ
++	 * refusal is a state of the boot rather than the image.
++	 */
++	if (PE_parse_boot_argn("adspdelay", &late, sizeof(late)) &&
++	    late != 0 && late <= 600) {
++		adsp_log("adspdelay=%u s", late);
++		delay(late * 1000);
++	}
+ 	for (i = 0; i < 60000; i++) {
+ 		if (adsp_parse(&lo, &hi, &hdr_size, &hash, &reloc) == 0) {
+ 			break;
+@@ -1586,6 +1597,7 @@
+ 	args[1] = 0;
+ 	args[2] = 0;
+ 	(void)adsp_pas_call(ADSP_SCM_SHUTDOWN, 1, args, "shutdown(before)");
++	delay(500);     /* the stop is asynchronous; give it a moment */
+ 
+ 	args[0] = ADSP_PAS_ID;
+ 	args[1] = meta_pa;
+@@ -1640,6 +1652,33 @@
+ 		    at, p->filesz, p->memsz);
+ 	}
+ 
++	/*
++	 * adspcorrupt=1 flips one byte of the first loadable segment's copy:
++	 * if the TZ answers with a different status than 0xffcfffb9, then the
++	 * status we see on a clean image is the hash check and our placement
++	 * is what is wrong; if it answers the same, the refusal comes before
++	 * the segments are compared.
++	 */
++	{
++		uint32_t corrupt = 0;
++
++		if (PE_parse_boot_argn("adspcorrupt", &corrupt,
++		    sizeof(corrupt)) && corrupt == 1) {
++			for (i = 0; i < ADSP_MAX_PHDRS; i++) {
++				struct adsp_phdr *p = &adsp_phdr[i];
++
++				if (p->type == 1u && p->memsz != 0) {
++					uint32_t at = p->paddr - lo;
++
++					*(volatile uint8_t *)
++					    adsp_carveout_va(at) ^= 0x5a;
++					adsp_log("adspcorrupt: flipped "
++					    "carveout+0x%x", at);
++					break;
++				}
++			}
++		}
++	}
+ 	args[0] = ADSP_PAS_ID;
+ 	args[1] = 0;
+ 	args[2] = 0;
