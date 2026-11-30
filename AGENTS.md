@@ -71,40 +71,32 @@ The shim takes the framebuffer and the UFS host from the device tree, and
 
 ## The development loop
 
-- **One command per experiment.** `tools/wsl/cycle.sh haps "vib 150 64"` builds
-  the image, boots it from RAM, proves which kernel is running and runs the
-  ring commands. A build is ~10-15 minutes and a boot ~2.5, so a second
-  question in the same boot is free while a repeated boot is not.
-- **A failed boot disables RAM boots until the slot is re-activated.** After a
-  boot that dies, ABL marks the active slot unbootable and then refuses *every*
-  `fastboot boot` with `Failed to load/authenticate boot image: Not Found` - a
-  4 KB stub or an image that booted an hour earlier get the same answer.
-  `fastboot --set-active=<current-slot>` clears it, which `cycle.sh` does before
-  every boot; without it the refusal reads as a kernel that crashes, and the
-  ring answering with the previous kernel's banner "confirms" it. A boot after
-  an XNU run can also die at the shim handoff (two of three attempts measured
-  2026-11-19), so `cycle.sh` retries (`ATTEMPTS=N`, three by default).
-- **Prove the kernel before trusting any answer.** A RAM boot that dies falls
-  back to `boot_b`, so "command not found" means "old kernel" as often as
-  "bug". `cycle.sh` compares the ring's `Darwin Kernel Version` with the kernel
-  on disk first. The same applies to checking a build: a
-  `grep -c "MONDRIAN HAP" kernel` written inline in PowerShell comes back 0
-  because the quotes never reach grep - put the check in a script file.
-- **Never pipe a build or flash script.** `bash mkimg.sh | head -1` dies of
-  SIGPIPE and leaves the previous image, so the phone boots the old kernel and
-  the new command "does not exist"; `bash tools/flash-root.sh IMG | tail -6`
-  throws away the `fastboot flash` progress and its failure, and a flash that
-  never started looks like one that finished. Log to a file and read the exit
-  status. A pipe also outlives the script when it starts a daemon (`bash
-  serve.sh | tail` never returns, because the daemon inherits the write end):
-  start daemons with `setsid ... </dev/null > log 2>&1 &`. The same goes for
-  editing a script that is still running.
-- **Every WSL script attaches the phone itself.** WSL shuts down between tool
-  calls, so `usbipd attach --wsl` and the `192.168.7.1` address must be redone
-  inside each script or the first send fails with `Errno 99`. The bus id moves
-  with the port: look it up by USB id
-  (`usbipd list | grep -E '1209:0001|18d1:d00d'`), never trust a hardcoded
-  `enx...`, and wait for `cdc_ether` to create the netdev instead of sleeping.
+Load `mondrian-device-cycle` before any RAM boot, `tools/wsl` script or flash,
+and `xnu-patch-stack` before touching `xnu/patches-mondrian`; the invariants
+below must hold even when a skill is not loaded.
+
+- **One command per experiment.** `tools/wsl/cycle.sh <cmd> "<args>"` builds,
+  boots from RAM, proves which kernel is running and runs the ring commands. A
+  build is ~10-15 minutes and a boot ~2.5, so a second question in the same
+  boot is free while a repeated boot is not.
+- **A failed boot disables RAM boots until the slot is re-activated.** Re-run
+  `fastboot --set-active=<current-slot>`; without it every `fastboot boot` is
+  refused with `Failed to load/authenticate boot image: Not Found`. `cycle.sh`
+  does this and retries (`ATTEMPTS=N`) because a boot after an XNU run can also
+  die at the shim handoff.
+- **Prove the kernel before trusting any answer.** A dead RAM boot falls back
+  to `boot_b`, so compare the ring's `Darwin Kernel Version` with the kernel on
+  disk; "command not found" means "old kernel" as often as "bug". Check a
+  build from a script file, never an inline PowerShell `grep` whose quotes are
+  stripped.
+- **Never pipe a build, flash or daemon.** Log to a file and read the exit
+  status: a pipe dies of SIGPIPE or hides the `fastboot flash` failure. Start
+  daemons with `setsid ... </dev/null > log 2>&1 &`, and never edit a script
+  that is still running.
+- **Every WSL script attaches the phone itself.** Redo `usbipd attach --wsl`
+  and the `192.168.7.1` address inside each script (WSL shuts down between
+  calls), look the bus id up by USB id (`1209:0001`/`18d1:d00d`) and wait for
+  `cdc_ether` instead of sleeping.
 - **Unknown means donor first, not a guess.** When a register value, a sequence
   or a fault does not match, read the donor in `docs/REFERENCE_PORTS.md`
   implementation against implementation, not just its constants, then mainline,
@@ -131,13 +123,10 @@ The shim takes the framebuffer and the UFS host from the device tree, and
   because reading a peripheral another processor owns wedges the arbiter.
 - **Declare before you build.** A missing `extern`/prototype (`delay`, `hz`,
   `sp_apid_owner`) is the commonest failure and costs a ten-minute build.
-- **Patches come from a diff of the staged series.** Stage it with
-  `tools/wsl/series-stage.sh <last>` (a pristine copy of the cache under
-  `/root`, patches applied in order) and `diff -u` the files before and after:
-  diffing against the *build* cache duplicates whatever the last build already
-  applied, and a later patch then stops applying the moment an earlier one
-  grows. `tools/check-patches.sh` must report every patch applying before a
-  build is worth starting.
+- **Patches come from a diff of the staged series.** Stage with
+  `tools/wsl/series-stage.sh <last>`, `diff -u` the files before and after, and
+  run `tools/check-patches.sh`; diffing against the *build* cache duplicates
+  whatever the last build already applied.
 
 ## Documentation rules
 
