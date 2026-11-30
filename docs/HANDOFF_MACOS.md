@@ -21,6 +21,14 @@ No se incluyen `out/`, `backup/`, los árboles de compilación de `xnu/`, volcad
 del dispositivo ni credenciales. El token del tracker y las credenciales de git
 deben configurarse en el portátil.
 
+Si macOS bloquea el `.command` al abrirlo por venir de un zip descargado:
+
+    xattr -d com.apple.quarantine setup-macos.command
+
+Los parches numerados hasta `0521` están en el árbol de la rama actual; los
+siguientes (`0522`–`0544`) viven en ramas `feat/*`. El `.git` incluye todas las
+ramas listadas en `MANIFEST.txt`: cambia con `git checkout <rama>` para verlos.
+
 ## Puntos de partida
 
 - Estado del tracker: 5/18 áreas en `works` (boot, touch, battery, bluetooth,
