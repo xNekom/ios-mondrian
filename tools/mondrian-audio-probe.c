@@ -63,8 +63,8 @@ main(void)
 	printf("MONDRIAN AUDIO PROBE: get data err=%d\n", (int)e);
 	n = size / sizeof(*ids);
 	for (i = 0; i < n; i++) {
-		uint32_t us = 0;
 		char buf[128] = { 0 };
+		uint32_t us = sizeof(buf);
 
 		e = get_data(ids[i], &uidp, 0, NULL, &us, buf);
 		printf("MONDRIAN AUDIO PROBE: device %u uid='%s' err=%d\n",
