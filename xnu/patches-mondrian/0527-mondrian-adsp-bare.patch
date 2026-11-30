@@ -1,0 +1,78 @@
+xnu 0527: adspbare=1 is the exact 2026-11-27 PAS sequence
+
+The adspatpaddr=1 boot (image at 0x86300000) answers the same 0xffcfffb9 as
+the relocated one, and the corrupt probe showed the refusal comes before
+the hash comparison, so placement and image bytes are both out. Every boot
+since 2026-11-27 added something to the sequence - rail votes, the AOP QMP
+load_state, the pre-PAS shutdown and the support sweep - while the boot that
+authenticated ran init_image, mem_setup, the copies and auth_and_reset alone
+with a ROM image. adspbare=1 restores exactly that sequence; adsprails=1,
+adspqmp=1 and adspshutdown=1 add one step back at a time, so the additions
+are bisected over boots instead of builds.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1481,7 +1481,7 @@
+ 	kern_return_t kr;
+ 	ppnum_t pn;
+ 	int reloc = 0, have_pre = 0;
+-	uint32_t i, late = 0, at_paddr = 0;
++	uint32_t i, late = 0, at_paddr = 0, bare = 0;
+ 
+ 	adsp_log("worker start; waiting for %s (last read=%d)",
+ 	    ADSP_FW_PATH, adsp_last_read);
+@@ -1605,15 +1605,46 @@
+ 	 * reset release answers transport 0xffcfffb9. A boot that left the
+ 	 * ADSP running (the bootloader's charger image) is reset first.
+ 	 */
+-	adsp_vote_rails();
+-	(void)adsp_qmp_load_state();
+-	adsp_pas_probe("pre");
+-	args[0] = ADSP_PAS_ID;
+-	args[1] = 0;
+-	args[2] = 0;
+-	(void)adsp_pas_call(ADSP_SCM_SHUTDOWN, 1, args, "shutdown(before)");
+-	delay(500);     /* the stop is asynchronous; give it a moment */
++	/*
++	 * adspbare=1 is the exact 2026-11-27 sequence: no rail votes, no AOP
++	 * load_state, no pre-PAS shutdown, no support sweep. That boot
++	 * authenticated with a ROM image, and every boot since added one of
++	 * these; the flag separates the additions from the image.
++	 */
++	if (PE_parse_boot_argn("adspbare", &bare, sizeof(bare)) && bare == 1) {
++		uint32_t rails = 0, qmp = 0, stop = 0;
+ 
++		(void)PE_parse_boot_argn("adsprails", &rails, sizeof(rails));
++		(void)PE_parse_boot_argn("adspqmp", &qmp, sizeof(qmp));
++		(void)PE_parse_boot_argn("adspshutdown", &stop, sizeof(stop));
++		adsp_log("adspbare: 27 sequence + rails=%u qmp=%u shutdown=%u",
++		    rails, qmp, stop);
++		if (rails == 1) {
++			adsp_vote_rails();
++		}
++		if (qmp == 1) {
++			(void)adsp_qmp_load_state();
++		}
++		if (stop == 1) {
++			args[0] = ADSP_PAS_ID;
++			args[1] = 0;
++			args[2] = 0;
++			(void)adsp_pas_call(ADSP_SCM_SHUTDOWN, 1, args,
++			    "shutdown(before)");
++			delay(500);
++		}
++	} else {
++		adsp_vote_rails();
++		(void)adsp_qmp_load_state();
++		adsp_pas_probe("pre");
++		args[0] = ADSP_PAS_ID;
++		args[1] = 0;
++		args[2] = 0;
++		(void)adsp_pas_call(ADSP_SCM_SHUTDOWN, 1, args,
++		    "shutdown(before)");
++		delay(500);     /* the stop is asynchronous; give it a moment */
++	}
++
+ 	args[0] = ADSP_PAS_ID;
+ 	args[1] = meta_pa;
+ 	args[2] = 0;

@@ -102,6 +102,23 @@ byte of the first segment's copy: a different TZ status names the segment
 hash check as the failing step, the same status puts the refusal before the
 comparison.
 
+Measured 2026-11-30: `adspdelay=120` answers `0xffcfffb9` like the immediate
+boot (timing is not the gate), and `adspcorrupt=1` (`flipped carveout+0x0`)
+answers the **same** status, so the TZ refuses **before** it compares segment
+hashes. The first check after the state machine is the region the segments
+fall in: `0526` adds `adspatpaddr=1`, which sets `mem_setup` and the copy base
+to the image's own `p_paddr` base (`0x86300000`) instead of the DT's
+`adsp_region` (`0x9fd00000`). Measured 2026-11-30: `adspatpaddr=1` answers
+`0xffcfffb9` too, so the placement is not it either.
+
+Every boot since 2026-11-27 added a step the working boot did not have (rail
+votes, the AOP QMP `load_state`, the pre-PAS shutdown, the support sweep).
+`0527` adds `adspbare=1`, which restores exactly the 27 sequence
+(`init_image`, `mem_setup`, the copies, `auth_and_reset`) with the June
+image still in the root, so the additions and the image are separated by one
+boot. `adsprails=1`, `adspqmp=1` and `adspshutdown=1` add one of those steps
+back at a time, so the additions are bisected over boots instead of builds.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the

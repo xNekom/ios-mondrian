@@ -1,0 +1,68 @@
+xnu 0526: adspatpaddr=1 loads the image where its headers say
+
+The adspcorrupt=1 boot flipped a byte of the first segment and the TZ still
+answered the same 0xffcfffb9, so the refusal comes before the segment hash
+comparison: the region/placement check is the step that runs first. These
+modem images are linked at p_paddr 0x86300000, while the worker relocates
+them to the DT's adsp_region (0x9fd00000). adspatpaddr=1 sets both
+mem_setup and the copy base to the image's own base, so one boot tells
+whether the TZ expects the paddr placement.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -143,6 +143,9 @@
+ };
+ 
+ static vm_offset_t adsp_carveout_chunk[ADSP_MAP_CHUNKS];
++/* Where the image is placed: the DT's adsp_region, or its own paddr base
++ * (adspatpaddr=1), which is where the image's program headers say it lives. */
++static uint64_t adsp_load_base = ADSP_CARVEOUT_BASE;
+ static vm_offset_t adsp_smem;
+ static vm_offset_t adsp_ipcc;
+ static vm_offset_t adsp_mutex;
+@@ -1478,7 +1481,7 @@
+ 	kern_return_t kr;
+ 	ppnum_t pn;
+ 	int reloc = 0, have_pre = 0;
+-	uint32_t i, late = 0;
++	uint32_t i, late = 0, at_paddr = 0;
+ 
+ 	adsp_log("worker start; waiting for %s (last read=%d)",
+ 	    ADSP_FW_PATH, adsp_last_read);
+@@ -1514,6 +1517,18 @@
+ 		adsp_log("image is not relocatable; refusing to place it");
+ 		return;
+ 	}
++	/*
++	 * adspatpaddr=1 places the image at the program headers' own base
++	 * instead of the DT's adsp_region. The corrupt probe showed the TZ
++	 * refuses before it compares segment hashes, so the region check is
++	 * the step to move: these images are linked at 0x86300000.
++	 */
++	if (PE_parse_boot_argn("adspatpaddr", &at_paddr, sizeof(at_paddr)) &&
++	    at_paddr == 1) {
++		adsp_load_base = (uint64_t)lo;
++		adsp_log("adspatpaddr: loading at 0x%llx",
++		    (unsigned long long)adsp_load_base);
++	}
+ 	if (adsp_map_all() != 0) {
+ 		adsp_log("window mapping failed; no ADSP load");
+ 		return;
+@@ -1607,7 +1622,7 @@
+ 		return;
+ 	}
+ 	args[0] = ADSP_PAS_ID;
+-	args[1] = ADSP_CARVEOUT_BASE;
++	args[1] = adsp_load_base;
+ 	args[2] = span;
+ 	if (adsp_pas_call(ADSP_SCM_MEM_SETUP, 3, args, "mem_setup") != 0) {
+ 		return;
+@@ -1741,7 +1756,7 @@
+ 	uint32_t i;
+ 
+ 	for (i = 0; i < ADSP_MAP_CHUNKS; i++) {
+-		uint64_t base = ADSP_CARVEOUT_BASE +
++		uint64_t base = adsp_load_base +
+ 		    (uint64_t)i * ADSP_MAP_CHUNK;
+ 		uint32_t left = (uint32_t)(ADSP_CARVEOUT_SIZE -
+ 		    (uint64_t)i * ADSP_MAP_CHUNK);
