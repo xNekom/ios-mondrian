@@ -1,0 +1,357 @@
+xnu 0519: read a raw GPT partition from the control channel
+
+The phone has no Android to boot on slot a, so the stock ROM's ADSP
+firmware (adsp.mdt + adsp.bNN, in the modem partition) cannot be pulled
+with adb. Expose that partition as a read-only character device so the
+host can take it over the ring with the existing "rf" command, then
+parse the ext4 on the workstation.
+
+The stock table pads GPT names with U+0020 (the driver compared them
+raw, which is why "modem_a" never matched), and the firmware
+partitions live on a LUN other than the one carrying userdata, so the
+search walks LUN 0..7 and reads each table with an explicit LUN instead
+of the shared su.lun. The first match goes into su_alt, which the
+strategy, open and the new /dev/rufsmodem0 node select by minor number;
+writes are refused with EROFS. "alt NAME" switches at run time and
+mondriangpt=1 dumps every name of LUN 0's table. The control channel's
+"rf" reads grow to 1400 bytes, just under the interface MTU.
+--- a/bsd/dev/mondrian_ufs.c
++++ b/bsd/dev/mondrian_ufs.c
+@@ -207,6 +207,21 @@
+ 	dev_t bdev;
+ 	bool ready;
+ } su;
++
++/*
++ * The modem partition, read-only on /dev/rufsmodem0: the stock ROM's ADSP
++ * firmware (adsp.mdt + adsp.bNN) and the modem images live there, and this
++ * phone carries no Android to read them with. The host pulls it over the
++ * control channel in 1000-byte reads ("rf /dev/rufsmodem0 off len"), parses
++ * the ext4 on the workstation and pushes back only what the ADSP worker
++ * needs at /private/var/vm/adsp.mbn.
++ */
++static struct {
++	uint8_t lun;
++	uint64_t first_block, nblocks;          /* partition, in 4 KiB device blocks */
++	bool ready;
++} su_alt;
++#define UFS_ALT_MINOR 1
+ 
+ static LCK_GRP_DECLARE(mondrian_ufs_grp, "mondrian_ufs");
+ static LCK_MTX_DECLARE(mondrian_ufs_lock, &mondrian_ufs_grp);
+@@ -515,7 +530,7 @@
+ 
+ /* READ(10) of count device blocks at lba into the bounce buffer. */
+ static int
+-ufs_read_blocks(uint64_t lba, uint32_t count)
++ufs_read_blocks_lun(uint8_t lun, uint64_t lba, uint32_t count)
+ {
+ 	if (lba > UINT32_MAX || count > BOUNCE_SIZE / UFS_BLOCK) {
+ 		return EINVAL;
+@@ -525,22 +540,26 @@
+ 		(uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
+ 		0, (uint8_t)(count >> 8), (uint8_t)count, 0
+ 	};
+-	return ufs_scsi(su.lun, cdb, sizeof(cdb), count * UFS_BLOCK, FALSE);
++	return ufs_scsi(lun, cdb, sizeof(cdb), count * UFS_BLOCK, FALSE);
+ }
+ 
+ static int
+-ufs_find_partition(const char *want)
++ufs_read_blocks(uint64_t lba, uint32_t count)
+ {
++	return ufs_read_blocks_lun(su.lun, lba, count);
++}
++
++static int
++ufs_find_partition_lun(uint8_t lun, const char *want, uint64_t *first_out,
++    uint64_t *count_out)
++{
+ 	const uint8_t *b = (const uint8_t *)(su.dma + DMA_BOUNCE);
+-	int error = ufs_read_blocks(1, 1);
+-	printf("MONDRIAN UFS: GPT header read, error %d\n", error);
++	int error = ufs_read_blocks_lun(lun, 1, 1);
++
+ 	if (error) {
+ 		return error;
+ 	}
+-	printf("MONDRIAN UFS: GPT signature %.8s\n", (const char *)b);
+ 	if (memcmp(b, "EFI PART", 8) != 0) {
+-		printf("MONDRIAN UFS: LUN %u has no GPT\n", su.lun);
+-		UFS_WHY("LUN %u has no GPT", su.lun);
+ 		return ENXIO;
+ 	}
+ 	uint64_t entry_lba;
+@@ -553,7 +572,8 @@
+ 		UFS_WHY("unsupported GPT entries %u x %u", nent, esz);
+ 		return ENXIO;
+ 	}
+-	error = ufs_read_blocks(entry_lba, (nent * esz + UFS_BLOCK - 1) / UFS_BLOCK);
++	error = ufs_read_blocks_lun(lun, entry_lba,
++	    (nent * esz + UFS_BLOCK - 1) / UFS_BLOCK);
+ 	if (error) {
+ 		return error;
+ 	}
+@@ -568,6 +588,10 @@
+ 			}
+ 			name[c] = (char)ch;
+ 		}
++		/* GPT names are UTF-16 space-padded, not NUL-terminated. */
++		while (c > 0 && name[c - 1] == ' ') {
++			c--;
++		}
+ 		name[c] = 0;
+ 		if (strcmp(name, want) != 0) {
+ 			continue;
+@@ -578,15 +602,35 @@
+ 		if (last < first) {
+ 			return ENXIO;
+ 		}
+-		su.first_block = first;
+-		su.nblocks = last - first + 1;
++		*first_out = first;
++		*count_out = last - first + 1;
+ 		return 0;
+ 	}
+-	printf("MONDRIAN UFS: no GPT partition named \"%s\"\n", want);
+-		UFS_WHY("no GPT partition named \"%s\"", want);
++	printf("MONDRIAN UFS: no GPT partition named \"%s\" on LUN %u\n", want, lun);
++	UFS_WHY("no GPT partition named \"%s\"", want);
+ 	return ENOENT;
++}
++
++static int
++ufs_find_partition_at(const char *want, uint64_t *first_out, uint64_t *count_out)
++{
++	return ufs_find_partition_lun(su.lun, want, first_out, count_out);
+ }
+ 
++static int
++ufs_find_partition(const char *want)
++{
++	uint64_t first, count;
++	int error = ufs_find_partition_at(want, &first, &count);
++
++	if (error) {
++		return error;
++	}
++	su.first_block = first;
++	su.nblocks = count;
++	return 0;
++}
++
+ /* The global clock controller and the branch that clocks the UFS host. */
+ static vm_offset_t gcc_base;
+ static uint32_t gcc_branch;
+@@ -698,6 +742,9 @@
+ static int
+ mondrian_ufs_open(__unused dev_t dev, int flags, __unused int devtype, __unused struct proc *p)
+ {
++	if (minor(dev) == UFS_ALT_MINOR) {
++		return su_alt.ready ? 0 : ENXIO;
++	}
+ 	if (!su.ready) {
+ 		return ENXIO;
+ 	}
+@@ -716,6 +763,9 @@
+ 	int error = 0;
+ 	caddr_t vaddr = NULL;
+ 	uint64_t off = (uint64_t)buf_blkno(bp) * su.secsize;
++	bool alt = minor(buf_device(bp)) == UFS_ALT_MINOR;
++	uint64_t base = alt ? su_alt.first_block : su.first_block;
++	uint64_t nblocks = alt ? su_alt.nblocks : su.nblocks;
+ 
+ 	/*
+ 	 * The first real I/O is the earliest moment the sampler can be started
+@@ -725,9 +775,13 @@
+ 	mondrian_sample_start();
+ 	mondrian_log_kick();
+ 	uint32_t count = buf_count(bp);
+-	uint64_t part_bytes = su.nblocks * UFS_BLOCK;
++	uint64_t part_bytes = nblocks * UFS_BLOCK;
+ 
+ 	buf_setresid(bp, count);
++	if (alt && (buf_flags(bp) & B_WRITE)) {
++		error = EROFS;
++		goto done;
++	}
+ 	if (off > part_bytes || count > part_bytes - off) {
+ 		error = EINVAL;
+ 		goto done;
+@@ -748,7 +802,8 @@
+ 		uint32_t want = MIN(count - done, BOUNCE_SIZE - skip);
+ 		uint32_t blocks = (skip + want + UFS_BLOCK - 1) / UFS_BLOCK;
+ 		if (buf_flags(bp) & B_READ) {
+-			error = ufs_read_blocks(su.first_block + lba, blocks);
++			error = alt ? ufs_read_blocks_lun(su_alt.lun, base + lba, blocks)
++			    : ufs_read_blocks(base + lba, blocks);
+ 			if (error) {
+ 				break;
+ 			}
+@@ -983,7 +1038,109 @@
+ 	.d_reserved_2 = eno_putc,
+ 	.d_type       = D_DISK,
+ };
++
++/*
++ * Names the firmware partition can have in the GPT. An A/B device carries
++ * modem_a/modem_b (the ABL aliases "modem"); the ADSP images live in that
++ * same partition, and dsp is the fallback. The control channel can pick
++ * another one at run time with "alt NAME".
++ */
++static const char *const ufs_alt_names[] = {
++	"modem_b", "modem_a", "modem", "dsp_b", "dsp_a", "dsp",
++};
++
++/* Lock held. */
++static int
++ufs_alt_try(const char *name)
++{
++	uint64_t first, count;
++
++	/*
++	 * The system table on LUN 0 carries userdata and super; the firmware
++	 * partitions (modem, dsp, boot) live on another LUN with its own GPT,
++	 * so the name has to be looked for in every one of them.
++	 */
++	for (unsigned lun = 0; lun < 8; lun++) {
++		if (ufs_find_partition_lun((uint8_t)lun, name, &first, &count) != 0) {
++			continue;
++		}
++		su_alt.lun = (uint8_t)lun;
++		su_alt.first_block = first;
++		su_alt.nblocks = count;
++		if (!su_alt.ready) {
++			su_alt.ready = true;
++			devfs_make_node(makedev(su.cmajor, UFS_ALT_MINOR), DEVFS_CHAR,
++			    UID_ROOT, GID_OPERATOR, 0640, "rufsmodem0");
++		}
++		return 0;
++	}
++	return ENOENT;
++}
+ 
++int
++mondrian_ufs_set_alt(const char *name)
++{
++	int error;
++
++	lck_mtx_lock(&mondrian_ufs_lock);
++	error = ufs_alt_try(name);
++	lck_mtx_unlock(&mondrian_ufs_lock);
++	printf("MONDRIAN UFS: alt \"%s\": %d%s%llu MiB\n", name, error,
++	    error ? "" : ", ", error ? 0ULL : su_alt.nblocks * UFS_BLOCK >> 20);
++	return error;
++}
++
++/*
++ * Print the GPT's partition names once. The stock table is the only place
++ * that says where the modem and dsp images live, and a name that does not
++ * match the driver's list is otherwise silent. Lock held.
++ */
++static void
++ufs_dump_partitions(void)
++{
++	const uint8_t *b = (const uint8_t *)(su.dma + DMA_BOUNCE);
++	uint64_t entry_lba;
++	uint32_t nent, esz;
++
++	if (ufs_read_blocks(1, 1) != 0 || memcmp(b, "EFI PART", 8) != 0) {
++		return;
++	}
++	memcpy(&entry_lba, b + 72, 8);
++	memcpy(&nent, b + 80, 4);
++	memcpy(&esz, b + 84, 4);
++	if (esz != 128 || nent == 0 || nent > BOUNCE_SIZE / esz) {
++		return;
++	}
++	if (ufs_read_blocks(entry_lba, (nent * esz + UFS_BLOCK - 1) / UFS_BLOCK) != 0) {
++		return;
++	}
++	for (uint32_t i = 0; i < nent; i++) {
++		const uint8_t *e = b + i * esz;
++		char name[37];
++		unsigned c;
++		uint64_t first, last;
++
++		for (c = 0; c < 36; c++) {
++			uint16_t ch = (uint16_t)(e[56 + 2 * c] | e[57 + 2 * c] << 8);
++			if (ch == 0 || ch > 0x7f) {
++				break;
++			}
++			name[c] = (char)ch;
++		}
++		while (c > 0 && name[c - 1] == ' ') {
++			c--;
++		}
++		name[c] = 0;
++		if (name[0] == 0) {
++			continue;
++		}
++		memcpy(&first, e + 32, 8);
++		memcpy(&last, e + 40, 8);
++		printf("MONDRIAN UFS: part \"%s\" first 0x%llx count %llu\n", name,
++		    first, last >= first ? last - first + 1 : 0);
++	}
++}
++
+ static int
+ mondrian_ufs_init(void)
+ {
+@@ -1165,6 +1322,31 @@
+ 	su.ready = true;
+ 	printf("MONDRIAN UFS: \"%s\" on LUN %u: first block 0x%llx, %llu MiB, read/write\n",
+ 	    want, su.lun, su.first_block, su.nblocks * UFS_BLOCK >> 20);
++	/*
++	 * The modem partition is read-only here and never part of the root; the
++	 * control channel reads it ("rf /dev/rufsmodem0 off len") so the ADSP
++	 * firmware can be taken out of a phone that carries no Android. An A/B
++	 * device names it modem_a/modem_b and the ABL aliases "modem"; the ADSP
++	 * images share that partition, and dsp is the fallback name.
++	 */
++	uint32_t dumpgpt = 0;
++
++	lck_mtx_lock(&mondrian_ufs_lock);
++	if (PE_parse_boot_argn("mondriangpt", &dumpgpt, sizeof(dumpgpt)) &&
++	    dumpgpt != 0) {
++		ufs_dump_partitions();
++	}
++	for (size_t i = 0; i < sizeof(ufs_alt_names) / sizeof(ufs_alt_names[0]); i++) {
++		if (ufs_alt_try(ufs_alt_names[i]) == 0) {
++			printf("MONDRIAN UFS: alt \"%s\": %llu MiB, read-only node\n",
++			    ufs_alt_names[i], su_alt.nblocks * UFS_BLOCK >> 20);
++			break;
++		}
++	}
++	lck_mtx_unlock(&mondrian_ufs_lock);
++	if (!su_alt.ready) {
++		printf("MONDRIAN UFS: no modem/dsp partition\n");
++	}
+ 	{
+ 		uint32_t dump = 0;
+ 
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2260,7 +2260,7 @@
+  * pointed at a file, but nothing could bring the file back. Reading is done
+  * through the same root the writer uses.
+  */
+-#define UD_RF_MAX       1000
++#define UD_RF_MAX       1400
+ 
+ static void
+ ud_cmd_rf(socket_t so, struct sockaddr_in *to, const char *line)
+@@ -2989,6 +2989,13 @@
+ 			} else if (strcmp(cmd, "btuart") == 0 ||
+ 			    strncmp(cmd, "btuart ", 7) == 0) {
+ 				ud_cmd_btuart(so, peer, cmd);
++			} else if (strncmp(cmd, "alt ", 4) == 0) {
++				extern int mondrian_ufs_set_alt(const char *);
++				char out[48];
++				int n = snprintf(out, sizeof(out), "alt %d\n",
++				    mondrian_ufs_set_alt(cmd + 4));
++
++				ud_cmd_send(so, peer, out, (size_t)n);
+ 			} else if (strcmp(cmd, "rf") == 0 ||
+ 			    strncmp(cmd, "rf ", 3) == 0) {
+ 				ud_cmd_rf(so, peer, cmd);
