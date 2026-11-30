@@ -75,7 +75,14 @@ reset del árbol:
 reconstruye de un kernel ya construido (los arrays `mondrian_gmu_b*` están en el
 Mach-O). El perfil de CP, cuando no está el fichero del vendor, sale del driver
 KGSL abierto de Qualcomm con `gen-cp-profile-open.py` (rama `sm8475/t` de
-NothingOSS). Medido 2026-11-30: compila a `xnu/out/kernel.development.mondrian`
+NothingOSS). El SQE y el ZAP también se pueden sacar de un kernel ya construido:
+`mondrian_sqe_fw` (payload de 926.640 bytes, sin la cabecera de 4 ceros),
+`mondrian_zap_mdt` (3.564), `mondrian_zap_code` (el `filesz` del phdr 1 del MDT,
+2.236) y `mondrian_zap_sig` (3.416); los cuatro arrays van seguidos en `__TEXT`,
+así que el tamaño es la distancia al símbolo siguiente. Medido 2026-11-30: con
+los cuatro headers el kernel local imprime `MONDRIAN GPU: cp started` y
+`cp start zap enter`, SpringBoard dibuja, y el probe sigue viendo los cuatro
+dispositivos de audio. Medido 2026-11-30: compila a `xnu/out/kernel.development.mondrian`
 con `__TEXT` en `0xfffffe0007004000`, y ese kernel arranca por RAM y el probe
 sigue viendo Speaker, Hawking, Actuator y Codec.
 
