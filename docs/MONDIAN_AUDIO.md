@@ -169,6 +169,14 @@ are ACTIVE and 3-4 are SLEEP; the batch wrote the lcx/lmx vote to TCS 3,
 which only runs when the AP votes for sleep. The GPU's rails were up from
 the bootloader, so its lost votes were invisible.
 
+With TCS 0 the RSC marks the vote done (`no done` disappears at boot), and
+the per-command status is `0x10101`: the commands run and the RPMh rejects
+the data. A level resource takes the **corner index** into the cmd-db table,
+not the level value (mainline `rpmhpd_send_corner` sets `.data = corner`;
+the donor votes the position `rail_position()` returns). The driver voted
+the table's maximum value (`0x1a0`), which is out of range; it now votes the
+index of that level.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the
@@ -421,6 +429,13 @@ what the phone's amplifier actually runs.
   set and never raises the RSC done bit, so the vote is dropped and the
   caller can still read success. Check the done bit, not the command-enable
   bits.
+- **RPMh level resources take a corner index, not a level value.** The
+  cmd-db table for `cx.lvl`/`lcx.lvl`/`lmx.lvl` maps a corner index to a
+  level; `rpmhpd_send_corner()` writes the index (`.data = corner`) and the
+  donor votes the position its table search returns. Writing the level value
+  (`0x1a0`) is out of range: the RSC executes the command, the per-command
+  status reads issued|complete, and the RPMh rejects it, so the rail stays
+  where it was while the caller reads success.
 - **A RAM boot re-enumerates the USB gadget and the host loses its address.**
   After `fastboot boot` the `en6` interface comes back with only a link-local
   IPv6 address, so the ring at 192.168.7.2 is unreachable and a healthy boot
