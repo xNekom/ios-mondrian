@@ -1,29 +1,22 @@
-xnu 0528: probe the PAS state machine and the ADSP power block
+xnu 0528: create the SHM bridge over the ADSP carveout before auth
 
-Measured 2026-12-01: the first auth of a boot answers 0x300017 when the
-descriptor is at state 0 and 0x300047 when it is at state 2, and
-re-running init_image and mem_setup then authenticating again answers
-0x300047 again. The state machine therefore runs and the refusal is
-deterministic; the decompiled handler returns 0x300017 for state 0 but no
-form of 0x300047, so the SMC dispatcher either masks the inner failure or
-the callee was not recovered. PAS9 (Venus) authenticates on the same TZ with
-the same sequence, so the framework and the image verification work: what is
-specific to PAS1 is its power-on or its descriptor state.
-
-adspx gates the probes one bit at a time and logs each name, flushed, before
-the call. Bit 0 repeats the auth, bit 1 passes the mem_setup region, bit 2
-shuts down, bits 3/4 ask PAS 4/9, bit 5 asks the unsupported id, bit 6 sends
-a throwaway auth before init_image, bit 7 re-runs init_image and mem_setup
-and then the auth, bit 8 skips mem_setup (auth on state 1 exercises the
-handler's own region check) and bit 9 reads the ADSP's register block at
-0x03000000 after the failure: a live LPASS answers with real values, an
-unpowered one gives 0xffffffff or faults, and the line before the read is
-already in the ring. A variant that starts the ADSP lets the worker go on to
-the ready bit and GLINK instead of returning.
+The 2026 generic PAS service (qcom_pas_prepare_and_auth_reset) creates a
+shared-memory bridge over the firmware memory before it calls TrustZone,
+because a newer TZ cannot read the carveout while authenticating without it
+(qcom_tzmem_shm_bridge_create, SCM SVC_MP 0x1e). The same call from the
+bootloader explains why a boot that left the ADSP running authenticated:
+init_image reads the small metadata, auth hashes the carveout, and without
+the bridge that read fails and the dispatcher reports its generic
+0x300047. adspshmb=1 enables the bridge (SVC_MP 0x1c), creates it over the
+load region with the HLOS VMID and logs both statuses and the handle, just
+before auth_and_reset; if the TZ answers 4 (not supported) the auth runs
+unchanged. The patch also keeps the adspx state probes and the 0x03000000
+read, which measured that the block is not readable unpowered (the boot
+stops before USB, like the TZ diag area).
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
-@@ -1471,6 +1471,110 @@ adsp_pas_probe(const char *when)
+@@ -1471,6 +1471,170 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -131,10 +124,70 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +	return started;
 +}
 +
++
++/*
++ * The SHM bridge. Newer TrustZones cannot read a subsystem's carveout while
++ * authenticating unless the AP first creates a shared-memory bridge over it:
++ * the generic PAS service does exactly this (qcom_tzmem_shm_bridge_create)
++ * before qcom_scm_pas_auth_and_reset(), and the same call from the bootloader
++ * explains why a boot that left the ADSP running authenticated. SCM SVC_MP:
++ * 0x1c enable, 0x1e create, 0x1d delete. Create takes four values (address
++ * with read/write permission, the same privileged view, size with the VM
++ * count shift, and the HLOS VMID 3) and returns status in x1 and the handle
++ * in x2. The bridge is leaked on purpose: one boot, and a delete with a
++ * handle the TZ never issued is worse than leaving it.
++ */
++static int
++adsp_smc_bridge(uint32_t cmd, uint32_t info, uint64_t a0, uint64_t a1,
++    uint64_t a2, uint64_t a3, uint64_t *r1, uint64_t *r2)
++{
++	register uint64_t x0 asm("x0") = 0x42000000u | (0x0cu << 8) | cmd;
++	register uint64_t x1 asm("x1") = info;
++	register uint64_t x2 asm("x2") = a0;
++	register uint64_t x3 asm("x3") = a1;
++	register uint64_t x4 asm("x4") = a2;
++	register uint64_t x5 asm("x5") = a3;
++	register uint64_t x6 asm("x6") = 0;
++	register uint64_t x7 asm("x7") = 0;
++
++	asm volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3),
++	    "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7) ::
++	    "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
++	    "x16", "x17", "memory");
++	if (r1 != NULL) {
++		*r1 = x1;
++	}
++	if (r2 != NULL) {
++		*r2 = x2;
++	}
++	return (int32_t)x0;
++}
++
++static void
++adsp_shm_bridge(uint64_t base, uint64_t size)
++{
++	uint64_t status = ~0ull, handle = 0;
++	int rc;
++
++	rc = adsp_smc_bridge(0x1cu, 0, 0, 0, 0, 0, &status, NULL);
++	adsp_log("shmbridge enable -> rc=%d status=0x%llx", rc,
++	    (unsigned long long)status);
++	if (rc != 0 || status != 0) {
++		adsp_log("shmbridge not supported; auth without it");
++		return;
++	}
++	rc = adsp_smc_bridge(0x1eu, 4, base | 6u, base | 6u,
++	    size | (1ull << 9), 3u, &status, &handle);
++	adsp_log("shmbridge create 0x%llx+0x%llx -> rc=%d status=0x%llx "
++	    "handle=0x%llx", (unsigned long long)base,
++	    (unsigned long long)size, rc, (unsigned long long)status,
++	    (unsigned long long)handle);
++}
++
  static void
  adsp_run(void)
  {
-@@ -1645,6 +1749,19 @@ adsp_run(void)
+@@ -1645,6 +1809,19 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -154,7 +207,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1769,22 @@ adsp_run(void)
+@@ -1652,12 +1829,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -177,7 +230,20 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1730,11 +1857,34 @@ adsp_run(void)
+@@ -1725,16 +1912,47 @@ adsp_run(void)
+ 			}
+ 		}
+ 	}
++	{
++		uint32_t shmb = 0;
++
++		if (PE_parse_boot_argn("adspshmb", &shmb, sizeof(shmb)) &&
++		    shmb != 0) {
++			adsp_shm_bridge(adsp_load_base, span);
++		}
++	}
+ 	args[0] = ADSP_PAS_ID;
+ 	args[1] = 0;
  	args[2] = 0;
  	start = mach_absolute_time();
  	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0) {
