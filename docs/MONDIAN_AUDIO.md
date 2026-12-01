@@ -200,13 +200,15 @@ nothing about the segments.
 **The CPU can clock the TDM line itself (measured 2026-12-01).** The three
 TDM pads live in the TLMM, not in the LPASS island, so they answer while the
 DSP is down: `adspbb=1` muxes sck (gpio121) to GPIO at 16 mA and toggles its
-`IN_OUT` bit in a loop, and the loop reaches **74.7 M edges/s** (200,000 edges
-in 1,071,015 ticks of the 400 MHz timebase). A 48 kHz frame of four 32-bit
-slots needs 6.144 MHz of bit clock, 12.3 M edges/s, so the CPU has about six
-times the headroom it needs to be the bit-clock master for the AW88261 pair.
-That is the DSP-free path to sound: the pads and the amps are reachable, and
-only the DSP's graph is missing. The cost is jitter (the loop is preemptible)
-and the frame has to be written by hand.
+`IN_OUT` bit in a loop, and the loop reaches about **73 M edges/s** (200,000
+edges in 1,071,015 ticks of the 389,659,632 Hz timebase - the value
+`ml_get_timebase` returns here, not the 400 MHz the compiled default assumed).
+A 48 kHz frame of four 32-bit slots needs 6.144 MHz of bit clock, 12.3 M
+edges/s, so the CPU has about six times the headroom it needs to be the
+bit-clock master for the AW88261 pair. That is the DSP-free path to sound: the
+pads and the amps are reachable, and only the DSP's graph is missing. The cost
+is that the frame has to be written by hand; period jitter is not the gate,
+because at 3.072 MHz a half period is about 63 ticks.
 
 **The DSP-free path, and how to drive it live (measured 2026-12-01).** With
 the LPASS unreachable, the CPU can be the bit-clock master: `tools/usb-ring.py
@@ -253,6 +255,11 @@ channel from slot 1), `I2SCTRL3 = 0x00f6`, `PLLCTRL1` with `CCO_MUX` in
 both parts at boot, and through `tools/amp-pll-sweep.py` on the same frame.
 What never locked in that session was a 50 % word clock (`tdm ws 16`/`32`), so
 the pulse is what the working frame uses - the vendor DT's `sync-mode = 1`.
+The donor that runs this same amplifier (`oosexgang/hakios-xnu-kernel`,
+`drivers/board/sound.c`) states its machine driver runs 48 kHz x 32 bits x 2
+slots = 3.072 MHz with `sync mode 0`, `invert sync 1`, `data delay 1` and the
+amps at slots 1 and 0, so the DT's 1.536 MHz is not what a working driver runs
+either.
 
 Three traps come with it, all measured in the same session and all of them cost
 a boot when ignored:
