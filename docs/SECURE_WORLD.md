@@ -118,3 +118,11 @@ cannot be started under Android and handed to iOS (kexec), and the AP cannot
 read what the secure world or another processor left in DRAM. A subsystem has to
 be started by the boot that uses it, and the only witness the AP has for a
 secure-world step is the status the SMC returned.
+
+QHEE's own memory is not readable from the AP: mapping the page that holds its
+console buffer (VA `0x236b14` in its image, PA `0x80000000` + VA) succeeds, but
+the first read stalls the calling kernel thread for good - the rest of the
+system keeps running and the log stops after the marker (measured 2026-12-01).
+That closes the only route to the hypervisor's log from iOS, so a status it
+substitutes cannot be explained by reading its side; it has to be inferred
+from what the AP can still observe.
