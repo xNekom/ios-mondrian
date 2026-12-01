@@ -99,6 +99,7 @@ to Android's:
 | none | metadata parked in a carveout padding hole below 4 GiB, uncached | `0x300044` |
 | none | the SHM-bridge feature enabled first, nothing created | `0x300047` |
 | asked for vmid 4 | create refused, `0x5c` | `0x300047` |
+| none | slot b active (the iOS slot) instead of slot a | `0x300047` |
 | none | slot a instead of slot b (the two TZ images are identical: `docs/SECURE_WORLD.md`) | `0x300044` |
 
 In every one of those boots the inbound SMP2P item 443 read `0xffffffff`
@@ -106,8 +107,9 @@ In every one of those boots the inbound SMP2P item 443 read `0xffffffff`
 
 Read the table as two groups. Every row that answers `0x300047` is QHEE's
 auth-and-reset step, and it answers that whatever the AP changes: the image,
-the rails, the AOP vote, the call convention, the shutdown, the bridge feature
-and the vmid it is allowed to name. The rows that answer `0x300044` are QHEE's
+the rails, the AOP vote, the call convention, the shutdown, the bridge feature,
+the vmid it is allowed to name and the active slot whose DEVCFG the bootloader
+loads. The rows that answer `0x300044` are QHEE's
 own map failing, which happens **before** the TZ is called, so those boots
 prove nothing about the image and the bridge is not a partial fix. Both groups
 are AP-side dead ends; the remaining difference is inside QHEE's call to the

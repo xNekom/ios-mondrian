@@ -147,6 +147,18 @@ status. It is the TZ's half only: the constant scan of the whole image finds
 none of the codes the AP actually reads for PAS1, so none of them is a TZ
 verdict (`docs/SECURE_WORLD.md`).
 
+`FUN_1c05ea48` is where a refusal that precedes the hashes lands.
+`FUN_1c05fb6c` is its generic half: it builds an SMC whose payload is a **vmid
+list the TZ computes itself** (`3` and `1` for the two directions, each entry
+tagged `7`) and answers `0x30003c` if that call fails, or `0x300013` through the
+callback at descriptor `+0x488`. The AP never names those vmids, which is why
+no AP-side argument moves the code and why a bridge the AP can create (its own
+vmid 3, or 4 refused with `0x5c`) cannot stand in for it. The TZ's statistics
+region, `tz_stat_region` at `0xe8800000`, is referenced six times in `tz_b`, so
+`tdm tzstat` (patch `0528`) dumps its first page after a refusal: if QTEE
+records the verdict there, the reason QHEE discards becomes readable from the
+AP.
+
 Measured 2026-12-01, every probe in one boot: the baseline `auth_and_reset`
 answers `0x300047`, a second identical auth answers **`0x300017`**, `auth` on
 PAS4 and PAS9 answers `0x300017`, and the unsupported PAS2 answers `0x300047`
@@ -207,20 +219,21 @@ is alive: `amp rd 0x34 0x01` answers, `sysctrl 0x73c2` shows PWDN cleared,
 `vbat`/`pvdd` read `0x263` (about 3.6 V), and stopping the clock flips SYSST to
 `0x0020` (NOCLKS), so the part does see the frame. What it never does is lock
 its PLL: SYSST stays `0x0000` with `I2SCTRL1 0x00e8` (48 kHz, 64 fs, 32-bit,
-Philips I2S), CCO mux bypass and every BCKINV/I2SMD/32-64 fs variant. The vendor's own tree names the frame the pair is wired for: every
-`qcom,msm-dai-tdm-*` node declares `qcom,msm-cpudai-tdm-clk-rate = 0x177000`
-(1.536 MHz = 32 fs at 48 kHz), `sync-mode = 1` (a one-bit pulse),
-`invert-sync = 1`, `data-delay = 1` and `clk-internal = 1`, so the port was
-driving the wrong frame all along; the generator now accepts a 32-bit frame
-and a live word-select pulse width/polarity (`tdm ws HIGH INVERT`). The profile
-also carries the pair's real `I2SCTRL1` (`0x34e8`/`0x38e8`, whose bits 10, 12
-and 13 the port had been clearing by writing the register whole) and
-`SYSCTRL = 0x32c0`. Restoring both still leaves `SYSST` at `0x0000`: about two
-hundred live combinations - 32/64/128-bit frames, word-select pulses from one
-to the full half frame in both polarities, 32/48/64 fs, 16/20/24/32-bit words,
-Philips/MSB/LSB justification, both bit-clock polarities and the profile's own
-values - never raise `PLLS` or `CLKS`, so what is missing is the PLL itself, not
-the frame. The chip's datasheet (AW88261FCR V1.5, 46 pages, from octopart) settles what
+Philips I2S), CCO mux bypass and every BCKINV/I2SMD/32-64 fs variant. The vendor's DT and the profile disagree about that frame and both are
+covered: every `qcom,msm-dai-tdm-*` node declares
+`qcom,msm-cpudai-tdm-clk-rate = 0x177000` (1.536 MHz, 32 fs at 48 kHz) with
+`sync-mode = 1` (a one-bit pulse), `invert-sync = 1`, `data-delay = 1` and
+`clk-internal = 1`, while the profile's `I2SCTRL2 = 0x3020` asks for four
+32-bit slots, i.e. 6.144 MHz. The generator takes both (32/64/128-bit frames,
+word-select pulses from one bit to the full half frame in either polarity,
+`tdm ws HIGH INVERT`), and the profile's real `I2SCTRL1` (`0x34e8`/`0x38e8`,
+whose bits 10, 12 and 13 the port had been clearing by writing the register
+whole) and `SYSCTRL = 0x32c0` are now restored instead of overwritten. About
+two hundred live combinations - those frames, 32/48/64 fs, 16/20/24/32-bit
+words, Philips/MSB/LSB justification, both bit-clock polarities and both PLL
+references - never raise `PLLS` or `CLKS`.
+
+The chip's datasheet (AW88261FCR V1.5, 46 pages, from octopart) settles what
 the ports' sources did not: `BCK = fs x slot length x slot count`, `I2SBCK`
 encodes the SLOT LENGTH (32 fs = 16 bits, 48 = 24, 64 = 32), `I2SCTRL2.SLOT_NUM`
 the slot count (0 = I2S, 3 = TDM4s), `SYSCTRL.IPLL` the PLL reference (0 = BCK,
@@ -231,12 +244,22 @@ slot 2), I2SCTRL3 `0x00f6` (one-BCK frame sync), SYSCTRL `0x32c0`, i.e. a
 6.144 MHz bit clock. With all of that programmed in every coherent pairing
 (I2S at 64 fs and TDM4s at 128 fs, both word-select shapes, both PLL
 references), and with the same frame run for 200 ms with preemption disabled so
-the clock cannot be interrupted, `SYSST` never leaves `0x0000`. What the
-datasheet does not document is the PLL itself: `PLLCTRL1..3` (`0x54`-`0x56`) are
-absent from its register list, the vendor driver only copies them from the
-profile, and the upstream driver only corrects the CCO mux. So the DSP-free
-path is closed: the frame, the power, the registers and the clock's continuity
-are all right, and the pair still does not start.
+the clock cannot be interrupted, `SYSST` never leaves `0x0000`. `SYSST` is not
+"everything but the PLL": bit 4 `CLKS` reads 0 when "at least one clock is not
+stable" and bit 5 `NOCLKS` 0 when the PLL's reference is available, so the part
+has the reference and its internal PLL does not stabilise.
+
+The registers that could explain that, `PLLCTRL1..3` (`0x54`-`0x56`), are absent
+from the datasheet's register list (it documents `0x00`-`0x0c`, `0x20`-`0x23`
+and `0x60`-`0x61`; the vendor driver only copies the pair from the ACF and the
+upstream driver only corrects the CCO mux). They are writable and read back, and
+`tools/amp-pll-sweep.py` walks `PLLCTRL2` over `0..0x3ff` against eight
+`PLLCTRL3` values on the correct frame: 3072 trials move `SYSST` off `0x0000`
+not once - no `PLLS`, no `CLKS`, no fault - so the divider pair is not the gate
+either. What is left is the reference's electrical quality, which is what the
+live `tdm rate KHZ` knob measures next: a PLL that locks at a slower bit clock
+but not at 6.144 MHz names the software clock's edge rate as the limit, and one
+that never locks leaves the DSP as the only path to sound.
 
 ## GLINK and GPR
 
