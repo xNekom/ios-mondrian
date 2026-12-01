@@ -564,7 +564,8 @@ def main():
                                  "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw", "spmimap",
                                  "btuart", "wififw", "wifibhi", "wifistat",
                                  "wifistage",
-                                 "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs"))
+                                 "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs",
+                                 "amp", "tdm"))
     parser.add_argument("args", nargs="*")
     parser.add_argument("--timeout", type=float, default=60.0,
                         help="seconds to wait for the dump (default 60)")
@@ -717,6 +718,16 @@ def main():
                 file=sys.stderr)
             return 1
         print(answer.decode(errors="replace").strip())
+        return 0
+    if args.command in ("amp", "tdm"):
+        # The DSP-free audio path: "tdm on|off|bits N" clocks the pads and
+        # "amp start|stop|rd|wr" reaches the AW88261 over bit-banged I2C, so
+        # an amplifier experiment is a line instead of a kernel build.
+        answer = simple(" ".join([args.command] + list(args.args)), 10.0)
+        if answer is None:
+            print("no answer", file=sys.stderr)
+            return 1
+        sys.stdout.write(answer.decode(errors="replace"))
         return 0
     if args.command in ("sr", "sw", "si", "sf", "smw", "sa", "sav", "keys", "blob",
                         "rtc", "execdeny", "gpukeep", "gpustat", "gpuperf", "temp", "tsens",

@@ -196,6 +196,22 @@ That is the DSP-free path to sound: the pads and the amps are reachable, and
 only the DSP's graph is missing. The cost is jitter (the loop is preemptible)
 and the frame has to be written by hand.
 
+**The DSP-free path, and how to drive it live (measured 2026-12-01).** With
+the LPASS unreachable, the CPU can be the bit-clock master: `tools/usb-ring.py
+tdm on|off|bits 64|128` starts, stops or re-times the frame on sck (gpio121),
+ws (gpio123) and both data pads, and `amp start|stop|rd ADDR REG|wr ADDR REG
+VALUE` reaches the AW88261 pair through the bit-banged I2C, so an amplifier
+register experiment costs a line instead of a build and a RAM boot. The pads
+toggle (`sck high 2044 edges 1018` over 4000 reads at 3.072 MHz) and the pair
+is alive: `amp rd 0x34 0x01` answers, `sysctrl 0x73c2` shows PWDN cleared,
+`vbat`/`pvdd` read `0x263` (about 3.6 V), and stopping the clock flips SYSST to
+`0x0020` (NOCLKS), so the part does see the frame. What it never does is lock
+its PLL: SYSST stays `0x0000` with `I2SCTRL1 0x00e8` (48 kHz, 64 fs, 32-bit,
+Philips I2S), CCO mux bypass and every BCKINV/I2SMD/32-64 fs variant. The
+missing piece is the PLL divider pair `PLLCTRL2`/`PLLCTRL3` (`0x55`/`0x56`), which
+the profile carries as `0x0202`/`0x3800` and which the vendor's own driver
+computes per sample rate; that computation is what to recover next.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the

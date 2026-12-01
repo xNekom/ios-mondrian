@@ -115,6 +115,15 @@ and PLLCTRL1 0x1748 (CCO mux already bypass): sysst still reads 0x0000, so the
 part sees the clock but never claims PLL or clock lock. The frame now follows
 Philips I2S (data one bit clock behind the word select), which is what I2SMD is
 programmed for.
+
+The vendor's own device tree settles the frame the pair expects: every TDM
+node declares `qcom,msm-cpudai-tdm-clk-rate = 0x177000` (1.536 MHz), a one-bit
+`sync-mode`, `invert-sync = 1` and `data-delay = 1`, i.e. 32 bit clocks per
+48 kHz frame with an inverted pulse sync - not the 2-slot I2S (3.072 MHz) nor
+the four-slot TDM (6.144 MHz) the generator was producing. The generator now
+accepts a 32-bit frame and the word-select pulse width and polarity can be set
+live (`tdm ws HIGH INVERT`), so the pair can be swept against the clock it is
+actually wired for.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1049,7 +1058,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	audio_log("%s: status 0x%04x, PLL %s", a->where, status,
  	    tries < AUDIO_AW_PLL_TRIES ? "locked to the bit clock" :
  	    "did not lock: no bit clock?");
-@@ -1393,7 +1458,332 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1458,360 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1079,6 +1088,11 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +static volatile uint64_t audio_soft_frames;
 +/* Per-frame bits: four 32-bit slots is the DSP's frame, two is plain I2S. */
 +static uint32_t audio_soft_bits = AUDIO_SOFT_BITS;
++/* Live TDM shape: how many bit clocks the word select stays high, and its
++ * polarity. The vendor's tdm nodes declare a 1.536 MHz bit clock (32 fs at
++ * 48 kHz), a one-bit sync pulse and invert-sync, which is not I2S framing. */
++static uint32_t audio_soft_ws_high = AUDIO_SOFT_BITS / 2u;
++static uint32_t audio_soft_ws_invert;
 +static uint32_t audio_soft_half = AUDIO_SOFT_HALF_TICKS;
 +static uint32_t audio_soft_frac_inc = AUDIO_SOFT_HALF_FRAC;
 +
@@ -1091,7 +1105,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +{
 +	uint32_t den, num;
 +
-+	if (bits != 64u && bits != 128u) {
++	if (bits != 32u && bits != 64u && bits != 128u) {
 +		return;
 +	}
 +	audio_soft_bits = bits;
@@ -1102,6 +1116,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +	}
 +	audio_soft_half = num / den;
 +	audio_soft_frac_inc = ((num % den) << 8) / den;
++	audio_soft_ws_high = bits / 2u;
 +	audio_log("softtdm: %u bits/frame, %u Hz bit clock", bits,
 +	    48000u * bits);
 +	mondrian_log_flush_now();
@@ -1136,10 +1151,10 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		 * Philips I2S delays the data one bit clock behind the word
 +		 * select edge, and I2SMD is programmed for Philips.
 +		 */
-+		if (bit >= 1u && bit < 33u) {
-+			v = (left >> (32u - bit)) & 1u;
-+		} else if (bit >= 33u && bit < 65u) {
-+			v = (right >> (64u - bit)) & 1u;
++		if (bit < 32u) {
++			v = (left >> (31u - bit)) & 1u;
++		} else if (bit >= 32u && bit < 64u) {
++			v = (right >> (63u - bit)) & 1u;
 +		}
 +		/*
 +		 * TLMM GPIO_IN_OUT: bit 0 is the level read back, bit 1 is
@@ -1152,8 +1167,15 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +			*(volatile uint32_t *)(audio_soft_data1 +
 +			    AUDIO_TLMM_IN_OUT) = v ? 2u : 0u;
 +		}
-+		*(volatile uint32_t *)(audio_soft_ws +
-+		    AUDIO_TLMM_IN_OUT) = bit < 32u ? 2u : 0u;
++		{
++			uint32_t ws = bit < audio_soft_ws_high ? 1u : 0u;
++
++			if (audio_soft_ws_invert != 0) {
++				ws ^= 1u;
++			}
++			*(volatile uint32_t *)(audio_soft_ws +
++			    AUDIO_TLMM_IN_OUT) = ws ? 2u : 0u;
++		}
 +		*(volatile uint32_t *)(audio_soft_sck +
 +		    AUDIO_TLMM_IN_OUT) = 0;
 +		audio_soft_wait_half();
@@ -1301,6 +1323,16 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +}
 +
 +void
++mondrian_audio_soft_ws(uint32_t high, uint32_t invert)
++{
++	audio_soft_ws_high = high;
++	audio_soft_ws_invert = invert;
++	audio_log("softtdm: ws high for %u bit clocks, %s", high,
++	    invert ? "inverted" : "not inverted");
++	mondrian_log_flush_now();
++}
++
++void
 +mondrian_audio_soft_report(const char *when)
 +{
 +	uint32_t i, sck_high = 0, ws_high = 0, data_high = 0;
@@ -1366,6 +1398,11 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +{
 +}
 +
++void
++mondrian_audio_soft_ws(uint32_t high __unused, uint32_t invert __unused)
++{
++}
++
 +int
 +mondrian_audio_amp_reprepare(void)
 +{
@@ -1385,7 +1422,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 --- a/bsd/dev/mondrian_usb.c
 +++ b/bsd/dev/mondrian_usb.c
-@@ -64,6 +64,14 @@ extern int hz;
+@@ -64,6 +64,15 @@ extern int hz;
  extern int mondrian_root_write(const char *path, const void *data, unsigned len);
  extern void mondrian_fb_set_brightness(uint32_t level, uint32_t fmt, uint32_t cmd);
  extern int mondrian_fb_dcs(uint32_t cmd, const uint8_t *params, uint32_t n);
@@ -1393,6 +1430,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +extern int mondrian_audio_soft_start(void);
 +extern void mondrian_audio_soft_stop(void);
 +extern void mondrian_audio_soft_slots(uint32_t bits);
++extern void mondrian_audio_soft_ws(uint32_t high, uint32_t invert);
 +extern int mondrian_audio_amp_start(void);
 +extern void mondrian_audio_amp_stop(void);
 +extern int mondrian_audio_amp_reg(uint32_t addr, uint32_t reg, int write,
@@ -1400,7 +1438,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  void mondrian_usb_probe(void);
  static void mondrian_usb_gadget_start(vm_offset_t dwc);
  
-@@ -1890,6 +1898,93 @@ ud_cmd_num(const char *p, uint32_t *out)
+@@ -1890,6 +1899,105 @@ ud_cmd_num(const char *p, uint32_t *out)
  	return p;
  }
  
@@ -1486,6 +1524,18 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +			mondrian_audio_soft_slots(bits);
 +		}
 +	}
++	if (strncmp(cmd, "tdm ws ", 7) == 0) {
++		uint32_t high = 0, invert = 0;
++
++		p = ud_cmd_num(cmd + 7, &high);
++		if (p != NULL) {
++			(void)ud_cmd_num(p, &invert);
++		}
++		mondrian_audio_soft_ws(high, invert);
++		snprintf(line, sizeof line, "tdm ws %u %u\n", high, invert);
++		ud_cmd_send(so, to, line, strlen(line));
++		return;
++	}
 +	rc = mondrian_audio_soft_start();
 +	snprintf(line, sizeof line, "tdm start %d\n", rc);
 +	ud_cmd_send(so, to, line, strlen(line));
@@ -1494,7 +1544,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  /*
   * "sa [SID [CHAN [DIV]]]" runs one VADC conversion: sid 3 (PM8350B), chan
   * 0x8f (vbat_sns) and div 3 when a field is left out, so plain "sa" reads
-@@ -2893,6 +2988,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2893,6 +3001,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
  			} else if (strcmp(cmd, "gpuperf") == 0 ||
  			    strncmp(cmd, "gpuperf ", 8) == 0) {
  				ud_cmd_gpuperf(so, peer, cmd);
