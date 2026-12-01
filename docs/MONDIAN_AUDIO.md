@@ -275,11 +275,16 @@ a boot when ignored:
 - **The interface must be programmed with `PWDN` already clear**, which is why
   the start path writes `I2SCTRL1`/`I2SCTRL2`/`PLLCTRL1` from its failure path,
   not from the prepare.
-- **The part's own VBAT correlates with whether it locks.** In the boots
-  where both parts locked, the amplifier's `0x21` read `0x2f0` (4.43 V); in
-  every boot where nothing locked it read `0x263` (3.60 V), while the battery
-  itself read 4.46 V. That is the only variable found across the two groups,
-  and it is the next thing to settle (a charged rail, or a scope on BCK/WCK).
+- **The supply is not the gate, and there is no rail to vote.** The
+  amplifier's `0x21` read `0x2f0` (4.43 V) in the boots where both parts locked
+  and `0x263` (3.60 V) in the ones where nothing did, which looked like a
+  supply fault. It is not: the datasheet's own electrical characteristics are
+  measured at `VVBAT = 3.6 V` and its operating range is 3.0-5.5 V, and `0304`
+  records that the difference is the charger - the charger sits behind the ADSP
+  and a pack on it reads 4.42 V - so the two groups differ in the charger's
+  phase, not in a broken rail. The DT declares no `vdd-supply` for the pair
+  either, so there is nothing to vote. Look at the clock's edges or the data
+  framing instead, not at power.
 - **The class D only stays up for about half a second.** With the PLL locked,
   `AMPPD` cleared reaches `0x0311` for roughly 0.5 s and then the part falls
   back to `0x0000` with no fault bit set and `SYSCTRL` still `0x73c0`. That is
