@@ -150,6 +150,33 @@ and the modem FAT carries no `adsp_dtb.*` (its firmware set is in
 here**, so a donor sequence that authenticates an `adsp_dtb` under its own PAS
 id first must be read with that step removed.
 
+## The same SoC authenticates elsewhere
+
+Two donors authenticate PAS1 on hardware this port should match, and neither
+uses the bridge this port tried: `qiumochen/UniXNU-zizhan`, on **this same
+SM8475**, does it from an IOKit worker (`drivers/PongPower/PongAdsp.cpp`), and
+`FoXLinne/UniXNU_marble`, on an SM7475 Gunyah board, does it with no SHM bridge
+and no pre-PAS shutdown and its own record shows system audio playing. So the
+AP-side variables are not exhausted; three differences are worth one boot each,
+in this order:
+
+1. **GLINK before the auth.** `MarbleAdsp.cpp` calls its `startGlink(false)`
+   between the segment copies and `auth_and_reset`, and resets the APPS FIFO
+   indices while the DSP is halted. This port opens GLINK only after the auth
+   and after the DSP checks in.
+2. **The rail vote includes `xo.lvl`.** Marble votes `lcx.lvl`, `lmx.lvl` and
+   `xo.lvl = 3` in one batch and gives the vote back to 0 at `HANDOVER` because
+   the DSP holds its own; this port never votes `xo.lvl`.
+3. **The RPMh command shape.** Zizhan's `PongRpmh.cpp` writes a single
+   resource command on the ACTIVE TCS (`TCS[+0x30] = 0x10108`, address, value,
+   trigger, wait for `0x10100` and idle), which sidesteps the batch/TCS/corner
+   class of bug `NOTES.md` records.
+
+One difference is **not** worth a build: marble's SCM wrapper resumes
+`QCOM_SCM_INTERRUPTED` with the session in `x6` and retries `V2_EBUSY`, and so
+does `mondrian_scm_call` (`0419`); it also returns x1 as the result, as this
+port does.
+
 ## Donors
 
 What each one proves for the PAS path; the files worth reading and the licence
