@@ -34,6 +34,39 @@ separates a device-verified result from code that was only read.
 | [coreycusick/ios-guacamole](https://github.com/coreycusick/ios-guacamole) | mobile camera via `/dev/hakios-camera` + `ISP.mediacapture`, 24 MHz timebase audio fix, haptics, A2DP | device-verified on guacamole | check its README/NOTICE |
 | [ry-diffusion/Crimson](https://github.com/ry-diffusion/Crimson) | maintained AIR→NIR→ir3 Metal frontend over Turnip, successor of `Chlorophyll` | code and host evidence in its `chlorophyll` branch | MIT |
 
+## Picking a donor
+
+The [iOSOnAnd tracker API](https://hackios.appaiproxy.com/api/devices) is the
+cheapest first step: 302 rows, 216 of them Qualcomm, each with `soc`,
+`best_result`, `notes` and a source. Read a row as a claim with a provenance,
+never as evidence: a README's status line and a device log are different
+things, and this file's Evidence column exists because of that difference.
+
+What the rows say about audio, read 2026-12-01: **no SM8475 row reports it**
+(ten rows, one of them this port). The reports that do exist come from older
+silicon - `redmi-note-10-pro` (SM7150, the sweet this port forks) names audio
+and `mi-10t` (SM8250) the speaker and BT audio - plus one SM8450 row
+(`oneplus-10-pro`, whose own audio plan says it never played), one SM8650 row
+that runs as a DroidVM guest (`oneplus-pad-pro`, so its sound is no evidence
+about a bare-metal DSP) and one that says "partial" (`xiaomi-14-pro`). On
+SM8550 nothing on the tracker claims audio; the evidence there is
+`UniXNU/UniXNU-sheng`'s source, where the DSP comes up and GLINK serves
+PMIC-GLINK and GPR.
+
+That leaves a generation split worth one experiment, not a conclusion: the
+bare-metal audio reports are all on pre-Gunyah silicon, and no device of this
+phone's generation or the two around it (SM8450, SM8475, SM8550) reports audio
+from the DSP. TODO: confirm `/hypervisor` on a sweet tree before treating the
+hypervisor as the reason. `docs/SECURE_WORLD.md` describes this phone's.
+
+The files worth reading for that question, with the licence each carries:
+
+| project | licence | files |
+| --- | --- | --- |
+| [akshaynexus/iOSPlus10](https://github.com/akshaynexus/iOSPlus10) | MIT | `patches/xnu/0240-negroni-adsp-boot.patch` (the PAS sequence and the carve-out layout), `0242-negroni-adsp-glink.patch` (the GLINK half), `scripts/audio/mkadsparea.py` (how the carve-out is laid out) |
+| [UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | BSD-2-Clause-Patent | `package/AdspProbe.cpp` (the whole sequence from SMP2P to ready), `package/QcomGlink.c`, `package/QcomSmem.c`, `package/ShengAudioReach.c`, `package/tests/qcom_adsp_host.c` |
+| [mariqnetr/hakios-shennong](https://github.com/mariqnetr/hakios-shennong) | MIT for `src/`, `scripts/`, `tools/`, `docs/`; `port/` extends APSL-2.0 code | `port/xnu/files/bsd/dev/redwood_adsp.c` (the SHM bridge in C, and the `adsp_dtb` order), `scripts/get-adsp.sh` (pulling the firmware out of an OTA) |
+
 ## What to take for the open areas
 
 - **Wi-Fi.** Start with `qiumochen/UniXNU-zizhan`: `drivers/PongWifi/`
@@ -82,17 +115,14 @@ separates a device-verified result from code that was only read.
   and uses it in its realme 8i release (iOS 16.7.16). Our kernel still needs the
   `/dev` sink that drives the WCD938x and the AW882xx. The AW88261 identity
   probe now reads `0x2113` from both speaker amps on mondrian (`0416`).
-- **The DSP's own bring-up (PAS).** Read `docs/ADSP_BRINGUP.md` first; it holds
-  the secure-world topology, the bridge ABI and the measured refusals. Then
-  read `UniXNU/UniXNU-sheng`'s `package/AdspProbe.cpp` implementation against
-  ours - it is the only sequence of this hypervisor generation that starts a
-  DSP of this family, and it uses no bridge. `mariqnetr/hakios-shennong`'s
-  `redwood_adsp.c` is the opposite lesson: on SM8650 the TZ reads nothing it
-  has not been handed as a bridge, so copy its argument encoding, check the
-  licence of `port/` first, and do not copy its `adsp_dtb` step - this phone
-  has no such image (`qcom_q6v5_pas.ko`, the modem FAT and the live node all
-  agree). `akshaynexus/iOSPlus10`'s `0240`/`0242` and `mkadsparea.py` show the
-  carveout layout on SM8450.
+- **The DSP's own bring-up (PAS).** Read `docs/ADSP_BRINGUP.md` first: the PIL
+  proxy, the bridge ABI and the measured refusals. Compare the sheng sequence
+  in the table above against ours step by step - it is the closest thing to a
+  working reference on a Gunyah SoC. The shennong driver is the opposite
+  lesson: on SM8650 the TZ reads nothing it was not handed as a bridge, so copy
+  its argument encoding and check the licence of `port/` first, and drop its
+  `adsp_dtb` step, which this phone does not have (`qcom_q6v5_pas.ko`, the modem
+  FAT and the live node all agree).
 - **Video and HEVC.** `DenialOfGravity/ios-redfin`: `phone/video/venus_core.c`
   is the whole sequence to copy before writing power or HFI code (PAS 9,
   `init_image`/`mem_setup`/`auth_and_reset`, SMMU, HFI), and it records the two

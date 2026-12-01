@@ -17,8 +17,9 @@ and `auth_and_reset`. Measured 2026-11-27: every call returned 0 and the
 and 2) two milliseconds after the reset; that boot pushed the firmware over the
 ring after the root was up. Every boot since, with the worker at `bsd_init`,
 fails `auth_and_reset`, and the status it reads is the hypervisor's, not the
-TZ's: `docs/ADSP_BRINGUP.md` is the home for that call, its measured refusals,
-the secure world behind it and the sequence that reproduces 2026-11-27. None of
+TZ's: `docs/ADSP_BRINGUP.md` is the home for that call and its measured
+refusals, `docs/SECURE_WORLD.md` for the world behind it, and the sequence that
+reproduces 2026-11-27 is the one to repeat. None of
 that touches the graph above the DSP, which stays proven and is described
 below.
 
@@ -87,9 +88,8 @@ their cmd-db table maximum next to `cx`/`mx`/`mxc`. Measured 2026-11-30 with
 all five written: the status stays `0x300047`, so the power domains are not
 the gate. Read that boot with the next fix in mind: the votes were going to a
 SLEEP TCS at the time (`0529`), so the rails never moved. `0529` writes the
-ACTIVE TCS and `0528` the corner index, and the status is still `0x300047`.
-The per-command `0x10101` is ISSUED|COMPL with the response flag clear, a
-normal completion, not an error.
+ACTIVE TCS and `0528` the corner index, and the status is still `0x300047`
+(the per-command `0x10101` is a normal completion, `NOTES.md`).
 
 With the id, the hashes, the AOP vote and the supplies all checked, the
 **image version** was the next test. Four retail builds now: the phone's 2025-10 and 2026-03, the newest China
@@ -131,7 +131,7 @@ one, and so does a **cold boot** (the ring's `poweroff`, then Power + Volume
 Down into fastboot): the block's state across warm resets is not it either.
 Every variable that can be changed from the AP has now been measured; the
 secure world behind the call, its images and the way they were read are in
-`docs/ADSP_BRINGUP.md`.
+`docs/SECURE_WORLD.md`, and the PAS half in `docs/ADSP_BRINGUP.md`.
 
 The decompilation of `tz_b` names the TZ's half of the PAS path.
 `FUN_1c06020c` is the auth wrapper and
@@ -145,7 +145,7 @@ and the failure path) clears it. The handler returns `0x300015/16`
 (state/overlap), `0x300013` (power callback), `0x30003b/3c` (clocks) or a hash
 status. It is the TZ's half only: the constant scan of the whole image finds
 none of the codes the AP actually reads for PAS1, so none of them is a TZ
-verdict (`docs/ADSP_BRINGUP.md`).
+verdict (`docs/SECURE_WORLD.md`).
 
 Measured 2026-12-01, every probe in one boot: the baseline `auth_and_reset`
 answers `0x300047`, a second identical auth answers **`0x300017`**, `auth` on
@@ -176,7 +176,7 @@ here, and the measured table of nine boots that proves it is in
 from `0x300047` to `0x300044`, but `0x300044` is QHEE's own map failing before
 the TZ is ever called. The hunt did find two real bugs on the way: the rail
 votes were written to a SLEEP TCS and a level resource takes a corner index,
-not a level value (`0528`, `0529`; the rules are in the traps below).
+not a level value (`0528`, `0529`; the rules are in `NOTES.md`).
 
 `init_image` is what validates the image, and it fails honestly: a flipped
 byte in the metadata's hash table answers `0x300045`, which is QHEE's image
@@ -428,22 +428,10 @@ what the phone's amplifier actually runs.
   before the mute release and treat SWS/BSTS as information.
 - The firmware must be pushed to `/private/var/vm/adsp.mbn`; the worker waits
   up to 60 s for it and logs every segment it copies.
-- **RPMh TCS indices follow the DT's pair order, not a fixed map.** The
-  SM8450 apps RSC is `rsc@17a00000` with `qcom,drv-id = 2` (drv-2 at
-  `0x17a20000`) and `qcom,tcs-config = <ACTIVE_TCS 3>, <SLEEP_TCS 2>,
-  <WAKE_TCS 2>, <CONTROL_TCS 0>`: indices are assigned ACTIVE first, so TCS
-  0-2 are ACTIVE, 3-4 SLEEP and 5-6 WAKE. A command written to a SLEEP TCS
-  does not run while the AP is awake; the TCS reads idle with the trigger
-  set and never raises the RSC done bit, so the vote is dropped and the
-  caller can still read success. Check the done bit, not the command-enable
-  bits.
-- **RPMh level resources take a corner index, not a level value.** The
-  cmd-db table for `cx.lvl`/`lcx.lvl`/`lmx.lvl` maps a corner index to a
-  level; `rpmhpd_send_corner()` writes the index (`.data = corner`) and the
-  donor votes the position its table search returns. Writing the level value
-  (`0x1a0`) is out of range: the RSC executes the command, the per-command
-  status reads issued|complete, and the RPMh rejects it, so the rail stays
-  where it was while the caller reads success.
+- **A rail vote can succeed and move nothing.** The TCS the batch uses, the
+  corner index a level resource takes and the meaning of the per-command
+  `0x10101` are in `NOTES.md` ("An RPMh vote can succeed and change nothing");
+  they are not specific to the ADSP, and the rail work above is where they bit.
 - **A RAM boot re-enumerates the USB gadget and the host loses its address.**
   After `fastboot boot` the `en6` interface comes back with only a link-local
   IPv6 address, so the ring at 192.168.7.2 is unreachable and a healthy boot

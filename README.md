@@ -227,8 +227,23 @@ tools/phone-log.sh out/boot-mondrian.img ring.txt
 | `tools/qemu-ios.py`, `qemu-triage.py` | host boots of the same payload, with console text decoding |
 | `tools/adt.py`, `remotezip.py`, `unpack_bootv2.py`, `sparsediff.py`, `hfs-audit.py` | helpers; `hfs-audit.py` checks what `fsck` does not: bitmap against the header's count, forks sharing blocks, sizes that do not fit |
 | `docs/MONDIAN_PORT.md` | the port plan for the POCO F5 Pro; donors and licences in `docs/REFERENCE_PORTS.md` |
+| `docs/DEVICE_MAP.md` | what the phone declares: reserved memory, partitions, SMP2P items, the IPCC map and the modem FAT, each with the command that reads it again |
+| `docs/SECURE_WORLD.md` | the TrustZone and hypervisor images, the rule that QHEE answers the AP's SMCs, the status families and how to read an image |
+| `docs/ADSP_BRINGUP.md` | the ADSP's PAS bring-up: QHEE's PIL proxy, the shared-memory bridge ABI and the measured refusals |
+| `docs/MONDIAN_AUDIO.md` | the speaker path - graph, amplifiers, PCM, HAL - and what is proven of it |
+| `docs/MONDIAN_WIRELESS.md` | Wi-Fi and Bluetooth: the QCA6490 over PCIe/MHI and the HCI transport |
 | `docs/MONDIAN_TOUCH.md` | the touch bring-up: live-tree facts and milestones |
+| `docs/MONDIAN_GPU.md` | GPU and boot time: the CP path, the frame cadence and the boot measurements |
+| `docs/UI_PERFORMANCE.md` | why the phone feels slow: the frame budget, the launch/crash loop and what each costs |
+| `docs/COREANIMATION_GLES.md` | CoreAnimation drawing through Mesa: the EAGL/GLES injector in `backboardd` |
+| `docs/MONDIAN_POWER.md` | battery, heat and idle: the fuel gauge, brightness and the charger |
+| `docs/MONDIAN_REFERENCE.md` | what the working Android exposes per subsystem, read from LineageOS 24 on this phone |
+| `docs/REFERENCE_PORTS.md` | other ports, what each solves, its evidence and its licence, and how to pick a donor |
+| `docs/REFERENCE_FINDINGS.md` | what other ports published about the subsystems still missing |
+| `docs/QEMU_TESTING.md` | booting the same payload on QEMU's `virt` machine |
 | `docs/BUILD_LINUX.md` | building the kernel on Windows/WSL2, with no Mac |
+| `docs/HANDOFF_MACOS.md` | continuing on a Mac: mounting the HFS+ root and patching the dyld shared cache |
+| `docs/PAC_PROBE.md` | whether this phone can run an arm64e kernel: the PAC measurements |
 | `NOTES.md` | port state, measured hardware facts and the traps already paid for |
 
 Not in git: partition backups, live device trees, recovery images, Apple

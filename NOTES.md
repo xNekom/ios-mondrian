@@ -142,7 +142,7 @@ From the live device tree (and from the shim's own dump):
 | `/memory` | `0x80000000+0x6a000000`, `0xf4600000+0xba00000`, `0x837b00000+0x1e00000`, `0x800000000+0x37500000`, and `0x840000000+0x240000000` as two adjacent regions (9 GiB, no reservation inside) |
 | RAM the bootloader offers the kernel | ~1.85 GB (`ddr_size` claims 12) |
 | hole that is not RAM | `0xea000000..0xf4600000` |
-| `/reserved-memory` | 38 carve-outs: hypervisor `0x80000000+0x600000`, AOP, SMEM, modem `0x8bc00000+0x13200000`, splash `0xb8000000+0x2b00000`, tags, QTEe |
+| `/reserved-memory` | 38 carve-outs; the list with base and size is in `docs/DEVICE_MAP.md`, the secure-world ones in `docs/SECURE_WORLD.md` |
 | framebuffer | `0xb8000000`, 1440x3200, stride 5760, 43 MiB |
 | GICD / GICR | `0x17100000+0x10000` / `0x17180000+0x200000`, 8 redistributors, stride `0x40000` |
 | virtual timer | GIC INTID 27 (DT PPI 11; no `virtual-timer-intid` in the tree) |
@@ -150,8 +150,8 @@ From the live device tree (and from the shim's own dump):
 | touch | Goodix on QUPv3 SPI, `xiaomi,m11a-spi`, SE4 `0x990000`, IRQ TLMM GPIO21, reset GPIO20, AVDD GPIO71; its pin registers are at `0x0f100000`, not the `0x0f000000` the DT node declares: that 16 MB region starts with a 1 MB hole, and a read there wedges the interconnect until the watchdog resets the phone |
 | volume up key | PM8350 GPIO6 (`&pm8350_gpios 6`) |
 | SPMI arbiter | version 7 (`0x70000000`) |
-| secure world | `tz_a`/`tz_b` are 4 MiB ELF64 QTEE images with identical code (one 102-byte signature run at file offset `0x3b8619`), `hyp_a` is an 8 MiB QHEE; the `/hypervisor` node and the carve-outs are in `docs/ADSP_BRINGUP.md` |
-| ADSP | `remoteproc-adsp@03000000` (`qcom,cape-adsp-pas`), carveout `0x9fd00000+0x3100000`, SMP2P items 443/429; the node's properties and what it omits are in `docs/ADSP_BRINGUP.md` |
+| secure world | QHEE traps the AP's SMC at EL2 and returns its own status for the TZ's; the images, the carve-outs and the status families are in `docs/SECURE_WORLD.md` |
+| ADSP | `remoteproc-adsp@03000000` (`qcom,cape-adsp-pas`); its node and PAS state are in `docs/ADSP_BRINGUP.md`, its carve-out and SMP2P items in `docs/DEVICE_MAP.md` |
 
 Partition geometry (from `fastboot getvar`): `boot` 192 MiB, `vendor_boot`
 96 MiB, `recovery` 100 MiB, `misc` 4 MiB (holds the A/B BCB), `vbmeta`
@@ -221,18 +221,28 @@ the touch's 16 MB hole - never "check the DSP is alive" with a register read.
 The SMP2P item and the auth status are the only witnesses the AP has
 (`docs/ADSP_BRINGUP.md`).
 
-**The DSP cannot be handed over from Android.** The recovery kernel has
-`CONFIG_KEXEC`, `CONFIG_KEXEC_FILE`, `CONFIG_DEVMEM` and `CONFIG_PROC_KCORE`
-all disabled and the AP cannot read physical memory from Android, so a warm
-handoff of a running ADSP into iOS is not available. The DSP has to be started
-by the boot that uses it.
+**An RPMh vote can succeed and change nothing, in three ways.** The TCS indices
+follow the DT's `qcom,tcs-config` pair order, ACTIVE first: the apps RSC
+(`rsc@17a00000`, `qcom,drv-id = 2`, drv-2 at `0x17a20000`) declares
+`<ACTIVE_TCS 3>, <SLEEP_TCS 2>, <WAKE_TCS 2>, <CONTROL_TCS 0>`, so TCS 0-2 are
+ACTIVE, 3-4 SLEEP and 5-6 WAKE. A command written to a SLEEP TCS does not run
+while the AP is awake: it reads idle with the trigger set, never raises the RSC
+done bit, and the caller still reads success. A level resource takes the
+**corner index** into the cmd-db table, not the level value (mainline
+`rpmhpd_send_corner` writes `.data = corner`), so writing the level `0x1a0`
+runs the command and the RPMh rejects the data while the rail stays where it
+was. And a batch's per-command status `0x10101` is ISSUED|COMPL with the
+response flag clear - a normal completion, the same value the GPU's own batch
+reports - so it is not an error. The ADSP's `cx`/`mx` are the `lcxlvl`/`lmxlvl`
+level regulators its node names, and the vote carries that level's index
+(`docs/ADSP_BRINGUP.md`).
 
-**`modem_a`/`modem_b` are no longer stock.** The 2026-12-01 ADSP experiments
-wrote `adsp.*` images into the FAT on both, which is not why the auth failures
-happen (they predate the writes) but leaves a partition off the never-written
-list. Restoring it is a `fastboot flash` of the stock image and needs the
-user's explicit approval first; until then, do not treat either FAT as
-evidence of the vendor's layout.
+**The modem FAT is no longer stock.** The 2026-12-01 ADSP experiments
+put `adsp.*` images into the modem FAT, which is not why the auth failures
+happen (they predate the writes) but leaves `modem` off the never-written list.
+Restoring it is a `fastboot flash` of the stock image and needs the user's
+explicit approval first; until then, do not treat the FAT as evidence of the
+vendor's layout.
 
 **`ml_io_map()` traps twice: it never unmaps, and an early mapping dies.** The
 I/O submap is 8 MiB, so re-mapping a 128 KiB touch DB per lookup, 4 MiB of SPMI

@@ -267,8 +267,9 @@ a client re-runs the worker.
 the TZ's, so the graph above the DSP cannot run on iOS. The measured
 eliminations - the id, four firmware builds, the hashes, the timing, the
 placement, the call convention, the rails, the AOP `load_state` and the
-shared-memory bridge - are in `docs/ADSP_BRINGUP.md`, together with the secure
-world that answers the call and the sequence that reproduces 2026-11-27
+shared-memory bridge - are in `docs/ADSP_BRINGUP.md`, together with the
+hypervisor's proxy that answers the call (`docs/SECURE_WORLD.md`) and the
+sequence that reproduces 2026-11-27
 (`adspbare=1 adspnoipcc=1`). Do not add another flag to the PAS ladder before
 that boot: the AP side is measured out.
 
@@ -300,6 +301,12 @@ table and the exhausted hypotheses; do not re-test UID, BundleID,
 ResourceBundle, open timing, the Bluetooth plug-in or `/product/audio`.
 
 ## Getting the numbers off the device
+
+Two sources, and both are the phone's own: the live device tree read in
+recovery (`docs/DEVICE_MAP.md` lists what it declares, with the command that
+re-reads each row) and the shim's `FACT` dump at boot. They answer different
+questions - what the firmware declares versus what the bootloader handed over -
+so a value from one is checked against the other before it becomes a constant.
 
 Boot the mutable shim (`BOARD=mondrian shim/build.sh`, `fastboot boot
 shim/out/shim-boot.img`): the panel prints `FACT` lines, and `mkadt.py --facts`
