@@ -1,64 +1,53 @@
-xnu 0528: enable the SHM bridge first, and let the ADSP speak for itself
+xnu 0528: name the bridge's VM, and go back to the 2026-11-27 path
 
 The AP's PAS calls are not served by QTEE directly. `tz_b` builds only
 0x300040/41/4b/4c/4d; 0x300044/45/46/47 are QHEE's own status, and the
-hypervisor image (hyp_a, 8 MiB ELF) carries the whole PIL proxy:
+hypervisor (hyp_a, 8 MiB ELF) carries the whole PIL proxy:
 PILSubsys_envAuthImage, PILSubsys_envAuthReset, pil_init_image_api_ns,
 pil_auth_reset_api_ns, pil_lpass_mem_assign, pil_map_memory and an "ADSP
-Table" of segments. It re-issues every call to the TZ under its own ids
+Table" of segments. It re-issues each call to the TZ under its own ids
 (0x200201, 0x200202, 0x200205, 0x200206) and answers 0x300045/46/47 when one
-of those fails. 0x300044 is its `pil_map_memory` returning from the
-address-space map that runs around the TZ call.
+of those fails, so the TZ's own status never reaches the AP.
 
-Measured 2026-12-01, one boot each, all with the image and the sequence the
-Android driver uses:
+Measured 2026-12-01, one boot each:
 
-  adspshmb=3      blob in kernel RAM, carveout and metadata bridged   0x300044
-  adspshmb=2      only the metadata bridged                            0x300047
-  (none)          no bridge, rails + AOP load_state, no pre-PAS stop   0x300047
-  adspbare=1      the same without the pre-PAS PAS_SHUTDOWN            0x300047
-  adspsmc=1       STD_CALL instead of FAST_CALL                        0x300044
-  adspmetagap=1   blob in a carveout hole, below 4 GiB, uncached       0x300044
-  slot a          tz_a/devcfg_a instead of b (102-byte signature diff) 0x300044
+  adspshmb=3                  carveout+metadata bridged        0x300044
+  adspshmb=2                  only the metadata bridged        0x300047
+  none                        rails+AOP vote, no pre-PAS stop  0x300047
+  adspbare=1 adsprails=1 adspqmp=1   the SM8550 sequence        0x300047
+  adspsmc=1                   STD_CALL                         0x300044
+  adspmetagap=1               blob below 4 GiB, uncached       0x300044
+  adspshme=1                  feature enabled first, no bridge 0x300047
+  adspshmb=1 adspshmid=4 adspshtp=4   bridge as the subsys VM  0x300047 (create refused, status 0x5c)
+  slot a                      tz_a/devcfg_a instead of b       0x300044
 
-So the carveout bridge is what moves the TZ from "cannot read" (0x300047) to
-"read, then QHEE's map fails" (0x300044), and nothing else does. The working
-SM8550 port (UniXNU-sheng, package/AdspProbe.cpp) authenticates with the same
-init_image/mem_setup/load/auth order and **no bridge at all**, but it also
-authenticates an adsp_dtb image under PAS 36 first; this phone's firmware
-image has no adsp_dtb and its node says `qcom,cape-adsp-pas` with a single
-memory-region, so that step does not exist here.
+Two things fall out. The carveout bridge is the only thing that moves the TZ
+from "the call fails" (0x300047) to "QHEE's map fails" (0x300044), and the
+map runs before the TZ call, so those bridged boots never reached the TZ at
+all: the bridge is a dead end, not a partial fix. And the AP cannot take the
+bridge for the subsystem: asking for vmid 4 (what QHEE itself passes in
+envAuthReset) is refused with 0x5c, so the single-owner theory is closed.
 
-What is left is the bridge the hypervisor makes for itself. Android's
-qtee_shmbridge calls SCM SVC_MP 0x1c (enable) once at probe, long before any
-PIL call; this driver called it only right before auth, so every bridge the
-hypervisor tries to create during its own PIL pass came after the feature was
-still off. adspshme=1 enables the feature as the first thing the worker does
-and creates no bridge of its own: measured 2026-12-01, still 0x300047, so
-the hypervisor's own bridge is not what is missing.
+What is left is why the TZ channel call fails when QHEE's own map succeeds.
+The code that authenticated on 2026-11-27 (patch 0497) is `adspbare` plus one
+addition made afterwards: the LPASS IPCC receive-enable write, which as
+written sets the register twice (the second store replaces the first, so the
+LPASS SMP2P bit never sticks). adspnoipcc=1 skips it, and
+`adspbare=1 adspnoipcc=1` is then exactly the sequence that worked.
 
-What is left is which VM the bridge is for. The hypervisor's envAuthReset
-bridges the image region for the subsystem's VM (its call carries vmid 4,
-ns perm 6, tz perm 4); this driver bridged it for HLOS (vmid 3) with tz perm
-6. The TZ keeps one owner per shared range, so a bridge taken for HLOS is a
-candidate explanation for QHEE's map failing immediately after it. adspshmid
-and adspshtp select the vmid and the TZ permission bits, and adspshmb=1
-bridges only the carveout (the metadata needs no bridge: init_image reads a
-plain kmem buffer, and SMEM only failed when its bridge was created late).
-
-The ADSP also proves itself: it writes READY|HANDOVER into the inbound SMP2P
-item 443 the moment its firmware runs, and the worker now reads that item
-after the auth call whatever the status said, logs it, and goes on to GLINK
-and the APM graph when READY is set. The register probe at 0x03000000 is
-gone: mapping and reading it stops the SoC before USB (measured 2026-12-01,
-the phone sat on the POCO splash), because the island is unclocked until the
-TZ powers it.
+adspshmid/adspshtp select the bridge's vmid and TZ permission bits (defaults
+3 and 6, the AP's own VM), adspshme enables the SHM-bridge feature and
+creates nothing, adspshmborder moves the metadata bridge in front of
+init_image, adspshmb picks the regions, and adspmetagap/adspsmem/adspio/
+adspsmc/adspatpaddr/adspx keep the probes behind boot args. The worker reads
+the inbound SMP2P item after the auth call whatever the status said, logs it
+and goes on to GLINK and the APM graph when READY is set. The register probe
+at 0x03000000 is gone: reading it stops the SoC before USB, because the
+island is unclocked until the TZ powers it.
 
 The rest is unchanged: RPMh batch on ACTIVE TCS 0 with the RSC done bit, a
 level resource takes the corner INDEX (cmd-db: lcx 7, lmx 5, cx 9, mx/mxc 8),
-rails and the AOP load_state repeated before auth, the LPASS IPCC receive
-enabled, and adspshmb/adspshmborder/adspsmc/adspmetagap/adspsmem/adspio/
-adspatpaddr stay behind boot args.
+rails and the AOP load_state repeated before auth.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -440,7 +429,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	uint32_t lo = 0, hi = 0, hdr_size = 0, hash = ~0u, span;
  	uint32_t data = 0, bytes = 0, pre = 0xffffffffu, ready;
 -	uint64_t args[3], meta_pa, start, hz;
-+	uint32_t shmb = 0, shmborder = 0, smc = 0, shme = 0;
++	uint32_t shmb = 0, shmborder = 0, smc = 0, shme = 0, noipcc = 0;
 +	uint64_t args[3], meta_pa, meta_bytes, start, hz;
  	vm_offset_t meta_va = 0;
  	kern_return_t kr;
@@ -489,7 +478,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	if (!reloc) {
  		adsp_log("image is not relocatable; refusing to place it");
  		return;
-@@ -1539,6 +1842,15 @@ adsp_run(void)
+@@ -1539,6 +1842,20 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -498,14 +487,19 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +	 * signals before it authenticates (hakios.adsp.c, register 0x14):
 +	 * without the enable the ADSP's doorbells never reach the AP.
 +	 */
-+	adsp_wr32(adsp_ipcc, ADSP_IPCC_RECV_ENABLE,
-+	    ADSP_IPCC_LPASS_SMP2P);
-+	adsp_wr32(adsp_ipcc, ADSP_IPCC_RECV_ENABLE, 3u << 16);
++	if (PE_parse_boot_argn("adspnoipcc", &noipcc, sizeof(noipcc)) &&
++	    noipcc != 0) {
++		adsp_log("adspnoipcc: IPCC receive enable skipped");
++	} else {
++		adsp_wr32(adsp_ipcc, ADSP_IPCC_RECV_ENABLE,
++		    ADSP_IPCC_LPASS_SMP2P);
++		adsp_wr32(adsp_ipcc, ADSP_IPCC_RECV_ENABLE, 3u << 16);
++	}
 +
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1888,17 @@ adsp_run(void)
+@@ -1576,6 +1893,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -523,7 +517,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1921,48 @@ adsp_run(void)
+@@ -1598,6 +1926,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -572,7 +566,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +2010,102 @@ adsp_run(void)
+@@ -1645,6 +2015,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -675,7 +669,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +2113,22 @@ adsp_run(void)
+@@ -1652,12 +2118,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -698,7 +692,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2196,48 @@ adsp_run(void)
+@@ -1725,17 +2201,48 @@ adsp_run(void)
  			}
  		}
  	}
