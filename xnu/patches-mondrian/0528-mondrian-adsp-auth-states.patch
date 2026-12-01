@@ -9,23 +9,25 @@ from 0x300047 to 0x300044), which the 2026 generic PAS service creates with
 qcom_tzmem_shm_bridge_create (SCM SVC_MP 0x1e).
 
 The Android driver's live ADSP node has no power-domains and no proxy
-clocks -- it votes no rails at all -- yet it authenticates, so the rails are
-not the gate either. What it does hand the TZ is a dma_alloc_coherent
-metadata buffer, and the generic service allocates it from TZMEM: both are
-non-cacheable, because the TZ enables memory protection over the blob during
-the call ("non-cachable to avoid XPU violations" in qcom_scm.c). This
-driver's blob is cached (cleaned once); init_image reads it and auth
-re-reads it. adspio=1 mapped the kernel pages as Device and stopped the
-worker on the firmware read; adspsmem=1 copies the metadata into an SMEM
-item (already mapped IO and used by the SMP2P items) and points the TZ at
-ADSP_SMEM_BASE+offset, which adspshmb bit 1 bridges. The copy starts at the
-next 4K boundary inside the item: the TZ answers 0x30000a for the unaligned
-item address (the metadata must be 4K aligned).
+clocks, its SCM node has no clocks or interconnects, and it votes no rails
+at all -- yet it authenticates, so the AP-side votes are not the gate. Its
+PAS calls are byte for byte this driver's (same svc/cmd/arginfo). What it
+does hand the TZ is a dma_alloc_coherent metadata buffer: non-cacheable,
+because the TZ enables memory protection over the blob during the call
+("non-cachable to avoid XPU violations" in qcom_scm.c). This driver's blob
+is cached (cleaned once).
+
+adspio=1 publishes the same physically contiguous blob through a Device
+mapping with 32-bit stores (reading the firmware into the mapping is what
+stopped the worker) and points the TZ at the same physical pages, which
+adspshmb bit 1 can bridge. adspsmem=1 keeps the blob in SMEM instead; the TZ
+reads it but answers 0x30000a, so the SMEM address is not usable for the
+parse (the normal-RAM one is).
 
 The other fixes stay: the RPMh batch uses ACTIVE TCS 0 (the tree assigns
 ACTIVE first; TCS 3 is SLEEP) and waits for the RSC done bit; a level
-resource takes the corner INDEX, not the value (the cmd-db confirms lcx 7,
-lmx 5, cx 9, mx/mxc 8 are the top corners); the rails and the AOP
+resource takes the corner INDEX, not the value (the cmd-db dump confirms
+lcx 7, lmx 5, cx 9, mx/mxc 8 are the top corners); the rails and the AOP
 load_state are repeated right before auth; the LPASS IPCC receive is
 enabled; adspshmb bit 0 bridges the carveout and bit 1 the metadata block.
 The adspx/adspmeta probes stay behind boot args.
@@ -302,7 +304,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1788,39 @@ adsp_run(void)
+@@ -1598,6 +1788,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -323,26 +325,35 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		if (PE_parse_boot_argn("adspio", &io, sizeof(io)) && io != 0) {
 +			vm_offset_t meta_io = ml_io_map_unmappable(meta_pa,
 +			    0x2000, VM_WIMG_IO);
++			uint32_t total = hdr_size + adsp_phdr[hash].filesz;
++			uint32_t i;
 +
 +			adsp_log("adspio: metadata uncached -> 0x%lx",
 +			    (unsigned long)meta_io);
 +			if (meta_io != 0) {
-+				meta_va = meta_io;
-+				if (adsp_fw_read(0, (void *)meta_va,
-+				    hdr_size) != 0 ||
-+				    adsp_fw_read(adsp_phdr[hash].offset,
-+				    (void *)(meta_va + hdr_size),
-+				    adsp_phdr[hash].filesz) != 0) {
-+					adsp_log("adspio: metadata read failed");
-+					return;
++				/*
++				 * The blob is already in the cached buffer;
++				 * reading the firmware into the Device mapping is
++				 * what stopped the worker. Publish it with 32-bit
++				 * stores instead, so DRAM holds the bytes and the
++				 * TZ reads the same physical pages uncached, as
++				 * it does for Android's dma_alloc_coherent.
++				 */
++				for (i = 0; i < total; i += 4) {
++					uint32_t w = 0;
++
++					memcpy(&w, (void *)(meta_va + i), 4);
++					adsp_wr32(meta_io, i, w);
 +				}
++				__asm__ volatile("dsb sy" ::: "memory");
++				meta_va = meta_io;
 +			}
 +		}
 +	}
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +1868,71 @@ adsp_run(void)
+@@ -1645,6 +1877,71 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -414,7 +425,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1940,22 @@ adsp_run(void)
+@@ -1652,12 +1949,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -437,7 +448,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +2023,64 @@ adsp_run(void)
+@@ -1725,16 +2032,64 @@ adsp_run(void)
  			}
  		}
  	}
