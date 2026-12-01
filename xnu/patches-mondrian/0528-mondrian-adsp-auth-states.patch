@@ -179,6 +179,14 @@ period jitter at all - and the frame loop now writes the data and word-select
 pads only when their level changes, which leaves one store per edge instead of
 three. The start log also prints the timebase and the real half period, which
 it never did: the compiled `AUDIO_SOFT_HALF_TICKS` assumed a 400 MHz timebase.
+
+The frame is the vendor's, not two slots: the ACF's `I2SCTRL2 = 0x3020` asks
+for four 32-bit slots with the right channel in slot 2, and a two-slot frame
+with the right channel in slot 1 answers `0x0311` for about half a second and
+then falls back to `0x0000` - the pair locks but never sees valid data. The
+generator now places the right channel one slot later (bits 65..96) in a frame
+of 96 bits or more, and the defaults are the four-slot frame the profile
+describes.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1057,7 +1065,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 + * profile's TDM4s (0x3020) or the CCO mux divided never lock, and neither
 + * does any 6.144 MHz frame, which the software loop cannot hold steadily. */
 +#define AUDIO_AW_I2SCTRL1_48K_32B_64FS	0x34e8U
-+#define AUDIO_AW88261_I2SCTRL2_2SLOT	0x0010U
++#define AUDIO_AW88261_I2SCTRL2_TDM4S	0x3020U
  
  /* aw88261.h: AW88261_MUTE_VOL (90 dB) and the 6 dB / eighths-of-a-dB step. */
 +/* The first start died with the profile's 0 dB and a half-scale square, so the
@@ -1095,7 +1103,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
 +		    AUDIO_AW_I2SCTRL1_48K_32B_64FS, &why);
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL2,
-+		    AUDIO_AW88261_I2SCTRL2_2SLOT, &why);
++		    AUDIO_AW88261_I2SCTRL2_TDM4S, &why);
 +		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_PLLCTRL1,
 +		    &pll, &why) == 0) {
 +			(void)audio_amp_write(&audio_bus, a,
@@ -1126,7 +1134,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
 +		    AUDIO_AW_I2SCTRL1_48K_32B_64FS, &why);
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL2,
-+		    AUDIO_AW88261_I2SCTRL2_2SLOT, &why);
++		    AUDIO_AW88261_I2SCTRL2_TDM4S, &why);
 +		(void)audio_amp_sysctrl(a, AUDIO_AW_BCKINV, 0, &why);
 +		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_PLLCTRL1,
 +		    &pll, &why) == 0) {
@@ -1186,7 +1194,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	}
  	mondrian_log_flush_now();
  	return 0;
-@@ -1393,7 +1492,510 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1492,518 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1203,8 +1211,8 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 + * the first slot, data MSB first, one bit clock of delay. The tone is a
 + * 1 kHz square at half scale, which is the 2026-11-27 milestone.
 + */
-+#define AUDIO_SOFT_BCLK_HZ	3072000u	/* 48 kHz x 2 slots x 32 bits */
-+#define AUDIO_SOFT_BITS		64u
++#define AUDIO_SOFT_BCLK_HZ	6144000u	/* 48 kHz x 4 slots x 32 bits */
++#define AUDIO_SOFT_BITS		128u
 +#define AUDIO_SOFT_HALF_TICKS	32u		/* 400 MHz / 12.288 MHz */
 +#define AUDIO_SOFT_HALF_FRAC	141u		/* 0.55 in 1/256 */
 +
@@ -1360,10 +1368,18 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		 * Philips I2S delays the data one bit clock behind the word
 +		 * select edge, and I2SMD is programmed for Philips.
 +		 */
++		/*
++		 * Left in slot 0 and right in slot 2: that is what the profile's
++		 * I2SCTRL2 = 0x3020 asks for (RX left 0, RX right 2), and with
++		 * both channels in slots 0/1 the pair locks but never sees valid
++		 * data.
++		 */
++		uint32_t right_at = audio_soft_bits >= 96u ? 64u : 32u;
++
 +		if (bit >= 1u && bit < 33u) {
 +			v = (left >> (32u - bit)) & 1u;
-+		} else if (bit >= 33u && bit < 65u) {
-+			v = (right >> (64u - bit)) & 1u;
++		} else if (bit > right_at && bit <= right_at + 32u) {
++			v = (right >> (right_at + 32u - bit)) & 1u;
 +		}
 +		/*
 +		 * TLMM GPIO_IN_OUT: bit 0 is the level read back, bit 1 is
