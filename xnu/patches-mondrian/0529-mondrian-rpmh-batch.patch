@@ -1,0 +1,119 @@
+xnu 0529: make the RPMh batch a real transaction
+
+The audio DSP's lcx/lmx vote goes through mondrian_rpmh_write_batch(), the
+batch the GPU path also uses. It writes the commands and the enable mask and
+then waits for the command-enable bits to clear, and it never writes
+WAIT_FOR_DONE (0x10 at the TCS), so the TCS keeps the last single-word value
+(1) and only the first command is waited for. The donor that brings the same
+audio DSP up on SC7280 (hakios.adsp.c, same RSC block, working audio) does
+the transaction differently: it waits for the TCS status to say idle, clears
+the RSC done bit, writes the WAIT_FOR_DONE mask with the commands, triggers
+through the control register and waits for the RSC's done bit for that TCS.
+A batch whose votes are silently dropped leaves the LPASS powered from
+whatever the bootloader left, which is the state in which a rail vote reads
+success but the DSP's own rails never come up. This patch makes the batch
+follow the donor: idle check, IRQ clear, WAIT_FOR_DONE = mask, trigger,
+wait for the done bit, clear it, then the per-command status.
+diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
+--- a/bsd/dev/mondrian_touch.c
++++ b/bsd/dev/mondrian_touch.c
+@@ -754,40 +754,82 @@ mondrian_rpmh_write_batch(const uint32_t *addr, const uint32_t *data, uint32_t n
+ 	uint32_t base = MONDRIAN_RSC_ACTIVE_BASE;
+ 	uint32_t msgid = MONDRIAN_CMD_MSGID_LEN | MONDRIAN_CMD_MSGID_WRITE |
+ 	    MONDRIAN_CMD_MSGID_RESP;
+-	uint32_t i, ctrl, mask = 0;
++	uint32_t i, mask, irqbit;
+ 	int error = 0;
+ 
+-	if (rsc == 0 || n == 0 || n > 8) {
++	if (rsc == 0 || n == 0 || n > 16) {
+ 		return -1;
+ 	}
++	/*
++	 * THE DONOR'S SEQUENCE (hakios.adsp.c, working on SC7280 and the same
++	 * RSC block): the TCS must be idle (its status is not zero) before it
++	 * is written, WAIT_FOR_DONE takes the mask of the commands that want
++	 * an answer, and the completion is the RSC's done bit for the TCS --
++	 * not the command-enable bits, which can read back clear before the
++	 * commands have run. Without WAIT_FOR_DONE the batch leaves the last
++	 * single-word value (1) there and only the first command is waited
++	 * for, which is how a rail vote can be dropped while its caller reads
++	 * success.
++	 */
++	mask = (n >= 32) ? 0xffffffffu : ((1u << n) - 1u);
++	irqbit = 1u << MONDRIAN_RSC_ACTIVE_TCS;
++	for (i = 0; i < 100000; i++) {
++		if ((mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_STATUS) & 1u)
++		    != 0) {
++			break;
++		}
++		delay(1);
++	}
++	if (i == 100000) {
++		printf("MONDRIAN RPMH: TCS%d busy status=0x%x\n",
++		    MONDRIAN_RSC_ACTIVE_TCS,
++		    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_STATUS));
++		return -1;
++	}
++	mondrian_tlmm_write(rsc, MONDRIAN_RSC_IRQ_CLEAR, irqbit);
+ 	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_ENABLE, 0);
+ 	for (i = 0; i < n; i++) {
+ 		uint32_t off = i * MONDRIAN_RSC_CMD_STEP;
+ 
+-		mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_MSGID + off, msgid);
+-		mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_ADDR + off, addr[i]);
+-		mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_DATA + off, data[i]);
+-		mask |= 1u << i;
++		mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_MSGID + off,
++		    msgid);
++		mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_ADDR + off,
++		    addr[i]);
++		mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_DATA + off,
++		    data[i]);
+ 	}
++	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_TCS_CFG, mask);
+ 	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CMD_ENABLE, mask);
+ 	__builtin_arm_dsb(0xf);
+-	ctrl = mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CONTROL);
+-	ctrl &= ~MONDRIAN_TCS_AMC_TRIGGER;
+-	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CONTROL, ctrl);
+-	ctrl &= ~MONDRIAN_TCS_AMC_ENABLE;
+-	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CONTROL, ctrl);
+-	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CONTROL, MONDRIAN_TCS_AMC_ENABLE);
+ 	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CONTROL,
+-	    MONDRIAN_TCS_AMC_ENABLE | MONDRIAN_TCS_AMC_TRIGGER);
++	    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CONTROL) &
++	    ~MONDRIAN_TCS_AMC_TRIGGER);
++	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CONTROL,
++	    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CONTROL) |
++	    MONDRIAN_TCS_AMC_ENABLE);
++	mondrian_tlmm_write(rsc, base + MONDRIAN_RSC_CONTROL,
++	    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CONTROL) |
++	    MONDRIAN_TCS_AMC_TRIGGER);
+ 	__builtin_arm_dsb(0xf);
+-	for (i = 0; i < 1000000; i++) {
+-		if ((mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CMD_ENABLE) & mask) == 0) {
++	for (i = 0; i < 100000; i++) {
++		if ((mondrian_tlmm_read(rsc, MONDRIAN_RSC_IRQ_STATUS) &
++		    irqbit) != 0) {
+ 			break;
+ 		}
++		delay(1);
+ 	}
++	if (i == 100000) {
++		printf("MONDRIAN RPMH: TCS%d no done status=0x%x control=0x%x\n",
++		    MONDRIAN_RSC_ACTIVE_TCS,
++		    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_STATUS),
++		    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CONTROL));
++		return -1;
++	}
++	mondrian_tlmm_write(rsc, MONDRIAN_RSC_IRQ_CLEAR, irqbit);
+ 	for (i = 0; i < n; i++) {
+-		uint32_t off = i * MONDRIAN_RSC_CMD_STEP;
+-		uint32_t status = mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CMD_STATUS + off);
++		uint32_t status = mondrian_tlmm_read(rsc,
++		    base + MONDRIAN_RSC_CMD_STATUS +
++		    i * MONDRIAN_RSC_CMD_STEP);
+ 
+ 		if ((status & 0xff) != 0) {
+ 			printf("MONDRIAN RPMH: cmd %u addr 0x%x status 0x%x\n",
