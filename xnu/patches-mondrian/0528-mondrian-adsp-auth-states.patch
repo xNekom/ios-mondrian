@@ -14,15 +14,18 @@ not the gate either. What it does hand the TZ is a dma_alloc_coherent
 metadata buffer, and the generic service allocates it from TZMEM: both are
 non-cacheable, because the TZ enables memory protection over the blob during
 the call ("non-cachable to avoid XPU violations" in qcom_scm.c). This
-driver's blob is cached (cleaned once): init_image reads it, auth re-reads
-it. adspio=1 mapped the kernel pages as Device and stopped the worker on the
-firmware read; adspsmem=1 copies the metadata into an SMEM item (SMEM is
-already mapped IO and used by the SMP2P items) and points the TZ at
-ADSP_SMEM_BASE+offset, which adspshmb bit 1 can bridge.
+driver's blob is cached (cleaned once); init_image reads it and auth
+re-reads it. adspio=1 mapped the kernel pages as Device and stopped the
+worker on the firmware read; adspsmem=1 copies the metadata into an SMEM
+item (already mapped IO and used by the SMP2P items) and points the TZ at
+ADSP_SMEM_BASE+offset, which adspshmb bit 1 bridges. The copy starts at the
+next 4K boundary inside the item: the TZ answers 0x30000a for the unaligned
+item address (the metadata must be 4K aligned).
 
 The other fixes stay: the RPMh batch uses ACTIVE TCS 0 (the tree assigns
 ACTIVE first; TCS 3 is SLEEP) and waits for the RSC done bit; a level
-resource takes the corner INDEX, not the value; the rails and the AOP
+resource takes the corner INDEX, not the value (the cmd-db confirms lcx 7,
+lmx 5, cx 9, mx/mxc 8 are the top corners); the rails and the AOP
 load_state are repeated right before auth; the LPASS IPCC receive is
 enabled; adspshmb bit 0 bridges the carveout and bit 1 the metadata block.
 The adspx/adspmeta probes stay behind boot args.
@@ -339,7 +342,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +1868,60 @@ adsp_run(void)
+@@ -1645,6 +1868,71 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -369,14 +372,16 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		 * points the TZ at it (adspshmb bit 1 can bridge it).
 +		 */
 +		if (PE_parse_boot_argn("adspsmem", &sm, sizeof(sm)) && sm != 0) {
-+			uint32_t sdata = 0, sbytes = 0;
-+			uint32_t total = hdr_size + adsp_phdr[hash].filesz;
++			uint32_t sdata = 0, sbytes = 0, base, total;
 +			uint32_t i;
 +
-+			if (adsp_item_alloc(ADSP_ITEM_META, 0x2000) != 0 ||
-+			    adsp_item(ADSP_ITEM_META, &sdata, &sbytes) != 0 ||
-+			    sbytes < total) {
-+				adsp_log("adspsmem: no SMEM item (%u bytes)",
++			total = hdr_size + adsp_phdr[hash].filesz;
++			if (adsp_item_alloc(ADSP_ITEM_META, 0x3000) != 0 ||
++			    adsp_item(ADSP_ITEM_META, &sdata, &sbytes) != 0) {
++				adsp_log("adspsmem: no SMEM item");
++			} else if (((sdata + 0xfffu) & ~0xfffu) + total >
++			    sdata + sbytes) {
++				adsp_log("adspsmem: item too small (%u bytes)",
 +				    sbytes);
 +			} else if (adsp_fw_read(0, adsp_bounce, hdr_size) != 0 ||
 +			    adsp_fw_read(adsp_phdr[hash].offset,
@@ -384,14 +389,23 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +			    adsp_phdr[hash].filesz) != 0) {
 +				adsp_log("adspsmem: metadata read failed");
 +			} else {
++				/*
++				 * The TZ parses the blob at the address it is
++				 * given and answers 0x30000a for an unaligned
++				 * one (mainline: the metadata must be 4K
++				 * aligned). The SMEM item is only 8-byte
++				 * aligned, so the copy starts at the next 4K
++				 * boundary inside it.
++				 */
++				base = (sdata + 0xfffu) & ~0xfffu;
 +				for (i = 0; i < total; i += 4) {
 +					uint32_t w = 0;
 +
 +					memcpy(&w, adsp_bounce + i, 4);
-+					adsp_wr32(adsp_smem, sdata + i, w);
++					adsp_wr32(adsp_smem, base + i, w);
 +				}
 +				__asm__ volatile("dsb sy" ::: "memory");
-+				meta_pa = ADSP_SMEM_BASE + sdata;
++				meta_pa = ADSP_SMEM_BASE + base;
 +				adsp_log("adspsmem: metadata in SMEM pa=0x%llx",
 +				    (unsigned long long)meta_pa);
 +			}
@@ -400,7 +414,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1929,22 @@ adsp_run(void)
+@@ -1652,12 +1940,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -423,7 +437,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +2012,64 @@ adsp_run(void)
+@@ -1725,16 +2023,64 @@ adsp_run(void)
  			}
  		}
  	}
