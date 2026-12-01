@@ -142,10 +142,19 @@ answers `0x300047`, a second identical auth answers **`0x300017`**, `auth` on
 PAS4 and PAS9 answers `0x300017`, and the unsupported PAS2 answers `0x300047`
 again. `0x300047` is therefore the answer *before* the state machine (the
 first auth of a boot, and any id without a descriptor) and `0x300017` is the
-"descriptor at state 0" answer, so `init_image` and `mem_setup` return 0
-without leaving the state that auth reads. `adspx` (patch `0528`) bisects
-that: bit 6 sends a throwaway auth before `init_image`, bit 7 re-runs
-`init_image` and `mem_setup` and then the auth.
+"descriptor at state 0" answer, and `init_image` and `mem_setup` do leave the
+state at 2. Measured 2026-12-01 with `adspx` (patch `0528`): an auth before
+`init_image` answers `0x300017` (the front end sees state 0), and the auth
+after `init_image`+`mem_setup` answers `0x300047`; re-running `init_image`
+and `mem_setup` after that failure and authenticating again answers
+`0x300047` again, so the state machine does run and the refusal is
+deterministic, not a half-built state. `0x300047` is returned by no branch of
+the decompiled handler, while the handler does return `0x300017` for state
+0, so the dispatcher either masks the inner failure or the callee that
+returns it was not recovered. PAS9 (Venus) authenticates on the same TZ with
+the same init/mem/auth sequence (`mondrian_venus.c`), so the image
+verification and the PAS framework work: what is specific to PAS1 is the
+LPASS power-on or its descriptor state.
 
 ## GLINK and GPR
 
