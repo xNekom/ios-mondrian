@@ -1,0 +1,116 @@
+xnu 0538: the brightness slider drives the panel
+
+CoreBrightness drives brightness through an AppleARMBacklight service attached
+under AppleCLCD with backlight-control = true: it reads IODisplayParameters
+brightness {min 0, max 255, value} and sets {brightness, FadePeriod}. This port
+only had the ring's `bl` command, so the Settings slider moved nothing. The
+service maps 0..255 onto the panel's own 0..4095 and hands it to the same DCS
+packet `mondrian_fb_set_brightness` already queues for the next vsync; the ABI
+is the one ios-apollo 0154 (MIT) and ios-sailfish 0168 use. mondrianbacklight=0
+leaves the service out, so a boot with a broken slider is one boot arg away.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -993,6 +993,75 @@ static AppleCLCD *gMondrianFB;
+  */
+ static bool mondrian_bl_nobuf_logged;
+ 
++/*
++ * The brightness slider. CoreBrightness (backboardd) looks for a service of
++ * this class under AppleCLCD with backlight-control = true, reads
++ * IODisplayParameters brightness {min 0, max 255, value} and sets
++ * {brightness, FadePeriod (seconds, 16.16), backlight-level}; this maps 0..255
++ * onto the panel's own 0..4095 and hands it to the same DCS packet the `bl`
++ * ring command uses. Same ABI as ios-apollo 0154 / ios-sailfish 0168.
++ */
++extern "C" void mondrian_fb_set_brightness(uint32_t level, uint32_t fmt,
++    uint32_t cmd);
++
++class AppleARMBacklight : public IOService {
++	OSDeclareDefaultStructors(AppleARMBacklight)
++
++public:
++	void publish(uint32_t value);
++	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AppleARMBacklight, IOService)
++
++void
++AppleARMBacklight::publish(uint32_t value)
++{
++	OSDictionary *brightness = OSDictionary::withCapacity(3);
++	OSDictionary *parameters = OSDictionary::withCapacity(1);
++	OSNumber *min = OSNumber::withNumber(0ULL, 32);
++	OSNumber *max = OSNumber::withNumber(255ULL, 32);
++	OSNumber *now = OSNumber::withNumber((uint64_t)value, 32);
++
++	if (brightness != NULL && parameters != NULL && min != NULL &&
++	    max != NULL && now != NULL) {
++		brightness->setObject("min", min);
++		brightness->setObject("max", max);
++		brightness->setObject("value", now);
++		parameters->setObject("brightness", brightness);
++		setProperty("IODisplayParameters", parameters);
++	}
++	OSSafeReleaseNULL(min);
++	OSSafeReleaseNULL(max);
++	OSSafeReleaseNULL(now);
++	OSSafeReleaseNULL(brightness);
++	OSSafeReleaseNULL(parameters);
++}
++
++IOReturn
++AppleARMBacklight::setProperties(OSObject *properties)
++{
++	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
++	OSNumber *b;
++	uint32_t value;
++
++	if (d == NULL) {
++		return kIOReturnBadArgument;
++	}
++	b = OSDynamicCast(OSNumber, d->getObject("brightness"));
++	if (b == NULL) {
++		return kIOReturnSuccess;
++	}
++	value = b->unsigned32BitValue();
++	if (value > 255) {
++		value = 255;
++	}
++	mondrian_fb_set_brightness(value * 4095u / 255u, 8, 0x51);
++	IOLog("MONDRIAN BL: CoreBrightness sets brightness %u of 255\n", value);
++	publish(value);
++	return kIOReturnSuccess;
++}
++
+ /*
+  * One DSI packet through the inline ("embedded") path, the one the control
+  * channel's `dcs` uses: the header and the payload go into
+@@ -1701,6 +1770,26 @@ AppleCLCD::start(IOService *provider)
+ 	mondrian_publish_modes(this, fCanvasWidth, fCanvasHeight);
+ 	mondrian_publish_refresh(this, MONDRIAN_FB_REFRESH_HZ);
+ 	registerService();
++	/* The backlight CoreBrightness drives; mondrianbacklight=0 leaves it out. */
++	{
++		int backlight = 1;
++		AppleARMBacklight *bl;
++
++		(void)PE_parse_boot_argn("mondrianbacklight", &backlight,
++		    sizeof(backlight));
++		bl = backlight != 0 ? OSTypeAlloc(AppleARMBacklight) : NULL;
++		if (bl != NULL && bl->init() && bl->attach(this)) {
++			if (fBrightLevel == 0) {
++				fBrightLevel = 2048;
++			}
++			bl->setProperty("backlight-control", true);
++			bl->publish(fBrightLevel * 255u / 4095u);
++			bl->registerService();
++			IOLog("MONDRIAN BL: AppleARMBacklight published at %u of "
++			    "255\n", fBrightLevel * 255u / 4095u);
++		}
++		OSSafeReleaseNULL(bl);
++	}
+ 	/*
+ 	 * mondrianfb_noscreen=1: leave the panel to the liveness marker. The
+ 	 * console still reaches the persistent ring, so a boot can be read
