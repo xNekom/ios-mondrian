@@ -285,6 +285,19 @@ a boot when ignored:
   phase, not in a broken rail. The DT declares no `vdd-supply` for the pair
   either, so there is nothing to vote. Look at the clock's edges or the data
   framing instead, not at power.
+- **The software clock is not a usable reference for this part (measured
+  2026-12-01).** One boot ran three start attempts, each preceded by a real
+  reset pulse (GPIO1/3 low 10 ms, high 10 ms), a full re-prepare (57 registers
+  read back) and the interface programmed for the frame the datasheet asks for
+  (`I2SCTRL1 0x34e8`, `I2SCTRL2 0x0010`, `PLLCTRL1` with `CCO_MUX` bypass,
+  `bits 64` at 3.072 MHz with a one-bit pulse): `SYSST` answered `0x0000` all
+  six times, and the same configuration had locked both parts 4/4 in an earlier
+  boot. With the supply in specification (3.6 V is the datasheet's own test
+  point), the frame correct, the reset pin pulsed and the part re-prepared,
+  what is left is the reference's edge quality, and the CPU loop cannot hold it
+  well enough for this PLL. Treat the DSP-free path as a dead end on this unit:
+  the only route to sound is the DSP, which the phone's firmware refuses
+  (`docs/ADSP_BRINGUP.md`).
 - **The class D only stays up for about half a second.** With the PLL locked,
   `AMPPD` cleared reaches `0x0311` for roughly 0.5 s and then the part falls
   back to `0x0000` with no fault bit set and `SYSCTRL` still `0x73c0`. That is
