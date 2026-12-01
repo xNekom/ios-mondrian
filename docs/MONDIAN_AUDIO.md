@@ -217,9 +217,9 @@ register experiment costs a line instead of a build and a RAM boot. The pads
 toggle (`sck high 2044 edges 1018` over 4000 reads at 3.072 MHz) and the pair
 is alive: `amp rd 0x34 0x01` answers, `sysctrl 0x73c2` shows PWDN cleared,
 `vbat`/`pvdd` read `0x263` (about 3.6 V), and stopping the clock flips SYSST to
-`0x0020` (NOCLKS), so the part does see the frame. What it never does is lock
-its PLL: SYSST stays `0x0000` with `I2SCTRL1 0x00e8` (48 kHz, 64 fs, 32-bit,
-Philips I2S), CCO mux bypass and every BCKINV/I2SMD/32-64 fs variant. The vendor's DT and the profile disagree about that frame and both are
+`0x0020` (NOCLKS), so the part does see the frame. Its PLL does lock, but only to the
+frame below: with `I2SCTRL1 0x00e8`, a 50 % word clock or the CCO mux divided
+it answers `0x0000`. The vendor's DT and the profile disagree about that frame and both are
 covered: every `qcom,msm-dai-tdm-*` node declares
 `qcom,msm-cpudai-tdm-clk-rate = 0x177000` (1.536 MHz, 32 fs at 48 kHz) with
 `sync-mode = 1` (a one-bit pulse), `invert-sync = 1`, `data-delay = 1` and
@@ -229,25 +229,38 @@ word-select pulses from one bit to the full half frame in either polarity,
 `tdm ws HIGH INVERT`), and the profile's real `I2SCTRL1` (`0x34e8`/`0x38e8`,
 whose bits 10, 12 and 13 the port had been clearing by writing the register
 whole) and `SYSCTRL = 0x32c0` are now restored instead of overwritten. About
-two hundred live combinations - those frames, 32/48/64 fs, 16/20/24/32-bit
-words, Philips/MSB/LSB justification, both bit-clock polarities and both PLL
-references - never raise `PLLS` or `CLKS`.
+two hundred earlier combinations - those frames, 32/48/64 fs, 16/20/24/32-bit
+words, Philips/MSB/LSB justification and both bit-clock polarities - raised
+nothing, but every one of them forced the CCO mux divided and never matched the
+frame width to `I2SSR`; the matrix below is the one that locks.
 
 The chip's datasheet (AW88261FCR V1.5, 46 pages, from octopart) settles what
 the ports' sources did not: `BCK = fs x slot length x slot count`, `I2SBCK`
 encodes the SLOT LENGTH (32 fs = 16 bits, 48 = 24, 64 = 32), `I2SCTRL2.SLOT_NUM`
 the slot count (0 = I2S, 3 = TDM4s), `SYSCTRL.IPLL` the PLL reference (0 = BCK,
-1 = WCK) and `SYSCTRL.I2SEN` the interface enable. Reading the profile with that
-map gives the exact frame the pair is wired for: I2SCTRL1 `0x34e8` (32-bit slots
-and words, Philips, 48 kHz), I2SCTRL2 `0x3020` (TDM4s, RX left slot 0, right
-slot 2), I2SCTRL3 `0x00f6` (one-BCK frame sync), SYSCTRL `0x32c0`, i.e. a
-6.144 MHz bit clock. With all of that programmed in every coherent pairing
-(I2S at 64 fs and TDM4s at 128 fs, both word-select shapes, both PLL
-references), and with the same frame run for 200 ms with preemption disabled so
-the clock cannot be interrupted, `SYSST` never leaves `0x0000`. `SYSST` is not
-"everything but the PLL": bit 4 `CLKS` reads 0 when "at least one clock is not
-stable" and bit 5 `NOCLKS` 0 when the PLL's reference is available, so the part
-has the reference and its internal PLL does not stabilise.
+1 = WCK), `SYSCTRL.I2SEN` the interface enable, and `SYSST` bit 4 `CLKS` reads
+0 when "at least one clock is not stable" while bit 5 `NOCLKS` reads 0 when the
+PLL's reference is available. `0x0000` therefore means the reference arrives and
+the PLL does not stabilise, not "everything but the PLL".
+
+**It locks, and the two gates were the port's own (measured 2026-12-01).**
+`tools/amp-pll-sweep.py` replays the frame and finds it: `SYSST 0x0011` (PLLS
+and CLKS) and, with `AMPPD` cleared, `0x0311` (SWS and BSTS - the class D is
+switching). Two settings decide it, and the port had both wrong:
+
+- **A one-bit frame-sync pulse, not a 50 % word clock.** Every combos with the
+  word select high for 16 or 32 of the 64 bits answers `0x0000`; only `ts ws 1`
+  locks, which is the vendor DT's `sync-mode = 1`.
+- **`PLLCTRL1.CCO_MUX` in bypass.** The start path OR'd the divided bit in, the
+  opposite of the upstream fix; with it divided the same frame answers `0x0000`.
+
+The frame is two 32-bit slots at 48 kHz (`tdm bits 64`, 3.072 MHz) with
+`I2SCTRL1 = 0x34e8`, `I2SCTRL2 = 0x0010` (I2S, right channel from slot 1),
+`I2SCTRL3 = 0x00f6`, `PLLCTRL1 = 0x1708` and `SYSCTRL = 0x32c0`, and the data
+goes one bit clock behind the pulse. **6.144 MHz never locks** at any setting:
+a 25 MHz timebase paces that half period as alternating 2 and 3 ticks (25 %
+period jitter), while 3.072 MHz paces 4 and 5 (12 %), so the software loop's
+jitter is the reason four-slot frames failed - not the DSP and not the chip.
 
 The registers that could explain that, `PLLCTRL1..3` (`0x54`-`0x56`), are absent
 from the datasheet's register list (it documents `0x00`-`0x0c`, `0x20`-`0x23`
