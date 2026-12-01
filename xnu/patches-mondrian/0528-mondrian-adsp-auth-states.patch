@@ -192,6 +192,14 @@ The measured frame wins over the donor's: two 32-bit slots at 3.072 MHz with a
 one-bit sync pulse locked both parts 4/4 in one boot, while the profile's
 TDM4s frame (0x3020, four slots, 6.144 MHz) never locked in any boot, so the
 defaults are back to `bits 64` and `I2SCTRL2 = 0x0010`.
+
+The other half of the objective is now wired: when PAS is refused the DSP's PCM
+ring never exists, so `/dev/mondrian-audio` used to drop every frame the HAL
+wrote. Those frames now go into a 4096-frame S16 stereo ring in the probe, and
+the clock thread takes one per 48 kHz frame and converts it into the 32-bit
+slot; when the ring is dry it falls back to the 1 kHz square, so the audible
+bring-up test still works. `tdm pcm` reports frames in, consumed and dropped.
+That means the only thing missing for iOS audio is the amplifier starting.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -299,7 +307,33 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  static int
  adsp_fw_read(uint64_t offset, void *to, uint32_t length)
  {
-@@ -1305,7 +1374,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
+@@ -830,11 +899,20 @@ mas_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+ 					mas_peak_in = a;
+ 			}
+ 		} else {
+-			static unsigned warned;
+-
+-			if (warned++ < 4) {
+-				adsp_log("audio node: PCM ring not ready, "
+-				    "dropping %u frames", (unsigned)frames);
++			/*
++			 * The DSP's ring never exists when PAS was refused, so the
++			 * software clock thread is the only consumer. Hand it the
++			 * frames: it takes one per 48 kHz frame and falls back to its
++			 * 1 kHz square when this ring runs dry.
++			 */
++			extern void mondrian_audio_soft_pcm(const int16_t *,
++			    uint32_t);
++			static unsigned told;
++
++			mondrian_audio_soft_pcm(in, frames);
++			if (told++ == 0) {
++				adsp_log("audio node: PCM goes to the soft TDM "
++				    "frame (no DSP ring)");
+ 			}
+ 		}
+ 		taken = frames;
+@@ -1305,7 +1383,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
  	adsp_log("pas %s arg0=0x%llx arg1=0x%llx arg2=0x%llx info=0x%x",
  	    name, (unsigned long long)args[0],
  	    (unsigned long long)args[1], (unsigned long long)args[2], info);
@@ -308,7 +342,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	    &transport, &result);
  	adsp_log("pas %s -> rc=%d transport=%d result=%lld", name, rc,
  	    transport, (long long)result);
-@@ -1399,29 +1468,33 @@ adsp_vote_rails(void)
+@@ -1399,29 +1477,33 @@ adsp_vote_rails(void)
  
  	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
  		uint32_t a = mondrian_cmd_db_addr(rails[r]);
@@ -357,7 +391,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  		n++;
  	}
  	if (n == 0) {
-@@ -1461,7 +1534,7 @@ adsp_pas_probe(const char *when)
+@@ -1461,7 +1543,7 @@ adsp_pas_probe(const char *when)
  			uint64_t args[3] = { ids[i], 0, 0 };
  			int32_t transport = -1;
  			int64_t result = -1;
@@ -366,7 +400,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  			    1, args, &transport, &result);
  
  			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
-@@ -1471,12 +1544,227 @@ adsp_pas_probe(const char *when)
+@@ -1471,12 +1553,227 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -595,7 +629,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	vm_offset_t meta_va = 0;
  	kern_return_t kr;
  	ppnum_t pn;
-@@ -1485,6 +1773,30 @@ adsp_run(void)
+@@ -1485,6 +1782,30 @@ adsp_run(void)
  
  	adsp_log("worker start; waiting for %s (last read=%d)",
  	    ADSP_FW_PATH, adsp_last_read);
@@ -626,7 +660,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/*
  	 * The 2026-11-27 boot that authenticated loaded the image after the
  	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
-@@ -1510,9 +1822,10 @@ adsp_run(void)
+@@ -1510,9 +1831,10 @@ adsp_run(void)
  		return;
  	}
  	span = ((hi + 0xfffu) & ~0xfffu) - lo;
@@ -639,7 +673,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	if (!reloc) {
  		adsp_log("image is not relocatable; refusing to place it");
  		return;
-@@ -1539,6 +1852,20 @@ adsp_run(void)
+@@ -1539,6 +1861,20 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -660,7 +694,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1903,17 @@ adsp_run(void)
+@@ -1576,6 +1912,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -678,7 +712,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1936,48 @@ adsp_run(void)
+@@ -1598,6 +1945,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -727,7 +761,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +2025,102 @@ adsp_run(void)
+@@ -1645,6 +2034,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -830,7 +864,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +2128,22 @@ adsp_run(void)
+@@ -1652,12 +2137,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -853,7 +887,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2211,171 @@ adsp_run(void)
+@@ -1725,17 +2220,171 @@ adsp_run(void)
  			}
  		}
  	}
@@ -1202,7 +1236,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	}
  	mondrian_log_flush_now();
  	return 0;
-@@ -1393,7 +1495,518 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1495,596 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1239,6 +1273,17 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +static uint32_t audio_soft_ws_invert;
 +/* Set while a clean burst owns the pads, so the thread does not interleave. */
 +static volatile uint32_t audio_soft_pause;
++/*
++ * The HAL's PCM. /dev/mondrian-audio writes S16LE stereo into this ring when
++ * the DSP's own ring never existed (the graph only runs after PAS), and the
++ * clock thread takes one frame per 48 kHz frame. Single producer (the writer)
++ * and single consumer (the clock thread), so plain release/acquire indices are
++ * enough and the writer never blocks.
++ */
++#define AUDIO_SOFT_PCM_FRAMES	4096u	/* about 85 ms at 48 kHz */
++static int16_t audio_soft_pcm_ring[AUDIO_SOFT_PCM_FRAMES * 2u];
++static volatile uint32_t audio_soft_pcm_wr, audio_soft_pcm_rd;
++static volatile uint64_t audio_soft_pcm_in, audio_soft_pcm_out, audio_soft_pcm_drop;
 +static uint32_t audio_soft_half = AUDIO_SOFT_HALF_TICKS;
 +static uint32_t audio_soft_frac_inc = AUDIO_SOFT_HALF_FRAC;
 +
@@ -1298,6 +1343,40 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 + * separates "the frame is wrong" from "the clock is too fast for a software
 + * loop". The frame width stays as configured; this only moves the bit clock.
 + */
++void
++mondrian_audio_soft_pcm(const int16_t *frames, uint32_t count)
++{
++	uint32_t i, wr;
++
++	for (i = 0; i < count; i++) {
++		wr = audio_soft_pcm_wr;
++		if (wr - audio_soft_pcm_rd >= AUDIO_SOFT_PCM_FRAMES) {
++			audio_soft_pcm_drop += count - i;
++			break;
++		}
++		audio_soft_pcm_ring[(wr % AUDIO_SOFT_PCM_FRAMES) * 2u] =
++		    frames[i * 2u];
++		audio_soft_pcm_ring[(wr % AUDIO_SOFT_PCM_FRAMES) * 2u + 1u] =
++		    frames[i * 2u + 1u];
++		__atomic_store_n(&audio_soft_pcm_wr, wr + 1u, __ATOMIC_RELEASE);
++		audio_soft_pcm_in++;
++	}
++}
++
++void
++mondrian_audio_soft_pcm_stats(uint64_t *in, uint64_t *out, uint64_t *drop)
++{
++	if (in != NULL) {
++		*in = audio_soft_pcm_in;
++	}
++	if (out != NULL) {
++		*out = audio_soft_pcm_out;
++	}
++	if (drop != NULL) {
++		*drop = audio_soft_pcm_drop;
++	}
++}
++
 +void
 +mondrian_audio_soft_rate(uint32_t khz)
 +{
@@ -1432,15 +1511,29 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +	__asm__ volatile("isb" ::: "memory");
 +	__asm__ volatile("mrs %0, cntvct_el0" : "=r"(audio_soft_next));
 +	while (audio_soft_run) {
-+		uint32_t l = ((f / 24u) & 1u) ? 0x4000u : 0xc000u;
-+		uint32_t r = l;
++		uint32_t l, r, rd;
 +
 +		if (audio_soft_pause != 0) {
 +			delay(200);
 +			continue;
 +		}
++		rd = audio_soft_pcm_rd;
++		if (rd != audio_soft_pcm_wr) {
++			/* One frame of the HAL's PCM, S16 to the 32-bit slot. */
++			uint32_t at = (rd % AUDIO_SOFT_PCM_FRAMES) * 2u;
++
++			l = (uint32_t)(int32_t)audio_soft_pcm_ring[at] << 16;
++			r = (uint32_t)(int32_t)audio_soft_pcm_ring[at + 1u] << 16;
++			__atomic_store_n(&audio_soft_pcm_rd, rd + 1u,
++			    __ATOMIC_RELEASE);
++			audio_soft_pcm_out++;
++		} else {
++			/* No PCM: the 1 kHz square the pair can be heard with. */
++			l = ((f / 24u) & 1u) ? 0xc0000000u : 0x40000000u;
++			r = l;
++		}
 +		f++;
-+		audio_soft_frame(l << 16, r << 16);
++		audio_soft_frame(l, r);
 +		audio_soft_frames++;
 +	}
 +	(void)thread_terminate(current_thread());
@@ -1696,6 +1789,25 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +}
 +
 +void
++mondrian_audio_soft_pcm(const int16_t *frames __unused, uint32_t count __unused)
++{
++}
++
++void
++mondrian_audio_soft_pcm_stats(uint64_t *in, uint64_t *out, uint64_t *drop)
++{
++	if (in != NULL) {
++		*in = 0;
++	}
++	if (out != NULL) {
++		*out = 0;
++	}
++	if (drop != NULL) {
++		*drop = 0;
++	}
++}
++
++void
 +mondrian_audio_soft_div(uint32_t ticks __unused)
 +{
 +}
@@ -1724,7 +1836,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 --- a/bsd/dev/mondrian_usb.c
 +++ b/bsd/dev/mondrian_usb.c
-@@ -64,6 +64,19 @@ extern int hz;
+@@ -64,6 +64,20 @@ extern int hz;
  extern int mondrian_root_write(const char *path, const void *data, unsigned len);
  extern void mondrian_fb_set_brightness(uint32_t level, uint32_t fmt, uint32_t cmd);
  extern int mondrian_fb_dcs(uint32_t cmd, const uint8_t *params, uint32_t n);
@@ -1736,6 +1848,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +extern void mondrian_audio_soft_clean(uint32_t ms);
 +extern void mondrian_audio_soft_rate(uint32_t khz);
 +extern void mondrian_audio_soft_div(uint32_t ticks);
++extern void mondrian_audio_soft_pcm_stats(uint64_t *in, uint64_t *out, uint64_t *drop);
 +extern void mondrian_audio_tzstat(void);
 +extern int mondrian_audio_amp_start(void);
 +extern void mondrian_audio_amp_stop(void);
@@ -1744,7 +1857,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  void mondrian_usb_probe(void);
  static void mondrian_usb_gadget_start(vm_offset_t dwc);
  
-@@ -1890,6 +1903,138 @@ ud_cmd_num(const char *p, uint32_t *out)
+@@ -1890,6 +1904,148 @@ ud_cmd_num(const char *p, uint32_t *out)
  	return p;
  }
  
@@ -1848,6 +1961,16 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +		ud_cmd_send(so, to, line, strlen(line));
 +		return;
 +	}
++	if (strcmp(cmd, "tdm pcm") == 0) {
++		uint64_t in = 0, out = 0, drop = 0;
++
++		mondrian_audio_soft_pcm_stats(&in, &out, &drop);
++		snprintf(line, sizeof line, "tdm pcm in %llu out %llu drop %llu\n",
++		    (unsigned long long)in, (unsigned long long)out,
++		    (unsigned long long)drop);
++		ud_cmd_send(so, to, line, strlen(line));
++		return;
++	}
 +	if (strcmp(cmd, "tdm tzstat") == 0) {
 +		mondrian_audio_tzstat();
 +		snprintf(line, sizeof line, "tdm tzstat\n");
@@ -1883,7 +2006,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  /*
   * "sa [SID [CHAN [DIV]]]" runs one VADC conversion: sid 3 (PM8350B), chan
   * 0x8f (vbat_sns) and div 3 when a field is left out, so plain "sa" reads
-@@ -2893,6 +3038,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2893,6 +3049,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
  			} else if (strcmp(cmd, "gpuperf") == 0 ||
  			    strncmp(cmd, "gpuperf ", 8) == 0) {
  				ud_cmd_gpuperf(so, peer, cmd);
