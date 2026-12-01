@@ -264,6 +264,14 @@ settled (`MONDRIAN UI: sample …` lines). In order of contribution:
    brightness key makes SpringBoard log `_setBrightnessLevel:animated: 0.606
    -> 2480` and the kernel log `MONDRIAN BL: level 2480 fmt 8 cmd 0x51 dbv
    0x9b0 path dma`; `0515` supplies the two HID brightness keys for the ring.
+   `0530` adds the other half: an `AppleARMBacklight` IOService under
+   `AppleCLCD` with `backlight-control = true`, which is what CoreBrightness
+   (and so the Settings and Control Center sliders) drives - it publishes
+   `IODisplayParameters` brightness 0..255 and maps the `{brightness,
+   FadePeriod}` it is given onto the same DCS packet through
+   `mondrian_fb_set_brightness`; `mondrianbacklight=0` leaves it out. The ABI
+   is ios-apollo `0154` (MIT) / ios-sailfish `0168`. TODO: device evidence; the
+   hook covers the keys, the service is what the slider needs.
    The MDSS/DSI driver would also stop the 120 Hz timer and the full-canvas
    rescale (`docs/MONDIAN_PORT.md` §3).
 3. **The EPSS rows are no longer pinned** (`0299`): `cpufreq=2` runs a
