@@ -245,15 +245,6 @@ the slot count (0 = I2S, 3 = TDM4s), `SYSCTRL.IPLL` the PLL reference (0 = BCK,
 PLL's reference is available. `0x0000` therefore means the reference arrives and
 the PLL does not stabilise, not "everything but the PLL".
 
-**The pair's own node, read from the stock DT in recovery (2026-12-01).**
-`/soc/i2c@880000/aw882xx_smartpa@34` and `@35`, `compatible =
-"awinic,aw882xx_smartpa"`, `status = "ok"`: `reset-gpio = <&tlmm 1 0>` and
-`<&tlmm 3 0>`, `spksw-gpio = <&tlmm 52 0>`, `irq-gpio = <&tlmm 88 0x2008>` and
-`<&tlmm 63 0x2008>`, `sound-channel = 0` and `1`, `sync-flag = 1`,
-`dc-flag = 0`, `aw-cali-mode = "aw_none "`. There is **no `vdd-supply`**: the
-parts hang off the board's battery rail, which is why no regulator vote changes
-them. `irq-gpio` is the one property the port does not configure.
-
 **It locks, and the class D switches (measured 2026-12-01).** The working
 configuration is two 32-bit slots at 48 kHz with a **one-bit sync pulse**
 (`tdm bits 64`, `tdm ws 1`), `I2SCTRL1 = 0x34e8`, `I2SCTRL2 = 0x0010` (I2S, right
@@ -327,7 +318,9 @@ the AP's: the pair hears the line the AP drives, which is gpio122 - the live
 `tdm_tert_tx` node asks for `qcom,msm-cpudai-tdm-data-out = 0`.
 `pinctrl-sm8450.c` puts both data functions at register mux value 1. The two
 `aw882xx_smartpa` nodes (i2c bus 2, 0x34 and 0x35, reset gpios 1 and 3, irq
-gpios 88 and 63) are `sound-channel` 0 and 1 on that one data line.
+gpios 88 and 63) are `sound-channel` 0 and 1 on that one data line, take
+`spksw-gpio = <&tlmm 52 0>`, and carry **no `vdd-supply`**: they hang off the
+board's battery rail, so no regulator vote can change them.
 
 ## The playback path
 
