@@ -1,4 +1,4 @@
-xnu 0528: bridge the ADSP memory, vote a real corner, and load late
+xnu 0528: bridge the ADSP memory, vote a real corner, and probe the layers
 
 Measured 2026-12-01: this TZ answers the SHM bridge enable with 0 and accepts
 a bridge over the ADSP carveout, and auth_and_reset then moves from 0x300047
@@ -7,26 +7,22 @@ subsystem's memory while authenticating (qcom_tzmem_shm_bridge_create in the
 2026 generic PAS service, SCM SVC_MP 0x1e); without it the dispatcher
 reports 0x300047 and a boot that left the ADSP running authenticated.
 
-The rail vote is the second half: RPMh level resources take the corner INDEX
-into the cmd-db table, not the level value (mainline rpmhpd_send_corner sets
-.data = corner; the hakios donor votes the position rail_position returns).
-This driver voted the table's maximum value (0x1a0), which is out of range,
-so the commands executed and were rejected and lcx/lmx never came up; the
-GPU did not show it because the bootloader left its rails on. The vote now
+The rail vote: RPMh level resources take the corner INDEX into the cmd-db
+table, not the level value (mainline rpmhpd_send_corner sets .data = corner;
+the hakios donor votes the position rail_position returns). This driver
+voted the table's maximum value (0x1a0), which is out of range. The vote now
 sends the index of the table's top level and the working port's order is
 kept: the rails and the AOP load_state are repeated right before
-auth_and_reset, because a load_state sent before the firmware copies can have
-expired by the time the reset release is asked for.
+auth_and_reset, and the LPASS IPCC receive (register 0x14) is enabled for
+its SMP2P and GLINK signals.
 
-The donor also enables the LPASS IPCC receive for its SMP2P and GLINK
-signals (register 0x14) before it authenticates; this driver only sent the
-doors, so the ADSP's doorbells never reached the AP. adspshmb bit 0 bridges
-the carveout and bit 1 the metadata block (the generic service allocates the
-metadata from the shared TZMEM pool while this driver hands the TZ a plain
-kernel buffer). The adspx probes stay: bit 6 an auth before init, bit 7 a
-re-init and auth, bit 8 skip mem_setup, bit 9 read the QDSP6SS block at
-0x03000000 (unreadable unpowered: the boot stops before USB, like the TZ diag
-area).
+A corrupted segment leaves the auth status unchanged, so the failure is
+before the segment hashes; adspmeta=1 flips a byte of the metadata's hash
+table instead, which separates a signature/hash-table read from the power
+step. adspshmb bit 0 bridges the carveout and bit 1 the metadata block. The
+adspx probes stay: bit 6 auth before init, bit 7 re-init and auth, bit 8
+skip mem_setup, bit 9 read the QDSP6SS block at 0x03000000 (unreadable
+unpowered: the boot stops before USB, like the TZ diag area).
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -274,7 +270,25 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1645,6 +1823,19 @@ adsp_run(void)
+@@ -1576,6 +1754,17 @@ adsp_run(void)
+ 		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
+ 		return;
+ 	}
++	{
++		uint32_t mc = 0;
++
++		if (PE_parse_boot_argn("adspmeta", &mc, sizeof(mc)) && mc == 1) {
++			volatile uint8_t *at = (volatile uint8_t *)
++			    (meta_va + hdr_size + 0x100);
++
++			*at ^= 0x5a;
++			adsp_log("adspmeta: flipped a hash-table byte");
++		}
++	}
+ 	{
+ 		vm_offset_t at;
+ 
+@@ -1645,6 +1834,19 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -294,7 +308,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1843,22 @@ adsp_run(void)
+@@ -1652,12 +1854,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -317,7 +331,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +1926,64 @@ adsp_run(void)
+@@ -1725,16 +1937,64 @@ adsp_run(void)
  			}
  		}
  	}
