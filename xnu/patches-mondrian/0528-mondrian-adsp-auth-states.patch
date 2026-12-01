@@ -1,26 +1,80 @@
-xnu 0528: create the SHM bridge over the ADSP carveout before auth
+xnu 0528: bridge the ADSP memory and vote a real RPMh corner
 
-Measured 2026-12-01: the TZ answers the SHM bridge enable with status 0 and
-accepts a bridge over the ADSP carveout (0x9fd00000, 0x3100000), and
-auth_and_reset then moves from 0x300047 to 0x300044. The bridge is what
-newer TrustZones need to read the subsystem's memory while authenticating
-(qcom_tzmem_shm_bridge_create in the generic PAS service, SCM SVC_MP 0x1e);
-without it the dispatcher reports 0x300047 and a boot that left the ADSP
-running authenticated.
+Measured 2026-12-01: this TZ answers the SHM bridge enable with 0 and accepts
+a bridge over the ADSP carveout, and auth_and_reset then moves from 0x300047
+to 0x300044. The bridge is what a newer TrustZone needs to read the
+subsystem's memory while authenticating (qcom_tzmem_shm_bridge_create in the
+2026 generic PAS service, SCM SVC_MP 0x1e); without it the dispatcher
+reports 0x300047 and a boot that left the ADSP running authenticated.
 
-The metadata is the second half: mainline allocates it from the shared
-TZMEM pool, while this driver hands the TZ a plain kmem_alloc_contig buffer
-that the bridge over the carveout does not cover, so adspshmb bit 1 creates
-a second bridge over the metadata block and bit 0 keeps the carveout one
-(adspshmb=3 for both). Each create logs its base, size, status and handle;
-a TZ that answers 4 (not supported) leaves the auth unchanged. The patch
-also keeps the adspx state probes and the 0x03000000 read, which measured
-that the block is not readable unpowered (the boot stops before USB, like
+The rail vote is the second half: RPMh level resources take the corner INDEX
+into the cmd-db table, not the level value (mainline rpmhpd_send_corner sets
+.data = corner; the hakios donor votes the position rail_position returns).
+This driver voted the table's maximum value (0x1a0), which is out of range,
+so the commands executed and were rejected (status 0x10101) and lcx/lmx
+never came up; the GPU did not show it because the bootloader left its rails
+on. The vote now sends the index of the table's top level.
+
+adspshmb bit 0 bridges the carveout and bit 1 the metadata block (the
+generic service allocates the metadata from the shared TZMEM pool, while
+this driver hands the TZ a plain kernel buffer). The adspx probes stay:
+bit 6 sends an auth before init_image, bit 7 re-runs init and mem_setup and
+then the auth, bit 8 skips mem_setup, and bit 9 reads the ADSP register
+block at 0x03000000 (unreadable unpowered: the boot stops before USB, like
 the TZ diag area).
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
-@@ -1471,6 +1471,170 @@ adsp_pas_probe(const char *when)
+@@ -1399,29 +1399,33 @@ adsp_vote_rails(void)
+ 
+ 	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
+ 		uint32_t a = mondrian_cmd_db_addr(rails[r]);
+-		uint32_t level = ADSP_RAIL_LEVEL;
++		const uint16_t *tbl;
++		uint32_t len = 0, i, max = 0, corner = 0;
+ 
+ 		if (a == 0) {
+ 			adsp_log("rail %s not in the cmd-db", rails[r]);
+ 			continue;
+ 		}
+-		if (r >= 3) {
+-			uint32_t len = 0, i, max = 0;
+-			const uint16_t *tbl = mondrian_cmd_db_data(rails[r], &len);
+-
+-			if (tbl == NULL || len < 2) {
+-				adsp_log("rail %s has no level table", rails[r]);
+-				continue;
+-			}
+-			for (i = 0; i < len / 2; i++) {
+-				if (tbl[i] > max) {
+-					max = tbl[i];
+-				}
++		tbl = mondrian_cmd_db_data(rails[r], &len);
++		if (tbl == NULL || len < 2) {
++			adsp_log("rail %s has no level table", rails[r]);
++			continue;
++		}
++		/*
++		 * A level resource takes the corner INDEX into the cmd-db table,
++		 * not the level value: mainline rpmhpd_send_corner() sets
++		 * .data = corner, and the hakios donor votes the position that
++		 * rail_position() returns. Voting the value (0x1a0) is out of
++		 * range and the RPMh executes the command and rejects it.
++		 */
++		for (i = 0; i < len / 2; i++) {
++			if (tbl[i] > max) {
++				max = tbl[i];
++				corner = i;
+ 			}
+-			level = max;
+ 		}
+ 		addr[n] = a;
+-		data[n] = level;
++		data[n] = corner;
+ 		n++;
+ 	}
+ 	if (n == 0) {
+@@ -1471,6 +1475,170 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -191,7 +245,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  static void
  adsp_run(void)
  {
-@@ -1645,6 +1809,19 @@ adsp_run(void)
+@@ -1645,6 +1813,19 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -211,7 +265,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1829,22 @@ adsp_run(void)
+@@ -1652,12 +1833,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -234,7 +288,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +1912,56 @@ adsp_run(void)
+@@ -1725,16 +1916,56 @@ adsp_run(void)
  			}
  		}
  	}
