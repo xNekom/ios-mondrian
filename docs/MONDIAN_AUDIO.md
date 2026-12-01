@@ -126,21 +126,26 @@ phone's TZ is `TZ.XF.5.18-40341-9`; the `tz_b` partition is a readable ELF64
 (4 MiB, 35 PT_LOAD segments) and Ghidra 12.1.4 with its arm64 decompiler
 gives its pseudocode.
 
-The decompilation names the PAS path. `FUN_1c0604c4` parses the metadata and
-calls `FUN_1c05ec04` (`init_image`); `FUN_1c06020c` is the auth entry and
-**negates** the handler's status, which is why a TZ status `0x3000NN` reaches
-the AP as `0x3NN00000`-style negative: our `0xffcfffb9` is the TZ's
-`0x300047`. `FUN_1c05e6b8` is `auth_and_reset`: it checks the DEVCFG load
-region (`FUN_1c05e1f0`), powers the subsystem (`FUN_1c05ea48`), verifies the
-segment hashes (`FUN_1c05fe0c` -> `FUN_1c05f34c` -> `FUN_1c05f178`) and only
-then releases the reset. `0x300047` is not one of the region (`0x300015/16`,
-`0x30004c`) or hash (`0x30002f/30/31/32`) codes, and `FUN_1c05ea48` returns
-its callee's status unchanged: the refusal points at the **power-on step**,
-which runs before the hash comparison and matches the `adspcorrupt` probe. The platform
-power call is an unrecovered jump table (`FUN_1c038424`), and the AP-side
-RPMh vote it may depend on reports status `0x10101` for every command (the
-GPU's own batch reports the same), so whether the rails are actually raised
-is the next measurement.
+The decompilation names the PAS path. `FUN_1c06020c` is the auth wrapper and
+negates the handler's status, so a TZ status `0x3000NN` reaches the AP as
+`x0 = -0x3000NN`. `FUN_1c05e6b8` is `auth_and_reset`: it checks the DEVCFG
+load region (`FUN_1c05e1f0`), powers the subsystem (`FUN_1c05ea48`), verifies
+the segment hashes (`FUN_1c05fe0c` -> `FUN_1c05f34c` -> `FUN_1c05f178`) and
+releases the reset. `FUN_1c05e4ec` is the init that sets the descriptor state
+to 1, `FUN_1c05e108`/`FUN_1c05e1f0` set it to 2, and `FUN_1c05e3c4` (shutdown
+and the failure path) clears it. The handler returns `0x300015/16`
+(state/overlap), `0x300013` (power callback), `0x30003b/3c` (clocks) or a hash
+status, and `0x300017` when the state is not 1 or 2.
+
+Measured 2026-12-01, every probe in one boot: the baseline `auth_and_reset`
+answers `0x300047`, a second identical auth answers **`0x300017`**, `auth` on
+PAS4 and PAS9 answers `0x300017`, and the unsupported PAS2 answers `0x300047`
+again. `0x300047` is therefore the answer *before* the state machine (the
+first auth of a boot, and any id without a descriptor) and `0x300017` is the
+"descriptor at state 0" answer, so `init_image` and `mem_setup` return 0
+without leaving the state that auth reads. `adspx` (patch `0528`) bisects
+that: bit 6 sends a throwaway auth before `init_image`, bit 7 re-runs
+`init_image` and `mem_setup` and then the auth.
 
 ## GLINK and GPR
 
@@ -385,6 +390,12 @@ what the phone's amplifier actually runs.
   before the mute release and treat SWS/BSTS as information.
 - The firmware must be pushed to `/private/var/vm/adsp.mbn`; the worker waits
   up to 60 s for it and logs every segment it copies.
+- **A RAM boot re-enumerates the USB gadget and the host loses its address.**
+  After `fastboot boot` the `en6` interface comes back with only a link-local
+  IPv6 address, so the ring at 192.168.7.2 is unreachable and a healthy boot
+  reads as a hang (measured 2026-12-01 on a boot that reached SpringBoard).
+  Re-run `sudo ifconfig en6 inet 192.168.7.1 netmask 255.255.255.0 up` before
+  concluding that the boot died.
 - **The TZ diag area is not readable from the AP.** The first word at
   `qcom,tz-log@146AA720` points at `0x14696000`; mapping and reading that
   area kills the boot before USB enumerates (measured 2026-11-30, no ring and
