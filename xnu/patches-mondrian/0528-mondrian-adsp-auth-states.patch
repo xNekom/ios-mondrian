@@ -170,6 +170,15 @@ pair is brought up at the profile's 0 dB with a half-scale square, and because a
 part that does reach `0x0311` is powered down again when its twin does not. The
 start path now unmutes at -24 dB and leaves a running part running; `amp stop`
 is the way to silence it.
+
+The lock is real but marginal, and the measured reason is the reference's
+period jitter: 3.072 MHz on this timebase is 4 and 5 ticks per half period, so
+every bit is alternately 12 % long and 12 % short. `tdm div N` holds each half
+period for exactly N ticks - a few percent off the nominal rate but with no
+period jitter at all - and the frame loop now writes the data and word-select
+pads only when their level changes, which leaves one store per edge instead of
+three. The start log also prints the timebase and the real half period, which
+it never did: the compiled `AUDIO_SOFT_HALF_TICKS` assumed a 400 MHz timebase.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1177,7 +1186,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	}
  	mondrian_log_flush_now();
  	return 0;
-@@ -1393,7 +1492,472 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1492,510 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1240,6 +1249,31 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +	audio_soft_ws_high = 1u;
 +	audio_log("softtdm: %u bits/frame, %u Hz bit clock", bits,
 +	    48000u * bits);
++	mondrian_log_flush_now();
++}
++
++/*
++ * The PLL wants a steady reference, and any rate that is not an integer
++ * division of the timebase is emitted as alternating periods (3.072 MHz on a
++ * 25 MHz timebase is 4 and 5 ticks per half period). `tdm div N` holds every
++ * half period for exactly N ticks: the bit clock is then off by a few percent
++ * from the nominal rate but has no period jitter at all, which is the state
++ * the PLL captures in.
++ */
++void
++mondrian_audio_soft_div(uint32_t ticks)
++{
++	if (ticks < 1u || ticks > 4096u) {
++		audio_log("softtdm: divisor %u is outside 1..4096", ticks);
++		mondrian_log_flush_now();
++		return;
++	}
++	audio_soft_half = ticks;
++	audio_soft_frac_inc = 0;
++	audio_soft_next = 0;
++	audio_log("softtdm: every half period %u ticks, bit clock %u Hz "
++	    "(timebase %u Hz)", ticks, audio_timebase_hz / (2u * ticks),
++	    audio_timebase_hz);
 +	mondrian_log_flush_now();
 +}
 +
@@ -1317,6 +1351,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +audio_soft_frame(uint32_t left, uint32_t right)
 +{
 +	uint32_t bit;
++	uint32_t last_data = 0xffffffffu, last_ws = 0xffffffffu;
 +
 +	for (bit = 0; bit < audio_soft_bits; bit++) {
 +		uint32_t v = 0;
@@ -1335,11 +1370,14 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		 * the level driven. Writing 1 leaves the pad low, which is
 +		 * why the first attempt measured no edges at all.
 +		 */
-+		*(volatile uint32_t *)(audio_soft_data +
-+		    AUDIO_TLMM_IN_OUT) = v ? 2u : 0u;
-+		if (audio_soft_data1 != 0) {
-+			*(volatile uint32_t *)(audio_soft_data1 +
++		if (v != last_data) {
++			*(volatile uint32_t *)(audio_soft_data +
 +			    AUDIO_TLMM_IN_OUT) = v ? 2u : 0u;
++			if (audio_soft_data1 != 0) {
++				*(volatile uint32_t *)(audio_soft_data1 +
++				    AUDIO_TLMM_IN_OUT) = v ? 2u : 0u;
++			}
++			last_data = v;
 +		}
 +		{
 +			uint32_t ws = bit < audio_soft_ws_high ? 1u : 0u;
@@ -1347,8 +1385,11 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +			if (audio_soft_ws_invert != 0) {
 +				ws ^= 1u;
 +			}
-+			*(volatile uint32_t *)(audio_soft_ws +
-+			    AUDIO_TLMM_IN_OUT) = ws ? 2u : 0u;
++			if (ws != last_ws) {
++				*(volatile uint32_t *)(audio_soft_ws +
++				    AUDIO_TLMM_IN_OUT) = ws ? 2u : 0u;
++				last_ws = ws;
++			}
 +		}
 +		*(volatile uint32_t *)(audio_soft_sck +
 +		    AUDIO_TLMM_IN_OUT) = 0;
@@ -1437,8 +1478,9 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		return ENOMEM;
 +	}
 +	thread_deallocate(thread);
-+	audio_log("softtdm: %u Hz bit clock on sck/ws/data0, thread up",
-+	    AUDIO_SOFT_BCLK_HZ);
++	audio_log("softtdm: %u bits/frame, half period %u+%u/256 ticks, "
++	    "timebase %u Hz, thread up", audio_soft_bits, audio_soft_half,
++	    audio_soft_frac_inc, audio_timebase_hz);
 +	mondrian_log_flush_now();
 +	return 0;
 +}
@@ -1630,6 +1672,11 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +}
 +
 +void
++mondrian_audio_soft_div(uint32_t ticks __unused)
++{
++}
++
++void
 +mondrian_audio_tzstat(void)
 +{
 +}
@@ -1653,7 +1700,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 --- a/bsd/dev/mondrian_usb.c
 +++ b/bsd/dev/mondrian_usb.c
-@@ -64,6 +64,18 @@ extern int hz;
+@@ -64,6 +64,19 @@ extern int hz;
  extern int mondrian_root_write(const char *path, const void *data, unsigned len);
  extern void mondrian_fb_set_brightness(uint32_t level, uint32_t fmt, uint32_t cmd);
  extern int mondrian_fb_dcs(uint32_t cmd, const uint8_t *params, uint32_t n);
@@ -1664,6 +1711,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +extern void mondrian_audio_soft_ws(uint32_t high, uint32_t invert);
 +extern void mondrian_audio_soft_clean(uint32_t ms);
 +extern void mondrian_audio_soft_rate(uint32_t khz);
++extern void mondrian_audio_soft_div(uint32_t ticks);
 +extern void mondrian_audio_tzstat(void);
 +extern int mondrian_audio_amp_start(void);
 +extern void mondrian_audio_amp_stop(void);
@@ -1672,7 +1720,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  void mondrian_usb_probe(void);
  static void mondrian_usb_gadget_start(vm_offset_t dwc);
  
-@@ -1890,6 +1902,129 @@ ud_cmd_num(const char *p, uint32_t *out)
+@@ -1890,6 +1903,138 @@ ud_cmd_num(const char *p, uint32_t *out)
  	return p;
  }
  
@@ -1767,6 +1815,15 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +		ud_cmd_send(so, to, line, strlen(line));
 +		return;
 +	}
++	if (strncmp(cmd, "tdm div ", 8) == 0) {
++		p = ud_cmd_num(cmd + 8, &bits);
++		if (p != NULL) {
++			mondrian_audio_soft_div(bits);
++		}
++		snprintf(line, sizeof line, "tdm div %u\n", bits);
++		ud_cmd_send(so, to, line, strlen(line));
++		return;
++	}
 +	if (strcmp(cmd, "tdm tzstat") == 0) {
 +		mondrian_audio_tzstat();
 +		snprintf(line, sizeof line, "tdm tzstat\n");
@@ -1802,7 +1859,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  /*
   * "sa [SID [CHAN [DIV]]]" runs one VADC conversion: sid 3 (PM8350B), chan
   * 0x8f (vbat_sns) and div 3 when a field is left out, so plain "sa" reads
-@@ -2893,6 +3028,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2893,6 +3038,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
  			} else if (strcmp(cmd, "gpuperf") == 0 ||
  			    strncmp(cmd, "gpuperf ", 8) == 0) {
  				ud_cmd_gpuperf(so, peer, cmd);
