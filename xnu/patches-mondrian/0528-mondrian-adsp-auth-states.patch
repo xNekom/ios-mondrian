@@ -1,0 +1,163 @@
+xnu 0528: ask the PAS state machine one state per boot
+
+Measured 2026-12-01 with every probe in one boot: the baseline
+auth_and_reset answers transport -0x300047, a second auth with the same
+arguments answers -0x300017, and so do auth4 and auth9, while the
+unsupported id 2 answers -0x300047 again. The decompiled auth_and_reset
+returns 0x300017 when the descriptor state is not 1 or 2 and 0x300040 when
+the descriptor is NULL, so 0x300047 is a code the handler does not produce:
+the first auth of a boot is answered before the state machine, and the
+second finds the descriptor at state 0 even though init_image and
+mem_setup returned 0. The boot reached iOS, so no probe hangs the SOC.
+adspx gates one probe per bit, logs its name (flushed) before the call and
+keeps the boot short: bit 0 repeats the auth, bit 1 passes the mem_setup
+region, bit 2 shuts down, bit 3/4 ask PAS 4/9, bit 5 asks the unsupported
+id, bit 6 sends a throwaway auth before init_image (the first auth of the
+boot may be the lazy one), and bit 7 re-runs init_image and mem_setup and
+then the auth, so a state that init actually set is distinguishable from a
+state it never touched. A variant that starts the ADSP lets the worker go
+on to the ready bit and GLINK instead of returning.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1471,6 +1471,110 @@ adsp_pas_probe(const char *when)
+ 	}
+ }
+ 
++/*
++ * Every boot since 2026-11-30 answers auth_and_reset with transport 0xffcfffb9
++ * whatever the image, placement, timing or boot sequence. The decompiled
++ * auth_and_reset cannot produce that status, so it names a state rather than
++ * the check that failed. adspx probes the neighbouring states one bit at a
++ * time, because a probe on an uninitialized PAS can hang the secure monitor and
++ * the boot never reaches USB (measured 2026-12-01 with every probe in one
++ * boot); each probe logs its name before the call, and adsp_log flushes, so the
++ * persistent ring names the call that did not return:
++ *
++ *   bit 0  auth1 again    the same PAS and arguments, so a different status
++ *                         means the first call moved the state;
++ *   bit 1  auth1 region   the same PAS with the mem_setup region, the two
++ *                         arguments the other entry point validates;
++ *   bit 2  shut1          the release, which answers 0x300048 before the load;
++ *   bit 3  auth4 virgin   a PAS this boot never initialized;
++ *   bit 4  auth9 virgin   the video PAS;
++ *   bit 5  auth2          a PAS the probe calls unsupported, as a control.
++ *
++ * Returns 0 when one of the auth variants started the ADSP, so the caller goes
++ * on to the ready bit and GLINK instead of returning.
++ */
++static int
++adsp_pas_states(uint64_t meta_pa, uint64_t base, uint64_t span)
++{
++	uint64_t args[3];
++	uint32_t which = 0, value = 0xffffffffu;
++	int started = -1;
++
++	if (!PE_parse_boot_argn("adspx", &which, sizeof(which)) || which == 0) {
++		return -1;
++	}
++	args[0] = ADSP_PAS_ID;
++	args[1] = 0;
++	args[2] = 0;
++	if (which & 1u) {
++		adsp_log("state probe: auth1 again");
++		if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth1 again") == 0) {
++			started = 0;
++		}
++	}
++	if (which & 2u) {
++		args[1] = base;
++		args[2] = span;
++		adsp_log("state probe: auth1 region");
++		if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth1 region") == 0) {
++			started = 0;
++		}
++	}
++	if (which & 4u) {
++		args[1] = 0;
++		args[2] = 0;
++		adsp_log("state probe: shut1");
++		(void)adsp_pas_call(ADSP_SCM_SHUTDOWN, 1, args, "shut1");
++	}
++	if (which & 8u) {
++		args[0] = 4u;
++		args[1] = 0;
++		args[2] = 0;
++		adsp_log("state probe: auth4 virgin");
++		(void)adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth4 virgin");
++	}
++	if (which & 16u) {
++		args[0] = 9u;
++		args[1] = 0;
++		args[2] = 0;
++		adsp_log("state probe: auth9 virgin");
++		(void)adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth9 virgin");
++	}
++	if (which & 32u) {
++		args[0] = 2u;
++		args[1] = 0;
++		args[2] = 0;
++		adsp_log("state probe: auth2 unsupported");
++		(void)adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth2 unsupported");
++	}
++	if (which & 128u) {
++		args[0] = ADSP_PAS_ID;
++		args[1] = meta_pa;
++		args[2] = 0;
++		adsp_log("state probe: re-init");
++		(void)adsp_pas_call(ADSP_SCM_INIT, 2u | (2u << 6), args,
++		    "re-init");
++		args[1] = base;
++		args[2] = span;
++		adsp_log("state probe: re-mem");
++		(void)adsp_pas_call(ADSP_SCM_MEM_SETUP, 3, args, "re-mem");
++		args[0] = ADSP_PAS_ID;
++		args[1] = 0;
++		args[2] = 0;
++		adsp_log("state probe: auth after re-init");
++		if (adsp_pas_call(ADSP_SCM_AUTH, 1, args,
++		    "auth after re-init") == 0) {
++			started = 0;
++		}
++	}
++	if (adsp_ready_value(&value) == 0) {
++		adsp_log("post-matrix slave-kernel=0x%x", value);
++	} else {
++		adsp_log("post-matrix slave-kernel=missing");
++	}
++	return started;
++}
++
+ static void
+ adsp_run(void)
+ {
+@@ -1645,6 +1749,19 @@ adsp_run(void)
+ 		delay(500);     /* the stop is asynchronous; give it a moment */
+ 	}
+ 
++	{
++		uint32_t x = 0;
++
++		if (PE_parse_boot_argn("adspx", &x, sizeof(x)) &&
++		    (x & 64u) != 0) {
++			args[0] = ADSP_PAS_ID;
++			args[1] = 0;
++			args[2] = 0;
++			adsp_log("state probe: auth0 before init");
++			(void)adsp_pas_call(ADSP_SCM_AUTH, 1, args,
++			    "auth0 before init");
++		}
++	}
+ 	args[0] = ADSP_PAS_ID;
+ 	args[1] = meta_pa;
+ 	args[2] = 0;
+@@ -1729,7 +1846,8 @@ adsp_run(void)
+ 	args[1] = 0;
+ 	args[2] = 0;
+ 	start = mach_absolute_time();
+-	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0) {
++	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0 &&
++	    adsp_pas_states(meta_pa, adsp_load_base, span) != 0) {
+ 		/* The rails and the AOP vote are already in (measured), so the
+ 		 * refusal is the TZ's own: ask which PAS ids it knows and read
+ 		 * its diag ring while the failed state is fresh. */
