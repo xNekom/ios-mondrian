@@ -243,36 +243,34 @@ the slot count (0 = I2S, 3 = TDM4s), `SYSCTRL.IPLL` the PLL reference (0 = BCK,
 PLL's reference is available. `0x0000` therefore means the reference arrives and
 the PLL does not stabilise, not "everything but the PLL".
 
-**It locks, and the two gates were the port's own (measured 2026-12-01).**
-`tools/amp-pll-sweep.py` replays the frame and finds it: `SYSST 0x0011` (PLLS
-and CLKS) and, with `AMPPD` cleared, `0x0311` (SWS and BSTS - the class D is
-switching). Two settings decide it, and the port had both wrong:
+**It locks, and the class D switches (measured 2026-12-01).** The working
+configuration is two 32-bit slots at 48 kHz with a **one-bit sync pulse**
+(`tdm bits 64`, `tdm ws 1`), `I2SCTRL1 = 0x34e8`, `I2SCTRL2 = 0x0010` (I2S, right
+channel from slot 1), `I2SCTRL3 = 0x00f6`, `PLLCTRL1` with `CCO_MUX` in
+**bypass** and `SYSCTRL = 0x32c0`. With `PWDN` clear the part answers
+`SYSST 0x0011` (PLLS and CLKS); with `AMPPD` clear as well it answers `0x0311`
+(SWS and BSTS, the class D switching). The start path reaches that state for
+both parts at boot, and through `tools/amp-pll-sweep.py` on the same frame.
+What never locked in that session was a 50 % word clock (`tdm ws 16`/`32`), so
+the pulse is what the working frame uses - the vendor DT's `sync-mode = 1`.
 
-- **A one-bit frame-sync pulse, not a 50 % word clock.** Every combos with the
-  word select high for 16 or 32 of the 64 bits answers `0x0000`; only `ts ws 1`
-  locks, which is the vendor DT's `sync-mode = 1`.
-- **`PLLCTRL1.CCO_MUX` in bypass.** The start path OR'd the divided bit in, the
-  opposite of the upstream fix; with it divided the same frame answers `0x0000`.
+Three traps come with it, all measured in the same session and all of them cost
+a boot when ignored:
 
-The frame is two 32-bit slots at 48 kHz (`tdm bits 64`, 3.072 MHz) with
-`I2SCTRL1 = 0x34e8`, `I2SCTRL2 = 0x0010` (I2S, right channel from slot 1),
-`I2SCTRL3 = 0x00f6`, `PLLCTRL1 = 0x1708` and `SYSCTRL = 0x32c0`, and the data
-goes one bit clock behind the pulse. **6.144 MHz never locks** at any setting:
-a 25 MHz timebase paces that half period as alternating 2 and 3 ticks (25 %
-period jitter), while 3.072 MHz paces 4 and 5 (12 %), so the software loop's
-jitter is the reason four-slot frames failed - not the DSP and not the chip.
-
-The registers that could explain that, `PLLCTRL1..3` (`0x54`-`0x56`), are absent
-from the datasheet's register list (it documents `0x00`-`0x0c`, `0x20`-`0x23`
-and `0x60`-`0x61`; the vendor driver only copies the pair from the ACF and the
-upstream driver only corrects the CCO mux). They are writable and read back, and
-`tools/amp-pll-sweep.py` walks `PLLCTRL2` over `0..0x3ff` against eight
-`PLLCTRL3` values on the correct frame: 3072 trials move `SYSST` off `0x0000`
-not once - no `PLLS`, no `CLKS`, no fault - so the divider pair is not the gate
-either. What is left is the reference's electrical quality, which is what the
-live `tdm rate KHZ` knob measures next: a PLL that locks at a slower bit clock
-but not at 6.144 MHz names the software clock's edge rate as the limit, and one
-that never locks leaves the DSP as the only path to sound.
+- **A failed power-up leaves the part latched.** After the first attempt that
+  drops to `0x0000`, no frame, divider or `CCO_MUX` setting locks again; a soft
+  reset plus the profile (what `audio_amp_prepare` does) or a reboot is what
+  restores it. A live experiment therefore re-prepares the part before every
+  attempt, and a result from a part that failed once is not evidence.
+- **The interface must be programmed with `PWDN` already clear**, which is why
+  the start path writes `I2SCTRL1`/`I2SCTRL2`/`PLLCTRL1` from its failure path,
+  not from the prepare.
+- **The class D only stays up for about half a second.** With the PLL locked,
+  `AMPPD` cleared reaches `0x0311` for roughly 0.5 s and then the part falls
+  back to `0x0000` with no fault bit set and `SYSCTRL` still `0x73c0`. That is
+  the open item: the profile volume is 0 dB (a half-scale square at full
+  volume), and the start path now unmutes at -24 dB and leaves a running part
+  running.
 
 ## GLINK and GPR
 
