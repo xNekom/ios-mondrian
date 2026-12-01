@@ -1,43 +1,34 @@
-xnu 0528: give the TZ a low, uncached metadata buffer and bridge it first
+xnu 0528: ask the ADSP whether it is up, not the PIL status
 
-The image is not the gate: `init_image` rejects a corrupted hash table with
-0x300045, and the Android kernel's qcom_q6v5_pas authenticates the 2025-10,
-2026-03 and MIUI14 modem images (state running). This TZ does need the SHM
-bridge (measured 2026-12-01: enable/create return 0 and auth_and_reset moves
-from 0x300047 to 0x300044), which the 2026 generic PAS service creates with
-qcom_tzmem_shm_bridge_create (SCM SVC_MP 0x1e).
+The AP's PAS calls are not served by QTEE directly. `tz_b` builds only
+0x300040/41/4b/4c/4d; 0x300044/45/46/47 are QHEE's own status, and the
+hypervisor image (hyp_a, 8 MiB ELF) carries the whole PIL proxy:
+PILSubsys_envAuthImage, PILSubsys_envAuthReset, pil_init_image_api_ns,
+pil_auth_reset_api_ns, pil_map_memory and an "ADSP Table" of segments. It
+re-issues each call to the TZ under its own ids (0x200201, 0x200202,
+0x200205, 0x200206) and answers 0x300045/46/47 when one of those fails, so
+the earlier reading of those codes as QTEE checks was wrong. Measured
+2026-12-01: the status is 0x300044 with a cached blob, with a Device-mapped
+blob, with the blob in SMEM bridged before init_image, with the blob in a
+padding hole of the carve-out (below 4 GiB, uncached, no bridge), with
+STD_CALL instead of FAST_CALL, and with slot a instead of slot b - and
+tz_a/tz_b differ only in a 102-byte signature. 0x300044 is QHEE's
+`pil_map_memory` returning from its address-space map, which runs around the
+TZ call, so it does not prove the reset was withheld.
 
-The vendor does not hand the TZ plain kernel memory. qcom_mdt_read_metadata
-allocates the blob with dma_alloc_coherent on the SCM device -- physically
-contiguous, 4K aligned and non-cacheable, because "during the scm call memory
-protection will be enabled for the metadata blob ... to avoid XPU
-violations" -- and a platform device without dma-ranges takes a 32-bit
-coherent mask (of_dma_configure), so the blob stays below 4 GiB. Every buffer
-this driver has given the TZ sat at 0x849ac0000-0x84a770000 (all boot logs),
-so the address class the vendor's allocation guarantees has never been tried.
+The ADSP proves itself: it writes READY|HANDOVER into the inbound SMP2P item
+the moment its firmware runs. The worker now reads that item after the auth
+call whatever the status said, logs it, and goes on to GLINK and the APM
+graph when READY is set. The register probe at 0x03000000 is gone: mapping
+and reading it stops the SoC before USB (measured 2026-12-01, the phone sat
+on the POCO splash), because the LPASS island is unclocked until the TZ
+powers it.
 
-Two boot args place the blob that way. adspsmem=1 builds it in an SMEM item
-(0x80900000, already mapped IO and below 4 GiB) at the next 4K boundary
-inside it; the TZ answered 0x30000a there because the bridge over it was
-still created after `init_image`, the call that reads it -- the generic
-service orders tzmem -> bridge -> init, and adspshmborder=1 does the same.
-adspmetagap=1 parks the blob in the padding between two loadable segments
-inside the ADSP carve-out: the TZ hashes only each segment's filesz and the
-loader only writes [paddr, paddr + memsz), so the hole is memory the image
-never touches, and it is plain DRAM below 4 GiB mapped uncached with no
-bridge involved -- the closest stand-in for the vendor's buffer.
-
-adspsmc=1 issues the PIL calls as STD_CALL (0xc2000200 instead of
-0x42000200): every Android qcom_scm call is interruptible, and the only call
-here long enough to care is the power-up. It is a separate boot because it is
-a separate claim.
-
-The other fixes stay: the RPMh batch uses ACTIVE TCS 0 (the tree assigns
-ACTIVE first; TCS 3 is SLEEP) and waits for the RSC done bit; a level resource
-takes the corner INDEX, not the value (the cmd-db dump confirms lcx 7, lmx 5,
-cx 9, mx/mxc 8 are the top corners); the rails and the AOP load_state are
-repeated right before auth; the LPASS IPCC receive is enabled. The
-adspx/adspmeta/adspio/adspatpaddr probes stay behind boot args.
+The rest of the patch is unchanged: the RPMh batch uses ACTIVE TCS 0 and
+waits for the RSC done bit, a level resource takes the corner INDEX (cmd-db:
+lcx 7, lmx 5, cx 9, mx/mxc 8), the rails and the AOP load_state are repeated
+before auth, the LPASS IPCC receive is enabled, and adspshmb/adspsmc/
+adspmetagap/adspsmem/adspshmborder/adspio/adspatpaddr stay behind boot args.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -629,7 +620,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +2148,49 @@ adsp_run(void)
+@@ -1725,17 +2148,48 @@ adsp_run(void)
  			}
  		}
  	}
@@ -653,25 +644,22 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 -		 * its diag ring while the failed state is fresh. */
 -		adsp_pas_probe("post");
 -		return;
-+		uint32_t x = 0;
++		uint32_t x = 0, post = 0xffffffffu;
++		int have_post = adsp_ready_value(&post) == 0;
 +
 +		/*
-+		 * The ADSP's own register block: <0x03000000 0x10000> in the
-+		 * DT's remoteproc node. A live LPASS answers with real values;
-+		 * an unpowered island gives 0xffffffff or faults, and the line
-+		 * before the read is already in the ring.
++		 * The AP's PIL calls are proxied by the hypervisor, not served
++		 * by QTEE directly: the status the AP reads is QHEE's own
++		 * (0x300044 is its `pil_map_memory`), so a nonzero status does
++		 * not prove the reset was not released. The ADSP writes
++		 * READY|HANDOVER into the inbound SMP2P item as soon as its
++		 * firmware runs; read that before believing the status.
 +		 */
-+		if (PE_parse_boot_argn("adspx", &x, sizeof(x)) &&
-+		    (x & 512u) != 0) {
-+			vm_offset_t q6 = ml_io_map_unmappable(0x03000000,
-+			    0x10000, VM_WIMG_IO);
-+
-+			adsp_log("q6 block -> 0x%lx", (unsigned long)q6);
-+			if (q6 != 0) {
-+				adsp_log("q6 0=0x%x 4=0x%x 14=0x%x 34=0x%x",
-+				    adsp_rd32(q6, 0), adsp_rd32(q6, 4),
-+				    adsp_rd32(q6, 0x14), adsp_rd32(q6, 0x34));
-+			}
++		adsp_log("after auth: inbound item %u %s0x%x", ADSP_ITEM_IN,
++		    have_post ? "" : "missing/", post);
++		if (have_post && (post & ADSP_SMP2P_READY) != 0) {
++			adsp_log("the ADSP answers READY despite the status");
++			goto ready;
 +		}
 +		if (adsp_pas_states(meta_pa, adsp_load_base, span) != 0) {
 +			/* The rails and the AOP vote are already in (measured),
@@ -682,5 +670,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +			return;
 +		}
  	}
++ready:
  	ready = adsp_wait_ready();
  	hz = ml_get_timebase();
+ 	adsp_log("ready=0x%x after %llu ms%s", ready,
