@@ -1,18 +1,22 @@
 xnu 0528: create the SHM bridge over the ADSP carveout before auth
 
-The 2026 generic PAS service (qcom_pas_prepare_and_auth_reset) creates a
-shared-memory bridge over the firmware memory before it calls TrustZone,
-because a newer TZ cannot read the carveout while authenticating without it
-(qcom_tzmem_shm_bridge_create, SCM SVC_MP 0x1e). The same call from the
-bootloader explains why a boot that left the ADSP running authenticated:
-init_image reads the small metadata, auth hashes the carveout, and without
-the bridge that read fails and the dispatcher reports its generic
-0x300047. adspshmb=1 enables the bridge (SVC_MP 0x1c), creates it over the
-load region with the HLOS VMID and logs both statuses and the handle, just
-before auth_and_reset; if the TZ answers 4 (not supported) the auth runs
-unchanged. The patch also keeps the adspx state probes and the 0x03000000
-read, which measured that the block is not readable unpowered (the boot
-stops before USB, like the TZ diag area).
+Measured 2026-12-01: the TZ answers the SHM bridge enable with status 0 and
+accepts a bridge over the ADSP carveout (0x9fd00000, 0x3100000), and
+auth_and_reset then moves from 0x300047 to 0x300044. The bridge is what
+newer TrustZones need to read the subsystem's memory while authenticating
+(qcom_tzmem_shm_bridge_create in the generic PAS service, SCM SVC_MP 0x1e);
+without it the dispatcher reports 0x300047 and a boot that left the ADSP
+running authenticated.
+
+The metadata is the second half: mainline allocates it from the shared
+TZMEM pool, while this driver hands the TZ a plain kmem_alloc_contig buffer
+that the bridge over the carveout does not cover, so adspshmb bit 1 creates
+a second bridge over the metadata block and bit 0 keeps the carveout one
+(adspshmb=3 for both). Each create logs its base, size, status and handle;
+a TZ that answers 4 (not supported) leaves the auth unchanged. The patch
+also keeps the adspx state probes and the 0x03000000 read, which measured
+that the block is not readable unpowered (the boot stops before USB, like
+the TZ diag area).
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -230,7 +234,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +1912,47 @@ adsp_run(void)
+@@ -1725,16 +1912,56 @@ adsp_run(void)
  			}
  		}
  	}
@@ -239,7 +243,16 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +
 +		if (PE_parse_boot_argn("adspshmb", &shmb, sizeof(shmb)) &&
 +		    shmb != 0) {
-+			adsp_shm_bridge(adsp_load_base, span);
++			if ((shmb & 1u) != 0) {
++				adsp_shm_bridge(adsp_load_base, span);
++			}
++			if ((shmb & 2u) != 0) {
++				uint64_t bytes = (uint64_t)hdr_size +
++				    adsp_phdr[hash].filesz;
++
++				adsp_shm_bridge(meta_pa,
++				    (bytes + 0xfffull) & ~0xfffull);
++			}
 +		}
 +	}
  	args[0] = ADSP_PAS_ID;
