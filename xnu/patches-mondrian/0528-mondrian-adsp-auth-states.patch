@@ -52,10 +52,11 @@ rails and the AOP load_state repeated before auth.
 adspgu=1 reads what QHEE itself logged. The hypervisor formats every line into
 a 256-byte buffer at VA 0x236b14 (length at 0x236b10, console descriptor at
 0x236b08) inside its image, which is loaded at 0x80000000, and keeps a ring
-behind the descriptor's console object. Reading that page right after a failed
-auth is the only way to see the reason QHEE substituted 0x300047 for, because
-it replaces the TZ's status and never logs the TZ's value on the AP side. The
-page is printed before it is touched so a refused read still leaves a marker.
+behind the descriptor's console object. Reading that page right after a failed auth was the only way to see the reason
+QHEE substituted 0x300047 for, because it replaces the TZ's status and never
+logs the TZ's value on the AP side. Measured 2026-12-01: the mapping succeeds
+and the first read stalls the worker for good, so the hypervisor's memory is
+not readable from the AP and the probe is a recorded dead end.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -701,7 +702,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2202,84 @@ adsp_run(void)
+@@ -1725,17 +2202,86 @@ adsp_run(void)
  			}
  		}
  	}
@@ -744,9 +745,11 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		 * console descriptor pointer at 0x236b08), inside the
 +		 * hypervisor image at PA 0x80000000 + VA. adspgu=1 reads that
 +		 * page after a failed auth, which is where the status the
-+		 * hypervisor substituted is explained. The page is printed
-+		 * before it is touched, so a refused read still leaves the
-+		 * marker in the ring.
++		 * hypervisor substituted is explained. Measured 2026-12-01:
++		 * the mapping succeeds and the first read stalls the worker
++		 * for good (the ring keeps running, the ADSP lines stop after
++		 * the marker), so that page is not readable from the AP and
++		 * this probe stays a dead end behind its argument.
 +		 */
 +		if (PE_parse_boot_argn("adspgu", &gu, sizeof(gu)) && gu != 0) {
 +			vm_offset_t h = ml_io_map_unmappable(0x8036b000,
