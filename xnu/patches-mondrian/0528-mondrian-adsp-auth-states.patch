@@ -1,22 +1,25 @@
-xnu 0528: ask the PAS state machine one state per boot
+xnu 0528: probe the PAS state machine and the ADSP power block
 
-Measured 2026-12-01 with every probe in one boot: the baseline
-auth_and_reset answers transport -0x300047, a second auth with the same
-arguments answers -0x300017, and so do auth4 and auth9, while the
-unsupported id 2 answers -0x300047 again. The decompiled auth_and_reset
-returns 0x300017 when the descriptor state is not 1 or 2 and 0x300040 when
-the descriptor is NULL, so 0x300047 is a code the handler does not produce:
-the first auth of a boot is answered before the state machine, and the
-second finds the descriptor at state 0 even though init_image and
-mem_setup returned 0. The boot reached iOS, so no probe hangs the SOC.
-adspx gates one probe per bit, logs its name (flushed) before the call and
-keeps the boot short: bit 0 repeats the auth, bit 1 passes the mem_setup
-region, bit 2 shuts down, bit 3/4 ask PAS 4/9, bit 5 asks the unsupported
-id, bit 6 sends a throwaway auth before init_image (the first auth of the
-boot may be the lazy one), and bit 7 re-runs init_image and mem_setup and
-then the auth, so a state that init actually set is distinguishable from a
-state it never touched. A variant that starts the ADSP lets the worker go
-on to the ready bit and GLINK instead of returning.
+Measured 2026-12-01: the first auth of a boot answers 0x300017 when the
+descriptor is at state 0 and 0x300047 when it is at state 2, and
+re-running init_image and mem_setup then authenticating again answers
+0x300047 again. The state machine therefore runs and the refusal is
+deterministic; the decompiled handler returns 0x300017 for state 0 but no
+form of 0x300047, so the SMC dispatcher either masks the inner failure or
+the callee was not recovered. PAS9 (Venus) authenticates on the same TZ with
+the same sequence, so the framework and the image verification work: what is
+specific to PAS1 is its power-on or its descriptor state.
+
+adspx gates the probes one bit at a time and logs each name, flushed, before
+the call. Bit 0 repeats the auth, bit 1 passes the mem_setup region, bit 2
+shuts down, bits 3/4 ask PAS 4/9, bit 5 asks the unsupported id, bit 6 sends
+a throwaway auth before init_image, bit 7 re-runs init_image and mem_setup
+and then the auth, bit 8 skips mem_setup (auth on state 1 exercises the
+handler's own region check) and bit 9 reads the ADSP's register block at
+0x03000000 after the failure: a live LPASS answers with real values, an
+unpowered one gives 0xffffffff or faults, and the line before the read is
+already in the ring. A variant that starts the ADSP lets the worker go on to
+the ready bit and GLINK instead of returning.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -151,13 +154,66 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1729,7 +1846,8 @@ adsp_run(void)
- 	args[1] = 0;
+@@ -1652,12 +1769,22 @@ adsp_run(void)
+ 	    "init_image") != 0) {
+ 		return;
+ 	}
++	{
++		uint32_t x = 0;
++
++		if (PE_parse_boot_argn("adspx", &x, sizeof(x)) &&
++		    (x & 256u) != 0) {
++			adsp_log("state probe: skip mem_setup");
++			goto after_mem_setup;
++		}
++	}
+ 	args[0] = ADSP_PAS_ID;
+ 	args[1] = adsp_load_base;
+ 	args[2] = span;
+ 	if (adsp_pas_call(ADSP_SCM_MEM_SETUP, 3, args, "mem_setup") != 0) {
+ 		return;
+ 	}
++after_mem_setup:
+ 
+ 	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
+ 		struct adsp_phdr *p = &adsp_phdr[i];
+@@ -1730,11 +1857,34 @@ adsp_run(void)
  	args[2] = 0;
  	start = mach_absolute_time();
--	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0) {
-+	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0 &&
-+	    adsp_pas_states(meta_pa, adsp_load_base, span) != 0) {
- 		/* The rails and the AOP vote are already in (measured), so the
- 		 * refusal is the TZ's own: ask which PAS ids it knows and read
- 		 * its diag ring while the failed state is fresh. */
+ 	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0) {
+-		/* The rails and the AOP vote are already in (measured), so the
+-		 * refusal is the TZ's own: ask which PAS ids it knows and read
+-		 * its diag ring while the failed state is fresh. */
+-		adsp_pas_probe("post");
+-		return;
++		uint32_t x = 0;
++
++		/*
++		 * The ADSP's own register block: <0x03000000 0x10000> in the
++		 * DT's remoteproc node. A live LPASS answers with real values;
++		 * an unpowered island gives 0xffffffff or faults, and the line
++		 * before the read is already in the ring.
++		 */
++		if (PE_parse_boot_argn("adspx", &x, sizeof(x)) &&
++		    (x & 512u) != 0) {
++			vm_offset_t q6 = ml_io_map_unmappable(0x03000000,
++			    0x10000, VM_WIMG_IO);
++
++			adsp_log("q6 block -> 0x%lx", (unsigned long)q6);
++			if (q6 != 0) {
++				adsp_log("q6 0=0x%x 4=0x%x 14=0x%x 34=0x%x",
++				    adsp_rd32(q6, 0), adsp_rd32(q6, 4),
++				    adsp_rd32(q6, 0x14), adsp_rd32(q6, 0x34));
++			}
++		}
++		if (adsp_pas_states(meta_pa, adsp_load_base, span) != 0) {
++			/* The rails and the AOP vote are already in (measured),
++			 * so the refusal is the TZ's own: ask which PAS ids it
++			 * knows and read its diag ring while the failed state
++			 * is fresh. */
++			adsp_pas_probe("post");
++			return;
++		}
+ 	}
+ 	ready = adsp_wait_ready();
+ 	hz = ml_get_timebase();
