@@ -172,6 +172,19 @@ in this order:
    trigger, wait for `0x10100` and idle), which sidesteps the batch/TCS/corner
    class of bug `NOTES.md` records.
 
+Zizhan's own `start()`, read line by line on 2026-12-01, is this port's
+sequence almost exactly: `PAS_SHUTDOWN` when the inbound SMP2P item is nonzero,
+the outbound SMP2P item and doorbell, the QMP `load_state`, the `lcx`/`lmx`
+vote, `init_image` with a page-aligned physically-contiguous metadata buffer
+that is cleaned to the point of coherency, `mem_setup` for a relocatable image,
+the segment copies, `auth_and_reset` with arginfo 1 and `(pas, 0, 0)`, and
+GLINK only afterwards. The call shape, the bridge being absent, the metadata
+placement and the ordering are therefore all already matched, which leaves the
+platform's own firmware - the ABL, the DEVCFG table and the TZ build of this
+phone - as the difference between the two SM8475 boards. That is not something
+the AP can change (the low-level partitions are out of bounds), so treat the
+DSP as unavailable on this unit until a donor appears on this phone's firmware.
+
 One difference is **not** worth a build: marble's SCM wrapper resumes
 `QCOM_SCM_INTERRUPTED` with the session in `x6` and retries `V2_EBUSY`, and so
 does `mondrian_scm_call` (`0419`); it also returns x1 as the result, as this

@@ -264,11 +264,14 @@ either.
 Three traps come with it, all measured in the same session and all of them cost
 a boot when ignored:
 
-- **A failed power-up leaves the part latched.** After the first attempt that
-  drops to `0x0000`, no frame, divider or `CCO_MUX` setting locks again; a soft
-  reset plus the profile (what `audio_amp_prepare` does) or a reboot is what
-  restores it. A live experiment therefore re-prepares the part before every
-  attempt, and a result from a part that failed once is not evidence.
+- **A failed power-up leaves the part latched, and only the reset pin clears
+  it.** After the first attempt that drops to `0x0000`, no frame, divider or
+  `CCO_MUX` setting locks again - measured over thirteen integer divisors in
+  one boot, none of them locked, while the boot's own first start had locked
+  4/4. The I2C soft reset (`0x55aa` into register 0) plus the profile does
+  **not** restore it; the reset-GPIO pulse that `audio_amp_prepare` does at
+  boot does. So a live register experiment gets one start per boot, and
+  `audio_amp_reprepare` is not a substitute for pulsing GPIO1/3.
 - **The interface must be programmed with `PWDN` already clear**, which is why
   the start path writes `I2SCTRL1`/`I2SCTRL2`/`PLLCTRL1` from its failure path,
   not from the prepare.

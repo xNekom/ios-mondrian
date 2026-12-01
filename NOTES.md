@@ -221,6 +221,15 @@ the touch's 16 MB hole - never "check the DSP is alive" with a register read.
 The SMP2P item and the auth status are the only witnesses the AP has
 (`docs/ADSP_BRINGUP.md`).
 
+**The AW88261 wants its reset pin, not the I2C soft reset.** Writing `0x55aa`
+into register 0 leaves the part in whatever state a failed power-up put it in:
+after one start that falls back to `SYSST 0x0000`, no frame, divider or
+`CCO_MUX` setting locks again (measured 2026-12-01 over thirteen integer
+divisors in a single boot, none locked, while the same boot's first start had
+locked both parts). Only the reset-GPIO pulse that `audio_amp_prepare` does at
+boot restores it, so an amplifier register experiment gets one start per boot
+and a `0x55aa`-only re-prepare is a trap.
+
 **The TZ's statistics region is the fourth such hole.** `tz_stat_region` at
 `0xe8800000` (1 MiB, referenced six times in `tz_b`) is not readable either: the
 first read stalls the USB command thread for good, while the rest of the
