@@ -48,6 +48,14 @@ island is unclocked until the TZ powers it.
 The rest is unchanged: RPMh batch on ACTIVE TCS 0 with the RSC done bit, a
 level resource takes the corner INDEX (cmd-db: lcx 7, lmx 5, cx 9, mx/mxc 8),
 rails and the AOP load_state repeated before auth.
+
+adspgu=1 reads what QHEE itself logged. The hypervisor formats every line into
+a 256-byte buffer at VA 0x236b14 (length at 0x236b10, console descriptor at
+0x236b08) inside its image, which is loaded at 0x80000000, and keeps a ring
+behind the descriptor's console object. Reading that page right after a failed
+auth is the only way to see the reason QHEE substituted 0x300047 for, because
+it replaces the TZ's status and never logs the TZ's value on the AP side. The
+page is printed before it is touched so a refused read still leaves a marker.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -206,7 +214,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  			    1, args, &transport, &result);
  
  			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
-@@ -1471,12 +1535,226 @@ adsp_pas_probe(const char *when)
+@@ -1471,12 +1535,227 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -430,11 +438,12 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	uint32_t data = 0, bytes = 0, pre = 0xffffffffu, ready;
 -	uint64_t args[3], meta_pa, start, hz;
 +	uint32_t shmb = 0, shmborder = 0, smc = 0, shme = 0, noipcc = 0;
++	uint32_t gu = 0;
 +	uint64_t args[3], meta_pa, meta_bytes, start, hz;
  	vm_offset_t meta_va = 0;
  	kern_return_t kr;
  	ppnum_t pn;
-@@ -1485,6 +1763,30 @@ adsp_run(void)
+@@ -1485,6 +1764,30 @@ adsp_run(void)
  
  	adsp_log("worker start; waiting for %s (last read=%d)",
  	    ADSP_FW_PATH, adsp_last_read);
@@ -465,7 +474,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/*
  	 * The 2026-11-27 boot that authenticated loaded the image after the
  	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
-@@ -1510,9 +1812,10 @@ adsp_run(void)
+@@ -1510,9 +1813,10 @@ adsp_run(void)
  		return;
  	}
  	span = ((hi + 0xfffu) & ~0xfffu) - lo;
@@ -478,7 +487,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	if (!reloc) {
  		adsp_log("image is not relocatable; refusing to place it");
  		return;
-@@ -1539,6 +1842,20 @@ adsp_run(void)
+@@ -1539,6 +1843,20 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -499,7 +508,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1893,17 @@ adsp_run(void)
+@@ -1576,6 +1894,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -517,7 +526,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1926,48 @@ adsp_run(void)
+@@ -1598,6 +1927,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -566,7 +575,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +2015,102 @@ adsp_run(void)
+@@ -1645,6 +2016,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -669,7 +678,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +2118,22 @@ adsp_run(void)
+@@ -1652,12 +2119,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -692,7 +701,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2201,48 @@ adsp_run(void)
+@@ -1725,17 +2202,84 @@ adsp_run(void)
  			}
  		}
  	}
@@ -729,6 +738,42 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		 */
 +		adsp_log("after auth: inbound item %u %s0x%x", ADSP_ITEM_IN,
 +		    have_post ? "" : "missing/", post);
++		/*
++		 * QHEE's own console keeps the last line it formatted in a
++		 * 256-byte buffer at VA 0x236b14 (length at 0x236b10, the
++		 * console descriptor pointer at 0x236b08), inside the
++		 * hypervisor image at PA 0x80000000 + VA. adspgu=1 reads that
++		 * page after a failed auth, which is where the status the
++		 * hypervisor substituted is explained. The page is printed
++		 * before it is touched, so a refused read still leaves the
++		 * marker in the ring.
++		 */
++		if (PE_parse_boot_argn("adspgu", &gu, sizeof(gu)) && gu != 0) {
++			vm_offset_t h = ml_io_map_unmappable(0x8036b000,
++			    0x2000, VM_WIMG_IO);
++			uint32_t i;
++
++			adsp_log("gu: hyp page -> 0x%lx", (unsigned long)h);
++			if (h != 0) {
++				adsp_log("gu: b04=0x%x b08=0x%x b10=0x%x",
++				    adsp_rd32(h, 0xb04), adsp_rd32(h, 0xb08),
++				    adsp_rd32(h, 0xb10));
++				for (i = 0; i < 4; i++) {
++					char line[70];
++					uint32_t j;
++
++					for (j = 0; j < 64; j++) {
++						uint8_t c = *(volatile uint8_t *)
++						    (h + 0xb14 + i * 64 + j);
++
++						line[j] = (c >= 32 && c < 127) ?
++						    (char)c : '.';
++					}
++					line[64] = 0;
++					adsp_log("gu[%u] %s", i, line);
++				}
++			}
++		}
 +		if (have_post && (post & ADSP_SMP2P_READY) != 0) {
 +			adsp_log("the ADSP answers READY despite the status");
 +			goto ready;
