@@ -206,6 +206,13 @@ leaves the pair latched, and only the reset pin clears it, which is why a
 boot's first start locks and every later one does not. `amp start` now pulses
 the pair's reset lines, re-prepares and tries again, up to three times, instead
 of giving up on the first attempt.
+
+The two ordering differences that `docs/ADSP_BRINGUP.md` records against
+`FoXLinne/UniXNU_marble` - a Gunyah board that authenticates PAS1 with no SHM
+bridge - are now testable per boot: `adspxo=1` (default) adds `xo.lvl` at index
+3 to the rail vote, and `adspglinkearly=1` starts GLINK between the segment
+copies and `auth_and_reset` instead of after READY. `adspxo=0` leaves the xo
+vote out, so the two are bisected over boots.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -313,7 +320,34 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  static int
  adsp_fw_read(uint64_t offset, void *to, uint32_t length)
  {
-@@ -830,11 +899,20 @@ mas_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+@@ -558,6 +627,8 @@ adsp_glink_receive(void *context, QcomGlinkChannel *channel,
+ 	    adsp_spf.last_status, adsp_spf.last_opcode);
+ }
+ 
++static int adsp_glink_up;
++
+ static int
+ adsp_glink_start(void)
+ {
+@@ -566,6 +637,9 @@ adsp_glink_start(void)
+ 	volatile uint32_t *d;
+ 	uint32_t desc = 0, data = 0, bytes = 0, size = 0;
+ 
++	if (adsp_glink_up) {
++		return 0;
++	}
+ 	if (adsp_item_alloc(ADSP_GLINK_DESC, 32) != 0 ||
+ 	    adsp_item_alloc(ADSP_GLINK_TX, ADSP_GLINK_FIFO) != 0) {
+ 		adsp_log("glink items unavailable");
+@@ -599,6 +673,7 @@ adsp_glink_start(void)
+ 	gpr_spf_init(&adsp_spf, ADSP_GLINK_PORT, 8);
+ 	adsp_log("glink desc=0x%x tx=0x%x size=0x%x; channel adsp_apps",
+ 	    desc, data, size);
++	adsp_glink_up = 1;
+ 	return 0;
+ }
+ 
+@@ -830,11 +905,20 @@ mas_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
  					mas_peak_in = a;
  			}
  		} else {
@@ -339,7 +373,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  			}
  		}
  		taken = frames;
-@@ -1305,7 +1383,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
+@@ -1305,7 +1389,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
  	adsp_log("pas %s arg0=0x%llx arg1=0x%llx arg2=0x%llx info=0x%x",
  	    name, (unsigned long long)args[0],
  	    (unsigned long long)args[1], (unsigned long long)args[2], info);
@@ -348,7 +382,24 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	    &transport, &result);
  	adsp_log("pas %s -> rc=%d transport=%d result=%lld", name, rc,
  	    transport, (long long)result);
-@@ -1399,29 +1477,33 @@ adsp_vote_rails(void)
+@@ -1392,36 +1476,55 @@ adsp_qmp_load_state(void)
+ static void
+ adsp_vote_rails(void)
+ {
++	/*
++	 * Marble (a Gunyah board that authenticates PAS1 with no bridge) also
++	 * votes xo.lvl, at index 3; this port never did. adspxo=0 leaves it out
++	 * so one boot can tell whether it matters.
++	 */
+ 	static const char *rails[] = {
+-		"cx.lvl", "mx.lvl", "mxc.lvl", "lcx.lvl", "lmx.lvl"
++		"cx.lvl", "mx.lvl", "mxc.lvl", "lcx.lvl", "lmx.lvl", "xo.lvl"
+ 	};
+-	uint32_t addr[5], data[5], n = 0, r;
++	uint32_t addr[6], data[6], n = 0, r;
++	int want_xo = 1;
++
++	(void)PE_parse_boot_argn("adspxo", &want_xo, sizeof(want_xo));
  
  	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
  		uint32_t a = mondrian_cmd_db_addr(rails[r]);
@@ -356,6 +407,9 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		const uint16_t *tbl;
 +		uint32_t len = 0, i, max = 0, corner = 0;
  
++		if (!want_xo && strcmp(rails[r], "xo.lvl") == 0) {
++			continue;
++		}
  		if (a == 0) {
  			adsp_log("rail %s not in the cmd-db", rails[r]);
  			continue;
@@ -390,6 +444,10 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +				corner = i;
  			}
 -			level = max;
++		}
++		if (strcmp(rails[r], "xo.lvl") == 0) {
++			/* Marble's value for this rail is index 3. */
++			corner = len / 2 > 3 ? 3 : len / 2 - 1;
  		}
  		addr[n] = a;
 -		data[n] = level;
@@ -397,7 +455,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  		n++;
  	}
  	if (n == 0) {
-@@ -1461,7 +1543,7 @@ adsp_pas_probe(const char *when)
+@@ -1461,7 +1564,7 @@ adsp_pas_probe(const char *when)
  			uint64_t args[3] = { ids[i], 0, 0 };
  			int32_t transport = -1;
  			int64_t result = -1;
@@ -406,7 +464,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  			    1, args, &transport, &result);
  
  			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
-@@ -1471,12 +1553,227 @@ adsp_pas_probe(const char *when)
+@@ -1471,12 +1574,227 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -635,7 +693,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	vm_offset_t meta_va = 0;
  	kern_return_t kr;
  	ppnum_t pn;
-@@ -1485,6 +1782,30 @@ adsp_run(void)
+@@ -1485,6 +1803,30 @@ adsp_run(void)
  
  	adsp_log("worker start; waiting for %s (last read=%d)",
  	    ADSP_FW_PATH, adsp_last_read);
@@ -666,7 +724,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/*
  	 * The 2026-11-27 boot that authenticated loaded the image after the
  	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
-@@ -1510,9 +1831,10 @@ adsp_run(void)
+@@ -1510,9 +1852,10 @@ adsp_run(void)
  		return;
  	}
  	span = ((hi + 0xfffu) & ~0xfffu) - lo;
@@ -679,7 +737,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	if (!reloc) {
  		adsp_log("image is not relocatable; refusing to place it");
  		return;
-@@ -1539,6 +1861,20 @@ adsp_run(void)
+@@ -1539,6 +1882,20 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -700,7 +758,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1912,17 @@ adsp_run(void)
+@@ -1576,6 +1933,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -718,7 +776,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1945,48 @@ adsp_run(void)
+@@ -1598,6 +1966,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -767,7 +825,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +2034,102 @@ adsp_run(void)
+@@ -1645,6 +2055,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -870,7 +928,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +2137,22 @@ adsp_run(void)
+@@ -1652,12 +2158,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -893,7 +951,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2220,171 @@ adsp_run(void)
+@@ -1725,17 +2241,188 @@ adsp_run(void)
  			}
  		}
  	}
@@ -905,6 +963,23 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +	 */
 +	adsp_vote_rails();
 +	(void)adsp_qmp_load_state();
++	/*
++	 * Marble starts GLINK with the DSP still halted, between the segment
++	 * copies and the auth; this port opened it only after READY.
++	 */
++	{
++		uint32_t early = 0;
++
++		if (PE_parse_boot_argn("adspglinkearly", &early,
++		    sizeof(early)) && early == 1) {
++			if (adsp_glink_start() != 0) {
++				adsp_log("adspglinkearly: glink start failed");
++			} else {
++				adsp_log("adspglinkearly: glink started before "
++				    "auth_and_reset");
++			}
++		}
++	}
 +	adsp_shm_bridges(shmb, adsp_load_base, span, meta_pa,
 +	    (meta_bytes + 0xfffull) & ~0xfffull);
  	args[0] = ADSP_PAS_ID;
