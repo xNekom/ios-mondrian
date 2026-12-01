@@ -1,4 +1,4 @@
-xnu 0538: the brightness slider drives the panel
+xnu 0530: the brightness slider drives the panel
 
 CoreBrightness drives brightness through an AppleARMBacklight service attached
 under AppleCLCD with backlight-control = true: it reads IODisplayParameters

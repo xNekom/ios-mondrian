@@ -312,7 +312,7 @@ device record.
 | --- | --- | --- | --- |
 | Wi-Fi firmware load | `Emilelu/UniXNU-mondrian` (BSD-2, *log*) | after READY, poll `BHI_EXECENV` 200x10 ms, gate on `BHI_STATUS` top bits 2, set EE=SBL and push `amss20.bin` in the same worker pass; after a 0 return poll 2500x10 ms and on AMSS/WFW update the cached EE, create the IPCR channels and wake the power-up waiter; ready timeout 60 s | `0530`+ |
 | Wi-Fi MSI | same (code) | decide the route before touching MHI again: legacy PARF `MSI0` -> SPI 140 / INTID 172 (one shared INTID, the handler clears `MsiStatus`) or ITS; add a counter a scan must advance, or a hang is indistinguishable from a lost MSI | `0535` |
-| Brightness slider | `aTechGeekDev/ios-apollo` (MIT, code) | an `AppleARMBacklight` IOService under `AppleCLCD` publishing `IODisplayParameters` brightness 0..255 and accepting `{brightness, FadePeriod, backlight-level}` | `0536` |
+| Brightness slider | `aTechGeekDev/ios-apollo` (MIT, code) | an `AppleARMBacklight` IOService under `AppleCLCD` publishing `IODisplayParameters` brightness 0..255 and accepting `{brightness, FadePeriod, backlight-level}` | `0530` (in the tree) |
 | Haptics, iOS half | `DenialOfGravity/ios-redfin` (MIT, code) | the SpringBoard/app dylib that maps the UIKit feedback generators onto a `kern.*` write, plus the exec-time dylib injection | `0537`-`0538` |
 | Runaway daemons | apollo (MIT, code) | a task-wide CPU budget with `TASK_POLICY_RESOURCE_ATTRIBUTE_THROTTLE` instead of `mondriankill`, plus idle-time sampling for the governor | `0539` |
 | USB | `UniXNU/QcomDwc3` (BSD-2, code) | role switch from the cable (UCSI over the charger channel) first; the Apple XDCI/XHCI stacks are a project and need the stream-0x40 identity map | `0540`+ |
