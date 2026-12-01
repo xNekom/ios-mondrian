@@ -1,36 +1,43 @@
-xnu 0528: bridge the ADSP memory, vote a real corner, and hand the TZ
-coherent metadata
+xnu 0528: give the TZ a low, uncached metadata buffer and bridge it first
 
 The image is not the gate: `init_image` rejects a corrupted hash table with
-0x300045, and the Android kernel's qcom_q6v5_pas authenticates both the
-2025-10 and 2026-03 modem images (state running). This TZ does need the SHM
+0x300045, and the Android kernel's qcom_q6v5_pas authenticates the 2025-10,
+2026-03 and MIUI14 modem images (state running). This TZ does need the SHM
 bridge (measured 2026-12-01: enable/create return 0 and auth_and_reset moves
 from 0x300047 to 0x300044), which the 2026 generic PAS service creates with
 qcom_tzmem_shm_bridge_create (SCM SVC_MP 0x1e).
 
-The Android driver's live ADSP node has no power-domains and no proxy
-clocks, its SCM node has no clocks or interconnects, and it votes no rails
-at all -- yet it authenticates, so the AP-side votes are not the gate. Its
-PAS calls are byte for byte this driver's (same svc/cmd/arginfo). What it
-does hand the TZ is a dma_alloc_coherent metadata buffer: non-cacheable,
-because the TZ enables memory protection over the blob during the call
-("non-cachable to avoid XPU violations" in qcom_scm.c). This driver's blob
-is cached (cleaned once).
+The vendor does not hand the TZ plain kernel memory. qcom_mdt_read_metadata
+allocates the blob with dma_alloc_coherent on the SCM device -- physically
+contiguous, 4K aligned and non-cacheable, because "during the scm call memory
+protection will be enabled for the metadata blob ... to avoid XPU
+violations" -- and a platform device without dma-ranges takes a 32-bit
+coherent mask (of_dma_configure), so the blob stays below 4 GiB. Every buffer
+this driver has given the TZ sat at 0x849ac0000-0x84a770000 (all boot logs),
+so the address class the vendor's allocation guarantees has never been tried.
 
-adspio=1 publishes the same physically contiguous blob through a Device
-mapping with 32-bit stores (reading the firmware into the mapping is what
-stopped the worker) and points the TZ at the same physical pages, which
-adspshmb bit 1 can bridge. adspsmem=1 keeps the blob in SMEM instead; the TZ
-reads it but answers 0x30000a, so the SMEM address is not usable for the
-parse (the normal-RAM one is).
+Two boot args place the blob that way. adspsmem=1 builds it in an SMEM item
+(0x80900000, already mapped IO and below 4 GiB) at the next 4K boundary
+inside it; the TZ answered 0x30000a there because the bridge over it was
+still created after `init_image`, the call that reads it -- the generic
+service orders tzmem -> bridge -> init, and adspshmborder=1 does the same.
+adspmetagap=1 parks the blob in the padding between two loadable segments
+inside the ADSP carve-out: the TZ hashes only each segment's filesz and the
+loader only writes [paddr, paddr + memsz), so the hole is memory the image
+never touches, and it is plain DRAM below 4 GiB mapped uncached with no
+bridge involved -- the closest stand-in for the vendor's buffer.
+
+adspsmc=1 issues the PIL calls as STD_CALL (0xc2000200 instead of
+0x42000200): every Android qcom_scm call is interruptible, and the only call
+here long enough to care is the power-up. It is a separate boot because it is
+a separate claim.
 
 The other fixes stay: the RPMh batch uses ACTIVE TCS 0 (the tree assigns
-ACTIVE first; TCS 3 is SLEEP) and waits for the RSC done bit; a level
-resource takes the corner INDEX, not the value (the cmd-db dump confirms
-lcx 7, lmx 5, cx 9, mx/mxc 8 are the top corners); the rails and the AOP
-load_state are repeated right before auth; the LPASS IPCC receive is
-enabled; adspshmb bit 0 bridges the carveout and bit 1 the metadata block.
-The adspx/adspmeta probes stay behind boot args.
+ACTIVE first; TCS 3 is SLEEP) and waits for the RSC done bit; a level resource
+takes the corner INDEX, not the value (the cmd-db dump confirms lcx 7, lmx 5,
+cx 9, mx/mxc 8 are the top corners); the rails and the AOP load_state are
+repeated right before auth; the LPASS IPCC receive is enabled. The
+adspx/adspmeta/adspio/adspatpaddr probes stay behind boot args.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -50,7 +57,78 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  #define ADSP_ITEM_CRASH		423
  #define ADSP_SMP2P_READY	0x2u
  #define ADSP_SMP2P_FATAL	0x1u
-@@ -1399,29 +1401,33 @@ adsp_vote_rails(void)
+@@ -154,6 +156,14 @@ static int adsp_mapped;
+ static struct adsp_phdr adsp_phdr[ADSP_MAX_PHDRS];
+ static uint8_t adsp_bounce[ADSP_BOUNCE_BYTES];
+ static int adsp_last_read = -999;
++/*
++ * 0x42000200 is SMC64 / FAST_CALL / owner SIP. Every Android qcom_scm
++ * call is issued as STD_CALL (interruptible) instead: ARM_SMCCC_CALL_VAL
++ * with bit 31 set, 0xc2000200. `adspsmc=1` switches the PIL calls to that
++ * convention; `init_image`, `mem_setup` and `shutdown` answer 0 either
++ * way, so the difference can only show on the long power-up call.
++ */
++static uint32_t adsp_pil_base = ADSP_SCM_PIL_BASE;
+ 
+ static void
+ adsp_log(const char *fmt, ...)
+@@ -200,6 +210,46 @@ adsp_carveout_va(uint32_t off)
+ 	    (off % (uint32_t)ADSP_MAP_CHUNK);
+ }
+ 
++/*
++ * First 4K-aligned hole of `need` bytes inside the image span. The TZ
++ * hashes each loadable segment's filesz and the loader only writes
++ * [paddr, paddr + memsz), so padding between two segments is memory the
++ * image never touches. adspmetagap=1 parks the PAS metadata there: plain
++ * DRAM below 4 GiB, mapped uncached from the start.
++ */
++static uint32_t
++adsp_carveout_gap(uint32_t lo, uint32_t span, uint32_t need)
++{
++	uint32_t off, i;
++
++	for (off = 0; off + need <= span; off += 0x1000u) {
++		int free = 1;
++
++		/* The window has to stay inside one mapped chunk. */
++		if ((off & 0x1fffffu) > 0x1fe000u) {
++			continue;
++		}
++		for (i = 0; i < ADSP_MAX_PHDRS; i++) {
++			struct adsp_phdr *p = &adsp_phdr[i];
++			uint32_t s, e;
++
++			if (p->type != 1u || p->memsz == 0) {
++				continue;
++			}
++			s = p->paddr - lo;
++			e = s + p->memsz;
++			if (off < e && s < off + need) {
++				free = 0;
++				break;
++			}
++		}
++		if (free) {
++			return off;
++		}
++	}
++	return ~0u;
++}
++
+ static int
+ adsp_fw_read(uint64_t offset, void *to, uint32_t length)
+ {
+@@ -1305,7 +1355,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
+ 	adsp_log("pas %s arg0=0x%llx arg1=0x%llx arg2=0x%llx info=0x%x",
+ 	    name, (unsigned long long)args[0],
+ 	    (unsigned long long)args[1], (unsigned long long)args[2], info);
+-	rc = mondrian_scm_call(ADSP_SCM_PIL_BASE | command, info, args,
++	rc = mondrian_scm_call(adsp_pil_base | command, info, args,
+ 	    &transport, &result);
+ 	adsp_log("pas %s -> rc=%d transport=%d result=%lld", name, rc,
+ 	    transport, (long long)result);
+@@ -1399,29 +1449,33 @@ adsp_vote_rails(void)
  
  	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
  		uint32_t a = mondrian_cmd_db_addr(rails[r]);
@@ -99,7 +177,16 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  		n++;
  	}
  	if (n == 0) {
-@@ -1471,6 +1477,170 @@ adsp_pas_probe(const char *when)
+@@ -1461,7 +1515,7 @@ adsp_pas_probe(const char *when)
+ 			uint64_t args[3] = { ids[i], 0, 0 };
+ 			int32_t transport = -1;
+ 			int64_t result = -1;
+-			int rc = mondrian_scm_call(ADSP_SCM_PIL_BASE | cmds[c],
++			int rc = mondrian_scm_call(adsp_pil_base | cmds[c],
+ 			    1, args, &transport, &result);
+ 
+ 			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
+@@ -1471,12 +1525,204 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -267,10 +354,73 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +	    (unsigned long long)handle);
 +}
 +
++/*
++ * The metadata bridge has to exist before the call that parses the blob:
++ * `init_image` is what reads the ELF header and hash table, and a buffer
++ * the TZ cannot reach answers 0x30000a (measured 2026-12-01 with the blob
++ * in SMEM, whose bridge was still created later, just before auth).
++ * adspshmborder=1 moves the metadata bridge in front of `init_image`, the
++ * order the 2026 generic PAS service uses (tzmem -> bridge -> init).
++ * Bit 0 of adspshmb is the carveout, bit 1 the metadata block; each is
++ * created once.
++ */
++static void
++adsp_shm_bridges(uint32_t shmb, uint64_t base, uint64_t span,
++    uint64_t meta_pa, uint64_t meta_end)
++{
++	static uint32_t done;
++
++	shmb &= 3u;
++	if ((shmb & 1u) != 0 && (done & 1u) == 0) {
++		done |= 1u;
++		adsp_shm_bridge(base, span);
++	}
++	if ((shmb & 2u) != 0 && (done & 2u) == 0) {
++		done |= 2u;
++		adsp_shm_bridge(meta_pa, meta_end);
++	}
++}
++
  static void
  adsp_run(void)
  {
-@@ -1539,6 +1709,15 @@ adsp_run(void)
+ 	uint32_t lo = 0, hi = 0, hdr_size = 0, hash = ~0u, span;
+ 	uint32_t data = 0, bytes = 0, pre = 0xffffffffu, ready;
+-	uint64_t args[3], meta_pa, start, hz;
++	uint32_t shmb = 0, shmborder = 0, smc = 0;
++	uint64_t args[3], meta_pa, meta_bytes, start, hz;
+ 	vm_offset_t meta_va = 0;
+ 	kern_return_t kr;
+ 	ppnum_t pn;
+@@ -1485,6 +1731,14 @@ adsp_run(void)
+ 
+ 	adsp_log("worker start; waiting for %s (last read=%d)",
+ 	    ADSP_FW_PATH, adsp_last_read);
++	(void)PE_parse_boot_argn("adspshmb", &shmb, sizeof(shmb));
++	(void)PE_parse_boot_argn("adspshmborder", &shmborder,
++	    sizeof(shmborder));
++	if (PE_parse_boot_argn("adspsmc", &smc, sizeof(smc)) && smc != 0) {
++		adsp_pil_base = 0xc2000200u;
++		adsp_log("adspsmc: PIL calls are STD_CALL (0x%x)",
++		    adsp_pil_base);
++	}
+ 	/*
+ 	 * The 2026-11-27 boot that authenticated loaded the image after the
+ 	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
+@@ -1510,9 +1764,10 @@ adsp_run(void)
+ 		return;
+ 	}
+ 	span = ((hi + 0xfffu) & ~0xfffu) - lo;
+-	adsp_log("elf headers=%u hash=%u metadata=%u lo=0x%x hi=0x%x "
++	meta_bytes = (uint64_t)hdr_size + adsp_phdr[hash].filesz;
++	adsp_log("elf headers=%u hash=%u metadata=%llu lo=0x%x hi=0x%x "
+ 	    "span=0x%x reloc=%d", hdr_size, hash,
+-	    hdr_size + adsp_phdr[hash].filesz, lo, hi, span, reloc);
++	    (unsigned long long)meta_bytes, lo, hi, span, reloc);
+ 	if (!reloc) {
+ 		adsp_log("image is not relocatable; refusing to place it");
+ 		return;
+@@ -1539,6 +1794,15 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -286,7 +436,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1755,17 @@ adsp_run(void)
+@@ -1576,6 +1840,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -304,7 +454,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1788,48 @@ adsp_run(void)
+@@ -1598,6 +1873,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -353,7 +503,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +1877,71 @@ adsp_run(void)
+@@ -1645,6 +1962,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -422,10 +572,41 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +			}
 +		}
 +	}
++	{
++		uint32_t mg = 0;
++
++		if (PE_parse_boot_argn("adspmetagap", &mg, sizeof(mg)) &&
++		    mg != 0) {
++			uint32_t off = adsp_carveout_gap(lo, span, 0x2000);
++
++			if (off == ~0u) {
++				adsp_log("adspmetagap: no 8K hole in the image");
++			} else {
++				uint32_t i;
++
++				for (i = 0; i < meta_bytes; i += 4) {
++					uint32_t w = 0;
++
++					memcpy(&w, (void *)(meta_va + i), 4);
++					adsp_wr32(adsp_carveout_va(off), i, w);
++				}
++				__asm__ volatile("dsb sy" ::: "memory");
++				meta_pa = adsp_load_base + off;
++				adsp_log("adspmetagap: metadata at carveout+0x%x "
++				    "pa=0x%llx", off,
++				    (unsigned long long)meta_pa);
++			}
++		}
++	}
++	if (shmborder != 0 && (shmb & 2u) != 0) {
++		adsp_log("shmborder: metadata bridge before init_image");
++		adsp_shm_bridges(2u, adsp_load_base, span, meta_pa,
++		    (meta_bytes + 0xfffull) & ~0xfffull);
++	}
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1949,22 @@ adsp_run(void)
+@@ -1652,12 +2065,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -448,7 +629,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +2032,64 @@ adsp_run(void)
+@@ -1725,16 +2148,49 @@ adsp_run(void)
  			}
  		}
  	}
@@ -460,23 +641,8 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +	 */
 +	adsp_vote_rails();
 +	(void)adsp_qmp_load_state();
-+	{
-+		uint32_t shmb = 0;
-+
-+		if (PE_parse_boot_argn("adspshmb", &shmb, sizeof(shmb)) &&
-+		    shmb != 0) {
-+			if ((shmb & 1u) != 0) {
-+				adsp_shm_bridge(adsp_load_base, span);
-+			}
-+			if ((shmb & 2u) != 0) {
-+				uint64_t bytes = (uint64_t)hdr_size +
-+				    adsp_phdr[hash].filesz;
-+
-+				adsp_shm_bridge(meta_pa,
-+				    (bytes + 0xfffull) & ~0xfffull);
-+			}
-+		}
-+	}
++	adsp_shm_bridges(shmb, adsp_load_base, span, meta_pa,
++	    (meta_bytes + 0xfffull) & ~0xfffull);
  	args[0] = ADSP_PAS_ID;
  	args[1] = 0;
  	args[2] = 0;
