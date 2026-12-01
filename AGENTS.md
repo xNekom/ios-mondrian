@@ -211,8 +211,9 @@ The token stays in `TRACKER_TOKEN` or the CLI login.
 New code is Rust (boot/loaders, UEFI via `uefi`, host/flash tools, daemons,
 driver logic behind a thin C/C++ shim); C/C++ only for XNU, IOKit's C++
 interfaces, existing C/C++ patches and vendor ABIs. Python is dev-only. Reuse
-iOSPlus10 (MIT) before writing a tool; OneiOS has no licence file, so read it
-but do not copy it.
+iOSPlus10 (MIT) before writing a tool. OneiOS carries an MIT `LICENSE` since
+2026-11-29, so its code may be reused with attribution; `docs/REFERENCE_PORTS.md`
+keeps the per-file licence and what each donor actually proves.
 
 ## Models and subagents
 
