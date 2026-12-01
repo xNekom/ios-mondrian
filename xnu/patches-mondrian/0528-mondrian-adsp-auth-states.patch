@@ -200,6 +200,12 @@ the clock thread takes one per 48 kHz frame and converts it into the 32-bit
 slot; when the ring is dry it falls back to the 1 kHz square, so the audible
 bring-up test still works. `tdm pcm` reports frames in, consumed and dropped.
 That means the only thing missing for iOS audio is the amplifier starting.
+
+The non-reproducibility has a cause the measurements support: a start that fails
+leaves the pair latched, and only the reset pin clears it, which is why a
+boot's first start locks and every later one does not. `amp start` now pulses
+the pair's reset lines, re-prepares and tries again, up to three times, instead
+of giving up on the first attempt.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1116,7 +1122,28 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  #define AUDIO_AW_VOLUME_MUTE		(90U * 8U)
  #define AUDIO_AW_VOLUME_STEP		(6U * 8U)
  #define AUDIO_AW_PLL_TRIES		20
-@@ -887,6 +913,39 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -282,6 +308,20 @@ audio_reset_level(vm_offset_t page, int high)
+ 	    AUDIO_TLMM_DRIVE_16MA, 1));
+ }
+ 
++#define AUDIO_AMP_ATTEMPTS	3
++
++/* The pair latches after a failed start; only the reset pin clears it. */
++static void
++audio_amp_reset_pulse(void)
++{
++	audio_reset_level(audio_bus.reset0, 0);
++	audio_reset_level(audio_bus.reset1, 0);
++	delay((uint32_t)AUDIO_RESET_LOW_MS * 1000u);
++	audio_reset_level(audio_bus.reset0, 1);
++	audio_reset_level(audio_bus.reset1, 1);
++	delay((uint32_t)AUDIO_RESET_HIGH_MS * 1000u);
++}
++
+ static int
+ audio_map_pins(struct audio_pins *pins, int prepare)
+ {
+@@ -887,6 +927,39 @@ audio_amp_start_one(struct audio_amp *a)
  		return EIO;
  	}
  	delay(2000);
@@ -1156,7 +1183,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	for (tries = 0; tries < AUDIO_AW_PLL_TRIES; tries++) {
  		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
  		    &status, &why) != 0) {
-@@ -898,6 +957,46 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -898,6 +971,46 @@ audio_amp_start_one(struct audio_amp *a)
  		}
  		delay(2000);
  	}
@@ -1203,7 +1230,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	audio_log("%s: status 0x%04x, PLL %s", a->where, status,
  	    tries < AUDIO_AW_PLL_TRIES ? "locked to the bit clock" :
  	    "did not lock: no bit clock?");
-@@ -956,6 +1055,9 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -956,6 +1069,9 @@ audio_amp_start_one(struct audio_amp *a)
  		return EIO;
  	}
  
@@ -1213,30 +1240,74 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	value = (uint16_t)(a->volume_high |
  	    (a->volume_at / AUDIO_AW_VOLUME_STEP) << 6 |
  	    a->volume_at % AUDIO_AW_VOLUME_STEP);
-@@ -1060,15 +1162,15 @@ mondrian_audio_amp_start(void)
+@@ -1022,7 +1138,7 @@ audio_amp_power_down(struct audio_amp *a)
+ int
+ mondrian_audio_amp_start(void)
+ {
+-	unsigned i, started = 0;
++	unsigned i, started = 0, attempt;
+ 	int wait;
+ 
+ 	if (audio_probe_mode < AUDIO_MODE_PREPARE) {
+@@ -1054,21 +1170,47 @@ mondrian_audio_amp_start(void)
+ 	    AUDIO_SPKSW_GPIO);
+ 	audio_spksw(&audio_bus, 1);
+ 	delay(1000);
+-	for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
+-		if (audio_amp_start_one(&audio_amps[i]) == 0) {
+-			started++;
++	for (attempt = 0; attempt < AUDIO_AMP_ATTEMPTS; attempt++) {
++		if (attempt != 0) {
++			unsigned ready = 0;
++
++			audio_log("start: attempt %u of %u, resetting the pair "
++			    "first", attempt + 1, AUDIO_AMP_ATTEMPTS);
++			audio_amp_reset_pulse();
++			for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
++				if (audio_amp_prepare(&audio_bus,
++				    &audio_amps[i]) == 0) {
++					ready++;
++				}
++			}
++			if (ready != AUDIO_ARRAY_SIZE(audio_amps)) {
++				break;
++			}
  		}
- 	}
- 	if (started != AUDIO_ARRAY_SIZE(audio_amps)) {
+-	}
+-	if (started != AUDIO_ARRAY_SIZE(audio_amps)) {
 -		audio_log("start: %u/2 amplifiers running; powering both down",
+-		    started);
++		started = 0;
++		for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
++			if (audio_amp_start_one(&audio_amps[i]) == 0) {
++				started++;
++			}
++		}
++		if (started == AUDIO_ARRAY_SIZE(audio_amps)) {
++			break;
++		}
++		/* Leave nothing powered between attempts. */
+ 		for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
+ 			audio_amp_power_down(&audio_amps[i]);
+ 		}
+-		audio_spksw(&audio_bus, 0);
+-		__atomic_store_n(&audio_amps_running, 0, __ATOMIC_RELEASE);
++	}
++	if (started != AUDIO_ARRAY_SIZE(audio_amps)) {
 +		/*
 +		 * Leave whatever started running: the pair is two independent
 +		 * parts and one of them reaching 0x0311 is already sound out of
 +		 * one speaker. `amp stop` is the way to silence it.
 +		 */
 +		audio_log("start: %u/2 amplifiers running; leaving those up",
- 		    started);
--		for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
--			audio_amp_power_down(&audio_amps[i]);
--		}
--		audio_spksw(&audio_bus, 0);
--		__atomic_store_n(&audio_amps_running, 0, __ATOMIC_RELEASE);
++		    started);
  		mondrian_log_flush_now();
 -		return EIO;
 +		return started == 0 ? EIO : 0;
  	}
  	mondrian_log_flush_now();
  	return 0;
-@@ -1393,7 +1495,596 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1535,596 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
