@@ -245,6 +245,15 @@ the slot count (0 = I2S, 3 = TDM4s), `SYSCTRL.IPLL` the PLL reference (0 = BCK,
 PLL's reference is available. `0x0000` therefore means the reference arrives and
 the PLL does not stabilise, not "everything but the PLL".
 
+**The pair's own node, read from the stock DT in recovery (2026-12-01).**
+`/soc/i2c@880000/aw882xx_smartpa@34` and `@35`, `compatible =
+"awinic,aw882xx_smartpa"`, `status = "ok"`: `reset-gpio = <&tlmm 1 0>` and
+`<&tlmm 3 0>`, `spksw-gpio = <&tlmm 52 0>`, `irq-gpio = <&tlmm 88 0x2008>` and
+`<&tlmm 63 0x2008>`, `sound-channel = 0` and `1`, `sync-flag = 1`,
+`dc-flag = 0`, `aw-cali-mode = "aw_none "`. There is **no `vdd-supply`**: the
+parts hang off the board's battery rail, which is why no regulator vote changes
+them. `irq-gpio` is the one property the port does not configure.
+
 **It locks, and the class D switches (measured 2026-12-01).** The working
 configuration is two 32-bit slots at 48 kHz with a **one-bit sync pulse**
 (`tdm bits 64`, `tdm ws 1`), `I2SCTRL1 = 0x34e8`, `I2SCTRL2 = 0x0010` (I2S, right
@@ -275,6 +284,11 @@ a boot when ignored:
 - **The interface must be programmed with `PWDN` already clear**, which is why
   the start path writes `I2SCTRL1`/`I2SCTRL2`/`PLLCTRL1` from its failure path,
   not from the prepare.
+- **The part's own VBAT correlates with whether it locks.** In the boots
+  where both parts locked, the amplifier's `0x21` read `0x2f0` (4.43 V); in
+  every boot where nothing locked it read `0x263` (3.60 V), while the battery
+  itself read 4.46 V. That is the only variable found across the two groups,
+  and it is the next thing to settle (a charged rail, or a scope on BCK/WCK).
 - **The class D only stays up for about half a second.** With the PLL locked,
   `AMPPD` cleared reaches `0x0311` for roughly 0.5 s and then the part falls
   back to `0x0000` with no fault bit set and `SYSCTRL` still `0x73c0`. That is
