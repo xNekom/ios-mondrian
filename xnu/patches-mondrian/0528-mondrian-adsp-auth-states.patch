@@ -144,10 +144,12 @@ Two measurements can still name the limit. The bit clock is the PLL's
 reference, so `tdm rate KHZ` moves it without touching the frame width, which
 separates "the frame is wrong" from "6.144 MHz is too fast for a preemptible
 store loop" - the datasheet's only assumption the port cannot verify by
-reading a register. And the TZ keeps a statistics region at 0xe8800000 (the
-DT's `tz_stat_region`, referenced six times in `tz_b`), so `tdm tzstat` dumps
-its first page: if QTEE records the refused auth there, the reason QHEE
-discards becomes readable from the AP.
+reading a register. The TZ's statistics region at 0xe8800000 (the DT's
+`tz_stat_region`, referenced six times in `tz_b`) looked like the place it
+would record the verdict, but it is TZ-owned and unreadable from the AP: the
+first read stalls the USB command thread for good while the rest of the kernel
+keeps running (measured 2026-12-01, NOTES.md), so `tdm tzstat` names the region
+and does not read it.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1090,7 +1092,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	audio_log("%s: status 0x%04x, PLL %s", a->where, status,
  	    tries < AUDIO_AW_PLL_TRIES ? "locked to the bit clock" :
  	    "did not lock: no bit clock?");
-@@ -1393,7 +1459,482 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1459,472 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1196,26 +1198,16 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +void
 +mondrian_audio_tzstat(void)
 +{
-+	vm_offset_t page = ml_io_map(AUDIO_TZ_STAT_BASE, AUDIO_TZ_STAT_BYTES);
-+	uint32_t i, seen = 0;
-+
-+	if (page == 0) {
-+		audio_log("tzstat: cannot map 0x%lx", (unsigned long)AUDIO_TZ_STAT_BASE);
-+		mondrian_log_flush_now();
-+		return;
-+	}
-+	for (i = 0; i < AUDIO_TZ_STAT_BYTES; i += 4u) {
-+		uint32_t v = *(volatile uint32_t *)(page + i);
-+
-+		if (v != 0) {
-+			seen++;
-+			if (seen <= 40u) {
-+				audio_log("tzstat +0x%03x = 0x%08x", i, v);
-+			}
-+		}
-+	}
-+	audio_log("tzstat: %u non-zero words in %u bytes at 0x%lx", seen,
-+	    AUDIO_TZ_STAT_BYTES, (unsigned long)AUDIO_TZ_STAT_BASE);
++	/*
++	 * Measured 2026-12-01: the first read of the TZ's statistics page stalls
++	 * the USB command thread for good - the kernel keeps running and
++	 * answering ping, but no ring command is ever served again and only the
++	 * hardware buttons reach fastboot (NOTES.md). The region is TZ-owned and
++	 * stays unread, like 0x03000000; a deliberate re-test reads it in its own
++	 * boot, not in a sequence.
++	 */
++	audio_log("tzstat: 0x%lx is the TZ's and unreadable from the AP "
++	    "(the read stalls the command thread)", (unsigned long)AUDIO_TZ_STAT_BASE);
 +	mondrian_log_flush_now();
 +}
 +

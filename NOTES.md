@@ -221,6 +221,14 @@ the touch's 16 MB hole - never "check the DSP is alive" with a register read.
 The SMP2P item and the auth status are the only witnesses the AP has
 (`docs/ADSP_BRINGUP.md`).
 
+**The TZ's statistics region is the fourth such hole.** `tz_stat_region` at
+`0xe8800000` (1 MiB, referenced six times in `tz_b`) is not readable either: the
+first read stalls the USB command thread for good, while the rest of the
+kernel keeps running, so the phone answers ping and logs normally but no ring
+command is ever served again and only the hardware buttons reach fastboot.
+Measured 2026-12-01 with `tdm tzstat`. A boot that needs a ring command after
+that read does not get one - never put it in a sequence.
+
 **An RPMh vote can succeed and change nothing, in three ways.** The TCS indices
 follow the DT's `qcom,tcs-config` pair order, ACTIVE first: the apps RSC
 (`rsc@17a00000`, `qcom,drv-id = 2`, drv-2 at `0x17a20000`) declares

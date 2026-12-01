@@ -154,10 +154,10 @@ tagged `7`) and answers `0x30003c` if that call fails, or `0x300013` through the
 callback at descriptor `+0x488`. The AP never names those vmids, which is why
 no AP-side argument moves the code and why a bridge the AP can create (its own
 vmid 3, or 4 refused with `0x5c`) cannot stand in for it. The TZ's statistics
-region, `tz_stat_region` at `0xe8800000`, is referenced six times in `tz_b`, so
-`tdm tzstat` (patch `0528`) dumps its first page after a refusal: if QTEE
-records the verdict there, the reason QHEE discards becomes readable from the
-AP.
+region, `tz_stat_region` at `0xe8800000`, is referenced six times in `tz_b` but
+is not readable from the AP: the first read stalls the USB command thread and
+only the hardware buttons bring the phone back (`NOTES.md`), so the TZ's own
+verdict stays out of reach too.
 
 Measured 2026-12-01, every probe in one boot: the baseline `auth_and_reset`
 answers `0x300047`, a second identical auth answers **`0x300017`**, `auth` on
