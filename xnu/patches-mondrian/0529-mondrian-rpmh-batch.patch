@@ -2,20 +2,20 @@ xnu 0529: send the RPMh batch to an ACTIVE TCS and wait for done
 
 The apps_rsc node (rsc@17a00000, qcom,drv-id = 2, so drv-2 at 0x17a20000)
 declares <ACTIVE_TCS 3>, <SLEEP_TCS 2>, <WAKE_TCS 2>, <CONTROL_TCS 0>; the
-driver assigned the indices in that order, and this tree had them backwards
-(WAKE first), so it used TCS 3 -- a SLEEP TCS. A sleep TCS only runs its
-commands when the AP votes for sleep, which never happens while it is
-running: measured with this batch's done check, TCS 3 reads idle
-(status 0x1) with the trigger set (control 0x1010000) and never sets the
-RSC's done bit, so the lcx/lmx vote was dropped while its caller read
-success. The GPU's rails were up from the bootloader, which hid it.
+indices are assigned in that order, and this tree had them backwards (WAKE
+first), so it used TCS 3 -- a SLEEP TCS. A sleep TCS only runs its commands
+when the AP votes for sleep, which never happens while it is running:
+measured with this batch's done check, TCS 0 completes and TCS 3 never set
+the done bit, so the lcx/lmx vote was dropped while its caller read success.
+The GPU's rails were up from the bootloader, which hid it.
 
 The batch now uses ACTIVE TCS 0 and follows the donor's transaction
 (hakios.adsp.c, working audio on the same RSC block): wait for the TCS to
 say idle, clear the RSC done bit, write the commands, WAIT_FOR_DONE = mask,
 trigger through the control register and wait for the done bit before
-reading the per-command status. A dropped vote is now an error instead of a
-success.
+reading the per-command status. The per-command outcome is ISSUED (bit 8)
+plus COMPL (bit 16); bit 0 is the response flag, so 0x10101 is a normal
+completion and not an error.
 diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
 --- a/bsd/dev/mondrian_touch.c
 +++ b/bsd/dev/mondrian_touch.c
@@ -40,7 +40,7 @@ diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
  #define MONDRIAN_RSC_ACTIVE_BASE	\
  	(MONDRIAN_RSC_TCS_OFF + MONDRIAN_RSC_ACTIVE_TCS * MONDRIAN_RSC_TCS_STRIDE)
  #define MONDRIAN_RSC_STATUS	0x18
-@@ -754,40 +757,82 @@ mondrian_rpmh_write_batch(const uint32_t *addr, const uint32_t *data, uint32_t n
+@@ -754,42 +757,89 @@ mondrian_rpmh_write_batch(const uint32_t *addr, const uint32_t *data, uint32_t n
  	uint32_t base = MONDRIAN_RSC_ACTIVE_BASE;
  	uint32_t msgid = MONDRIAN_CMD_MSGID_LEN | MONDRIAN_CMD_MSGID_WRITE |
  	    MONDRIAN_CMD_MSGID_RESP;
@@ -122,14 +122,14 @@ diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
  			break;
  		}
 +		delay(1);
- 	}
++	}
 +	if (i == 100000) {
 +		printf("MONDRIAN RPMH: TCS%d no done status=0x%x control=0x%x\n",
 +		    MONDRIAN_RSC_ACTIVE_TCS,
 +		    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_STATUS),
 +		    mondrian_tlmm_read(rsc, base + MONDRIAN_RSC_CONTROL));
 +		return -1;
-+	}
+ 	}
 +	mondrian_tlmm_write(rsc, MONDRIAN_RSC_IRQ_CLEAR, irqbit);
  	for (i = 0; i < n; i++) {
 -		uint32_t off = i * MONDRIAN_RSC_CMD_STEP;
@@ -138,5 +138,13 @@ diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
 +		    base + MONDRIAN_RSC_CMD_STATUS +
 +		    i * MONDRIAN_RSC_CMD_STEP);
  
- 		if ((status & 0xff) != 0) {
+-		if ((status & 0xff) != 0) {
++		/*
++		 * ISSUED (bit 8) and COMPL (bit 16) are the outcome; bit 0 is
++		 * the response flag, not an error (0x10101 is a normal
++		 * completion).
++		 */
++		if ((status & 0x10100) != 0x10100) {
  			printf("MONDRIAN RPMH: cmd %u addr 0x%x status 0x%x\n",
+ 			    i, addr[i], status);
+ 			error = -1;

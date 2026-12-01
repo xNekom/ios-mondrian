@@ -1,4 +1,4 @@
-xnu 0528: bridge the ADSP memory and vote a real RPMh corner
+xnu 0528: bridge the ADSP memory, vote a real corner, and load late
 
 Measured 2026-12-01: this TZ answers the SHM bridge enable with 0 and accepts
 a bridge over the ADSP carveout, and auth_and_reset then moves from 0x300047
@@ -11,17 +11,19 @@ The rail vote is the second half: RPMh level resources take the corner INDEX
 into the cmd-db table, not the level value (mainline rpmhpd_send_corner sets
 .data = corner; the hakios donor votes the position rail_position returns).
 This driver voted the table's maximum value (0x1a0), which is out of range,
-so the commands executed and were rejected (status 0x10101) and lcx/lmx
-never came up; the GPU did not show it because the bootloader left its rails
-on. The vote now sends the index of the table's top level.
+so the commands executed and were rejected and lcx/lmx never came up; the
+GPU did not show it because the bootloader left its rails on. The vote now
+sends the index of the table's top level.
 
-adspshmb bit 0 bridges the carveout and bit 1 the metadata block (the
-generic service allocates the metadata from the shared TZMEM pool, while
-this driver hands the TZ a plain kernel buffer). The adspx probes stay:
-bit 6 sends an auth before init_image, bit 7 re-runs init and mem_setup and
-then the auth, bit 8 skips mem_setup, and bit 9 reads the ADSP register
-block at 0x03000000 (unreadable unpowered: the boot stops before USB, like
-the TZ diag area).
+Finally the working port votes the rails and sends the AOP load_state right
+before auth_and_reset; a load_state sent before the firmware copies can have
+expired by the time the reset release is asked for. The late copy repeats
+both. adspshmb bit 0 bridges the carveout and bit 1 the metadata block (the
+generic service allocates the metadata from the shared TZMEM pool while this
+driver hands the TZ a plain kernel buffer). The adspx probes stay: bit 6 an
+auth before init, bit 7 a re-init and auth, bit 8 skip mem_setup, bit 9 read
+the QDSP6SS block at 0x03000000 (unreadable unpowered: the boot stops before
+USB, like the TZ diag area).
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -288,10 +290,18 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +1916,56 @@ adsp_run(void)
+@@ -1725,16 +1916,64 @@ adsp_run(void)
  			}
  		}
  	}
++	/*
++	 * The donor posts the rails and the AOP's load_state immediately
++	 * before it authenticates; a load_state sent before the firmware
++	 * copies can have expired by the time the reset release is asked
++	 * for. Repeat both here so the order matches the working port.
++	 */
++	adsp_vote_rails();
++	(void)adsp_qmp_load_state();
 +	{
 +		uint32_t shmb = 0;
 +
