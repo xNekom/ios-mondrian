@@ -220,10 +220,23 @@ hundred live combinations - 32/64/128-bit frames, word-select pulses from one
 to the full half frame in both polarities, 32/48/64 fs, 16/20/24/32-bit words,
 Philips/MSB/LSB justification, both bit-clock polarities and the profile's own
 values - never raise `PLLS` or `CLKS`, so what is missing is the PLL itself, not
-the frame. The chip's PLL section (the divider/enable semantics behind
-`PLLCTRL1..3`) is the one thing these sources do not give: the vendor driver
-only reads them from the profile, the upstream Linux driver only corrects the
-CCO mux, and Awinic's product page no longer serves the datasheet.
+the frame. The chip's datasheet (AW88261FCR V1.5, 46 pages, from octopart) settles what
+the ports' sources did not: `BCK = fs x slot length x slot count`, `I2SBCK`
+encodes the SLOT LENGTH (32 fs = 16 bits, 48 = 24, 64 = 32), `I2SCTRL2.SLOT_NUM`
+the slot count (0 = I2S, 3 = TDM4s), `SYSCTRL.IPLL` the PLL reference (0 = BCK,
+1 = WCK) and `SYSCTRL.I2SEN` the interface enable. Reading the profile with that
+map gives the exact frame the pair is wired for: I2SCTRL1 `0x34e8` (32-bit slots
+and words, Philips, 48 kHz), I2SCTRL2 `0x3020` (TDM4s, RX left slot 0, right
+slot 2), I2SCTRL3 `0x00f6` (one-BCK frame sync), SYSCTRL `0x32c0`, i.e. a
+6.144 MHz bit clock. With all of that programmed in every coherent pairing
+(I2S at 64 fs and TDM4s at 128 fs, both word-select shapes, both PLL
+references), and with the same frame run for 200 ms with preemption disabled so
+the clock cannot be interrupted, `SYSST` never leaves `0x0000`. What the
+datasheet does not document is the PLL itself: `PLLCTRL1..3` (`0x54`-`0x56`) are
+absent from its register list, the vendor driver only copies them from the
+profile, and the upstream driver only corrects the CCO mux. So the DSP-free
+path is closed: the frame, the power, the registers and the clock's continuity
+are all right, and the pair still does not start.
 
 ## GLINK and GPR
 
