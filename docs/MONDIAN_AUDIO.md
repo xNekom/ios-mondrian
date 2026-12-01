@@ -177,6 +177,13 @@ the donor votes the position `rail_position()` returns). The driver voted
 the table's maximum value (`0x1a0`), which is out of range; it now votes the
 index of that level.
 
+`init_image` is what validates the image: flipping one byte of the
+metadata's hash table makes it fail with `0x300045`, while the clean image
+answers 0, so the signature and hash table are accepted by this TZ. A
+corrupted segment leaves `auth_and_reset`'s `0x300044` unchanged, so the
+auth fails **after** the signature and **before** the segment hashes: the
+image is not the gate, the TZ's power step is.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the
