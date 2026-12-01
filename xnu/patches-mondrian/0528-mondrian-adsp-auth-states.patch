@@ -163,6 +163,13 @@ a 25 MHz timebase paces as alternating 2/3 ticks (25 % period jitter) but does
 at 3.072 MHz (4/5 ticks), so the frame is two 32-bit slots - `bits 64` - with
 the data one bit clock behind the pulse. That is what the start path now
 programs before its first PLL check.
+
+The first start after the lock reaches `SYSST 0x0011` and then, with `AMPPD`
+cleared, `0x0311` - for about half a second. It dies afterwards because the
+pair is brought up at the profile's 0 dB with a half-scale square, and because a
+part that does reach `0x0311` is powered down again when its twin does not. The
+start path now unmutes at -24 dB and leaves a running part running; `amp stop`
+is the way to silence it.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1020,7 +1027,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  #define AUDIO_AW88261_EFRH4		0x78
  #define AUDIO_AW88261_EFRH3		0x79
  #define AUDIO_AW88261_EFRL4		0x7c
-@@ -107,6 +109,24 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+@@ -107,8 +109,29 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
  #define AUDIO_AW_SYSST_SWS		(1U << 8)
  #define AUDIO_AW_SYSST_SWITCHING	(AUDIO_AW_SYSST_BSTS | AUDIO_AW_SYSST_SWS)
  #define AUDIO_AW_SYSST_FAULTS		0xc86aU
@@ -1044,8 +1051,13 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +#define AUDIO_AW88261_I2SCTRL2_2SLOT	0x0010U
  
  /* aw88261.h: AW88261_MUTE_VOL (90 dB) and the 6 dB / eighths-of-a-dB step. */
++/* The first start died with the profile's 0 dB and a half-scale square, so the
++ * bring-up volume is -24 dB (measured 2026-12-01). */
++#define AUDIO_AW_START_VOLUME		(24U * 8U)
  #define AUDIO_AW_VOLUME_MUTE		(90U * 8U)
-@@ -887,6 +907,39 @@ audio_amp_start_one(struct audio_amp *a)
+ #define AUDIO_AW_VOLUME_STEP		(6U * 8U)
+ #define AUDIO_AW_PLL_TRIES		20
+@@ -887,6 +910,39 @@ audio_amp_start_one(struct audio_amp *a)
  		return EIO;
  	}
  	delay(2000);
@@ -1085,7 +1097,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	for (tries = 0; tries < AUDIO_AW_PLL_TRIES; tries++) {
  		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
  		    &status, &why) != 0) {
-@@ -898,6 +951,46 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -898,6 +954,46 @@ audio_amp_start_one(struct audio_amp *a)
  		}
  		delay(2000);
  	}
@@ -1132,7 +1144,40 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	audio_log("%s: status 0x%04x, PLL %s", a->where, status,
  	    tries < AUDIO_AW_PLL_TRIES ? "locked to the bit clock" :
  	    "did not lock: no bit clock?");
-@@ -1393,7 +1486,472 @@ mondrian_audio_probe_start(void)
+@@ -956,6 +1052,9 @@ audio_amp_start_one(struct audio_amp *a)
+ 		return EIO;
+ 	}
+ 
++	if (a->volume_at < AUDIO_AW_START_VOLUME) {
++		a->volume_at = AUDIO_AW_START_VOLUME;
++	}
+ 	value = (uint16_t)(a->volume_high |
+ 	    (a->volume_at / AUDIO_AW_VOLUME_STEP) << 6 |
+ 	    a->volume_at % AUDIO_AW_VOLUME_STEP);
+@@ -1060,15 +1159,15 @@ mondrian_audio_amp_start(void)
+ 		}
+ 	}
+ 	if (started != AUDIO_ARRAY_SIZE(audio_amps)) {
+-		audio_log("start: %u/2 amplifiers running; powering both down",
++		/*
++		 * Leave whatever started running: the pair is two independent
++		 * parts and one of them reaching 0x0311 is already sound out of
++		 * one speaker. `amp stop` is the way to silence it.
++		 */
++		audio_log("start: %u/2 amplifiers running; leaving those up",
+ 		    started);
+-		for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
+-			audio_amp_power_down(&audio_amps[i]);
+-		}
+-		audio_spksw(&audio_bus, 0);
+-		__atomic_store_n(&audio_amps_running, 0, __ATOMIC_RELEASE);
+ 		mondrian_log_flush_now();
+-		return EIO;
++		return started == 0 ? EIO : 0;
+ 	}
+ 	mondrian_log_flush_now();
+ 	return 0;
+@@ -1393,7 +1492,472 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
