@@ -1,28 +1,29 @@
-xnu 0528: bridge the ADSP memory, vote a real corner, and probe the layers
+xnu 0528: bridge the ADSP memory, vote a real corner, and hand the TZ
+coherent metadata
 
-Measured 2026-12-01: this TZ answers the SHM bridge enable with 0 and accepts
-a bridge over the ADSP carveout, and auth_and_reset then moves from 0x300047
-to 0x300044. The bridge is what a newer TrustZone needs to read the
-subsystem's memory while authenticating (qcom_tzmem_shm_bridge_create in the
-2026 generic PAS service, SCM SVC_MP 0x1e); without it the dispatcher
-reports 0x300047 and a boot that left the ADSP running authenticated.
+The image is not the gate: `init_image` rejects a corrupted hash table with
+0x300045, and the Android kernel's qcom_q6v5_pas authenticates both the
+2025-10 and 2026-03 modem images (state running). This TZ does need the SHM
+bridge (measured 2026-12-01: enable/create return 0 and auth_and_reset moves
+from 0x300047 to 0x300044), which the 2026 generic PAS service creates with
+qcom_tzmem_shm_bridge_create (SCM SVC_MP 0x1e).
 
-The rail vote: RPMh level resources take the corner INDEX into the cmd-db
-table, not the level value (mainline rpmhpd_send_corner sets .data = corner;
-the hakios donor votes the position rail_position returns). This driver
-voted the table's maximum value (0x1a0), which is out of range. The vote now
-sends the index of the table's top level and the working port's order is
-kept: the rails and the AOP load_state are repeated right before
-auth_and_reset, and the LPASS IPCC receive (register 0x14) is enabled for
-its SMP2P and GLINK signals.
+The Android driver's live ADSP node has no power-domains and no proxy
+clocks -- it votes no rails at all -- yet it authenticates, so the rails
+are not the gate either. What it does hand the TZ is a dma_alloc_coherent
+metadata buffer, and the generic service allocates it from TZMEM: both are
+non-cacheable, because the TZ enables memory protection over the blob
+during the call ("non-cachable to avoid XPU violations" in qcom_scm.c).
+init_image reads this driver's cached, cleaned blob; auth re-reads it.
+adspio=1 copies the blob through a Device mapping of the same physical
+pages, so the TZ reads DRAM like it does for Android.
 
-A corrupted segment leaves the auth status unchanged, so the failure is
-before the segment hashes; adspmeta=1 flips a byte of the metadata's hash
-table instead, which separates a signature/hash-table read from the power
-step. adspshmb bit 0 bridges the carveout and bit 1 the metadata block. The
-adspx probes stay: bit 6 auth before init, bit 7 re-init and auth, bit 8
-skip mem_setup, bit 9 read the QDSP6SS block at 0x03000000 (unreadable
-unpowered: the boot stops before USB, like the TZ diag area).
+The other fixes stay: the RPMh batch uses ACTIVE TCS 0 (the tree assigns
+ACTIVE first; TCS 3 is SLEEP) and waits for the RSC done bit; a level
+resource takes the corner INDEX, not the value; the rails and the AOP
+load_state are repeated right before auth; the LPASS IPCC receive is
+enabled; adspshmb bit 0 bridges the carveout and bit 1 the metadata block.
+The adspx/adspmeta probes stay behind boot args.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -288,7 +289,47 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1645,6 +1834,19 @@ adsp_run(void)
+@@ -1598,6 +1787,39 @@ adsp_run(void)
+ 	meta_pa = (uint64_t)ptoa_64(pn);
+ 	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
+ 	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
++	{
++		uint32_t io = 0;
++
++		/*
++		 * Android hands TrustZone a dma_alloc_coherent buffer and the
++		 * generic PAS service allocates the metadata from TZMEM: both
++		 * are non-cacheable, because the TZ enables memory protection
++		 * over the blob during the call (qcom_scm.c: "non-cachable to
++		 * avoid XPU violations"). init_image reads a cached, cleaned
++		 * blob, but the auth re-reads it and can trip the protection.
++		 * adspio=1 copies the blob through a Device mapping of the same
++		 * physical pages, so the TZ reads DRAM exactly as it does for
++		 * Android's coherent buffer.
++		 */
++		if (PE_parse_boot_argn("adspio", &io, sizeof(io)) && io != 0) {
++			vm_offset_t meta_io = ml_io_map_unmappable(meta_pa,
++			    0x2000, VM_WIMG_IO);
++
++			adsp_log("adspio: metadata uncached -> 0x%lx",
++			    (unsigned long)meta_io);
++			if (meta_io != 0) {
++				meta_va = meta_io;
++				if (adsp_fw_read(0, (void *)meta_va,
++				    hdr_size) != 0 ||
++				    adsp_fw_read(adsp_phdr[hash].offset,
++				    (void *)(meta_va + hdr_size),
++				    adsp_phdr[hash].filesz) != 0) {
++					adsp_log("adspio: metadata read failed");
++					return;
++				}
++			}
++		}
++	}
+ 
+ 	/*
+ 	 * The AOP and the rails come first: the worker runs at bsd_init, long
+@@ -1645,6 +1867,19 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -308,7 +349,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1854,22 @@ adsp_run(void)
+@@ -1652,12 +1887,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -331,7 +372,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +1937,64 @@ adsp_run(void)
+@@ -1725,16 +1970,64 @@ adsp_run(void)
  			}
  		}
  	}
