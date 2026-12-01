@@ -1,66 +1,62 @@
-xnu 0528: name the bridge's VM, and go back to the 2026-11-27 path
+xnu 0528: measure whether the CPU can clock the TDM line without the DSP
 
 The AP's PAS calls are not served by QTEE directly. `tz_b` builds only
 0x300040/41/4b/4c/4d; 0x300044/45/46/47 are QHEE's own status, and the
-hypervisor (hyp_a, 8 MiB ELF) carries the whole PIL proxy:
-PILSubsys_envAuthImage, PILSubsys_envAuthReset, pil_init_image_api_ns,
-pil_auth_reset_api_ns, pil_lpass_mem_assign, pil_map_memory and an "ADSP
-Table" of segments. It re-issues each call to the TZ under its own ids
-(0x200201, 0x200202, 0x200205, 0x200206) and answers 0x300045/46/47 when one
-of those fails, so the TZ's own status never reaches the AP.
+hypervisor (hyp_a, 8 MiB ELF) carries the whole PIL proxy, re-issues every
+step to the TZ under its own ids (0x200201, 0x200202, 0x200205, 0x200206) and
+answers 0x300044..0x300049 when one of those fails, so the TZ's reason never
+reaches the AP. docs/SECURE_WORLD.md and docs/ADSP_BRINGUP.md carry the map.
 
-Measured 2026-12-01, one boot each:
+Measured 2026-12-01, one boot each, always with the image and the segment
+copies the Android driver makes:
 
-  adspshmb=3                  carveout+metadata bridged        0x300044
-  adspshmb=2                  only the metadata bridged        0x300047
-  none                        rails+AOP vote, no pre-PAS stop  0x300047
-  adspbare=1 adsprails=1 adspqmp=1   the SM8550 sequence        0x300047
-  adspsmc=1                   STD_CALL                         0x300044
-  adspmetagap=1               blob below 4 GiB, uncached       0x300044
-  adspshme=1                  feature enabled first, no bridge 0x300047
-  adspshmb=1 adspshmid=4 adspshtp=4   bridge as the subsys VM  0x300047 (create refused, status 0x5c)
-  slot a                      tz_a/devcfg_a instead of b       0x300044
+  carveout+metadata bridged (AP's own vmid)   0x300044 (QHEE's map, before the TZ)
+  metadata only bridged                      0x300047
+  no bridge, rails+AOP vote, no pre-PAS stop  0x300047
+  adspbare=1 adspnoipcc=1 (the 11-27 path)    0x300047
+  adspdelay=180 with that path                0x300047
+  adspmetagap=1, no bridge (blob below 4 GiB) 0x300047
+  adspsmc=1 (STD_CALL), no bridge             0x300047
+  slot a instead of b                         0x300047
+  GPU stack off                               0x300047
+  bridge asked for the subsys vmid 4          refused, status 0x5c
+  adspgu=1 (read QHEE's own log page)         mapping ok, first read stalls the worker
 
-Two things fall out. The carveout bridge is the only thing that moves the TZ
-from "the call fails" (0x300047) to "QHEE's map fails" (0x300044), and the
-map runs before the TZ call, so those bridged boots never reached the TZ at
-all: the bridge is a dead end, not a partial fix. And the AP cannot take the
-bridge for the subsystem: asking for vmid 4 (what QHEE itself passes in
-envAuthReset) is refused with 0x5c, so the single-owner theory is closed.
+So the firmware, the metadata and its address class, the call convention, the
+boot slot, the pre-PAS shutdown, the IPCC write, the timing, the GPU stack and
+the bridge ownership are all out. QHEE's own map succeeds and its channel call
+to the TZ fails while the TZ's handler does run and clean up, and a corrupted
+segment image gives the same status as a clean one, so the refusal is at or
+before the TZ's power-on. Nothing on the AP side moves it.
 
-What is left is why the TZ channel call fails when QHEE's own map succeeds.
-The code that authenticated on 2026-11-27 (patch 0497) is `adspbare` plus one
-addition made afterwards: the LPASS IPCC receive-enable write, which as
-written sets the register twice (the second store replaces the first, so the
-LPASS SMP2P bit never sticks). adspnoipcc=1 skips it, and
-`adspbare=1 adspnoipcc=1` is then exactly the sequence that worked.
-
-adspshmid/adspshtp select the bridge's vmid and TZ permission bits (defaults
-3 and 6, the AP's own VM), adspshme enables the SHM-bridge feature and
-creates nothing, adspshmborder moves the metadata bridge in front of
-init_image, adspshmb picks the regions, and adspmetagap/adspsmem/adspio/
-adspsmc/adspatpaddr/adspx keep the probes behind boot args. The worker reads
-the inbound SMP2P item after the auth call whatever the status said, logs it
-and goes on to GLINK and the APM graph when READY is set. The register probe
-at 0x03000000 is gone: reading it stops the SoC before USB, because the
-island is unclocked until the TZ powers it.
+adspbb=1 is the way out that does not need the DSP at all: the TDM pads are in
+the TLMM, which the AP owns, and the AW88261 pair already answers over
+bit-banged I2C. It measures the CPU's edge rate on SCK after muxing gpio121 to
+GPIO 16 mA and restores the peripheral function; a 48 kHz 64-bit frame needs
+6.144 M edges/s, so the number decides whether the pair can be driven by the
+CPU when the LPASS stays off.
 
 The rest is unchanged: RPMh batch on ACTIVE TCS 0 with the RSC done bit, a
 level resource takes the corner INDEX (cmd-db: lcx 7, lmx 5, cx 9, mx/mxc 8),
-rails and the AOP load_state repeated before auth.
-
-adspgu=1 reads what QHEE itself logged. The hypervisor formats every line into
-a 256-byte buffer at VA 0x236b14 (length at 0x236b10, console descriptor at
-0x236b08) inside its image, which is loaded at 0x80000000, and keeps a ring
-behind the descriptor's console object. Reading that page right after a failed auth was the only way to see the reason
-QHEE substituted 0x300047 for, because it replaces the TZ's status and never
-logs the TZ's value on the AP side. Measured 2026-12-01: the mapping succeeds
-and the first read stalls the worker for good, so the hypervisor's memory is
-not readable from the AP and the probe is a recorded dead end.
+rails and the AOP load_state repeated before auth, the inbound SMP2P item read
+after the auth whatever the status said, and adspshmb/adspshmid/adspshtp/
+adspshme/adspshmborder/adspsmc/adspshmem/adspmetagap/adspio/adspatpaddr/adspx/
+adspnoipcc/adspgu behind boot args.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
-@@ -99,6 +99,7 @@ extern void mondrian_audio_sample_pads(const char *when);
+@@ -66,6 +66,10 @@ extern void mondrian_audio_amp_stop(void);
+ extern void mondrian_audio_amp_report(const char *when);
+ extern void mondrian_audio_amp_diag(const char *when);
+ extern void mondrian_audio_sample_pads(const char *when);
++extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
++    uint32_t drive);
++extern void mondrian_tlmm_write(vm_offset_t page, uint32_t off,
++    uint32_t value);
+ 
+ #define ADSP_FW_PATH		"/private/var/vm/adsp.mbn"
+ #define ADSP_PAS_ID		1u
+@@ -99,6 +103,7 @@ extern void mondrian_audio_sample_pads(const char *when);
  #define ADSP_SMEM_SIZE		0x200000ULL
  #define ADSP_IPCC_BASE		0x0ed18000ULL
  #define ADSP_IPCC_SEND		0x0cu
@@ -68,7 +64,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  #define ADSP_IPCC_LPASS_SMP2P	((3u << 16) | 2u)
  #define ADSP_MUTEX_BASE		0x1f43000ULL
  #define ADSP_AOSS_BASE		0x0c300000ULL
-@@ -109,6 +110,7 @@ extern void mondrian_audio_sample_pads(const char *when);
+@@ -109,6 +114,7 @@ extern void mondrian_audio_sample_pads(const char *when);
  #define ADSP_SMP2P_ITEM_BYTES	(20u + 20u * 16u)
  #define ADSP_ITEM_OUT		429
  #define ADSP_ITEM_IN		443
@@ -76,7 +72,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  #define ADSP_ITEM_CRASH		423
  #define ADSP_SMP2P_READY	0x2u
  #define ADSP_SMP2P_FATAL	0x1u
-@@ -154,6 +156,24 @@ static int adsp_mapped;
+@@ -154,6 +160,24 @@ static int adsp_mapped;
  static struct adsp_phdr adsp_phdr[ADSP_MAX_PHDRS];
  static uint8_t adsp_bounce[ADSP_BOUNCE_BYTES];
  static int adsp_last_read = -999;
@@ -101,7 +97,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  static void
  adsp_log(const char *fmt, ...)
-@@ -200,6 +220,46 @@ adsp_carveout_va(uint32_t off)
+@@ -200,6 +224,46 @@ adsp_carveout_va(uint32_t off)
  	    (off % (uint32_t)ADSP_MAP_CHUNK);
  }
  
@@ -148,7 +144,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  static int
  adsp_fw_read(uint64_t offset, void *to, uint32_t length)
  {
-@@ -1305,7 +1365,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
+@@ -1305,7 +1369,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
  	adsp_log("pas %s arg0=0x%llx arg1=0x%llx arg2=0x%llx info=0x%x",
  	    name, (unsigned long long)args[0],
  	    (unsigned long long)args[1], (unsigned long long)args[2], info);
@@ -157,7 +153,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	    &transport, &result);
  	adsp_log("pas %s -> rc=%d transport=%d result=%lld", name, rc,
  	    transport, (long long)result);
-@@ -1399,29 +1459,33 @@ adsp_vote_rails(void)
+@@ -1399,29 +1463,33 @@ adsp_vote_rails(void)
  
  	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
  		uint32_t a = mondrian_cmd_db_addr(rails[r]);
@@ -206,7 +202,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  		n++;
  	}
  	if (n == 0) {
-@@ -1461,7 +1525,7 @@ adsp_pas_probe(const char *when)
+@@ -1461,7 +1529,7 @@ adsp_pas_probe(const char *when)
  			uint64_t args[3] = { ids[i], 0, 0 };
  			int32_t transport = -1;
  			int64_t result = -1;
@@ -215,7 +211,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  			    1, args, &transport, &result);
  
  			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
-@@ -1471,12 +1535,227 @@ adsp_pas_probe(const char *when)
+@@ -1471,12 +1539,227 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -439,12 +435,12 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	uint32_t data = 0, bytes = 0, pre = 0xffffffffu, ready;
 -	uint64_t args[3], meta_pa, start, hz;
 +	uint32_t shmb = 0, shmborder = 0, smc = 0, shme = 0, noipcc = 0;
-+	uint32_t gu = 0;
++	uint32_t gu = 0, bb = 0;
 +	uint64_t args[3], meta_pa, meta_bytes, start, hz;
  	vm_offset_t meta_va = 0;
  	kern_return_t kr;
  	ppnum_t pn;
-@@ -1485,6 +1764,30 @@ adsp_run(void)
+@@ -1485,6 +1768,30 @@ adsp_run(void)
  
  	adsp_log("worker start; waiting for %s (last read=%d)",
  	    ADSP_FW_PATH, adsp_last_read);
@@ -475,7 +471,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/*
  	 * The 2026-11-27 boot that authenticated loaded the image after the
  	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
-@@ -1510,9 +1813,10 @@ adsp_run(void)
+@@ -1510,9 +1817,10 @@ adsp_run(void)
  		return;
  	}
  	span = ((hi + 0xfffu) & ~0xfffu) - lo;
@@ -488,7 +484,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	if (!reloc) {
  		adsp_log("image is not relocatable; refusing to place it");
  		return;
-@@ -1539,6 +1843,20 @@ adsp_run(void)
+@@ -1539,6 +1847,20 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -509,7 +505,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1894,17 @@ adsp_run(void)
+@@ -1576,6 +1898,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -527,7 +523,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1927,48 @@ adsp_run(void)
+@@ -1598,6 +1931,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -576,7 +572,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +2016,102 @@ adsp_run(void)
+@@ -1645,6 +2020,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -679,7 +675,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +2119,22 @@ adsp_run(void)
+@@ -1652,12 +2123,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -702,7 +698,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2202,86 @@ adsp_run(void)
+@@ -1725,17 +2206,121 @@ adsp_run(void)
  			}
  		}
  	}
@@ -751,6 +747,41 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		 * the marker), so that page is not readable from the AP and
 +		 * this probe stays a dead end behind its argument.
 +		 */
++		/*
++		 * The LPASS cannot be powered, so the DSP cannot drive the
++		 * TDM line. The pads themselves are in the TLMM, which the
++		 * AP owns, and the amps are already reachable over bit-banged
++		 * I2C: adspbb=1 measures whether the CPU can clock SCK fast
++		 * enough to serve the pair without the DSP (48 kHz x 64 bits
++		 * needs 3.072 MHz, i.e. 6.144 M edges a second). The pad is
++		 * muxed back to the peripheral function afterwards.
++		 */
++		if (PE_parse_boot_argn("adspbb", &bb, sizeof(bb)) && bb != 0) {
++			vm_offset_t p = ml_io_map_unmappable(0x0f100000ULL +
++			    0x1000ULL * 121ULL, 0x1000, VM_WIMG_IO);
++			uint64_t t0, t1, hzb = ml_get_timebase();
++			uint32_t n;
++
++			adsp_log("bb: sck page -> 0x%lx", (unsigned long)p);
++			if (p != 0) {
++				mondrian_tlmm_write(p, 0,
++				    mondrian_tlmm_cfg(0, 0, 7));
++				t0 = mach_absolute_time();
++				for (n = 0; n < 100000; n++) {
++					mondrian_tlmm_write(p, 4, 1);
++					mondrian_tlmm_write(p, 4, 0);
++				}
++				t1 = mach_absolute_time();
++				adsp_log("bb: %u edges in %llu ticks at %llu Hz "
++				    "-> %llu edges/s", 2 * n,
++				    (unsigned long long)(t1 - t0),
++				    (unsigned long long)hzb,
++				    (unsigned long long)((uint64_t)2 * n * hzb /
++				    (t1 - t0)));
++				mondrian_tlmm_write(p, 0,
++				    mondrian_tlmm_cfg(1, 1, 3));
++			}
++		}
 +		if (PE_parse_boot_argn("adspgu", &gu, sizeof(gu)) && gu != 0) {
 +			vm_offset_t h = ml_io_map_unmappable(0x8036b000,
 +			    0x2000, VM_WIMG_IO);
