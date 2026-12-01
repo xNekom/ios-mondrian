@@ -185,6 +185,17 @@ step, while the clean image answers 0. A corrupted segment leaves
 the TZ call has to do - no bridged boot compares a hash, so that pair says
 nothing about the segments.
 
+**The CPU can clock the TDM line itself (measured 2026-12-01).** The three
+TDM pads live in the TLMM, not in the LPASS island, so they answer while the
+DSP is down: `adspbb=1` muxes sck (gpio121) to GPIO at 16 mA and toggles its
+`IN_OUT` bit in a loop, and the loop reaches **74.7 M edges/s** (200,000 edges
+in 1,071,015 ticks of the 400 MHz timebase). A 48 kHz frame of four 32-bit
+slots needs 6.144 MHz of bit clock, 12.3 M edges/s, so the CPU has about six
+times the headroom it needs to be the bit-clock master for the AW88261 pair.
+That is the DSP-free path to sound: the pads and the amps are reachable, and
+only the DSP's graph is missing. The cost is jitter (the loop is preemptible)
+and the frame has to be written by hand.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the
