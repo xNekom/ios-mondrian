@@ -42,21 +42,99 @@ rails and the AOP load_state repeated before auth, the inbound SMP2P item read
 after the auth whatever the status said, and adspshmb/adspshmid/adspshtp/
 adspshme/adspshmborder/adspsmc/adspshmem/adspmetagap/adspio/adspatpaddr/adspx/
 adspnoipcc/adspgu behind boot args.
+
+adspsoft=1 is the way out: the pads are the AP's TLMM pins and the pair is
+already prepared over bit-banged I2C, so `mondrian_audio_soft_start()` muxes
+sck/ws/data0 to GPIO 16 mA, starts a kernel thread that emits the frame the DSP
+used (four 32-bit slots at 48 kHz, WS high for slot 0, MSB first, one bit of
+delay) paced off cntvct, and the worker then powers the pair up against that
+clock and leaves a 1 kHz square at half scale for a second and a half. The
+frame is 6.144 MHz of bit clock and the measured loop reaches 74.7 M edges/s,
+so there is about six times the headroom; the cost is jitter, because the loop
+is preemptible. SYSST and the pad sampling report whether the pair is really
+switching. Measured 2026-12-01: the clock thread starts, the pair is prepared
+(2/2, ID 0x2113) and `amp start` answers ETIMEDOUT with SYSST 0x0020 - neither
+PLLS nor CLKS - so the pair does not see a valid bit clock yet. The worker now
+reports the pad's own edges while the clock runs and, when the four-slot frame
+does not lock the PLL, switches to two slots (3.072 MHz) and retries. That
+report returned sck high 0 edges 0 while the thread had already emitted 240
+frames, so the pad never moved: TLMM `GPIO_IN_OUT` reads the pin in bit 0 and
+drives it in **bit 1**, and the loop was writing 1 instead of 2. The pad
+self-test in the same file drives `2`, which is what made the difference
+visible.
+
+With the pad driven correctly the clock is real - `sck high 2055 edges 2069`
+over 4000 reads - but the pair's SYSST reads 0x0000, so the PLL still does not
+lock. Two differences from the vendor's own sequence remain and both are in
+this patch: the pair may hear the data1 pad rather than data0 (the live tree
+puts the speaker pair on the TDM data-out, and the probe's own comment says
+data1 is the pad to sample), so the frame now drives both; and the vendor
+writes the profile from the DAI start-up path with the bit clock already
+running, so a pair that will not lock is prepared again against the CPU's
+clock before the two-slot retry.
+
+The pair answers I2C, takes the profile with the clock up and still reports
+sysst 0x0000, so the missing piece is the PLL itself. Mainline
+`sound/soc/codecs/aw88261.c` carries `aw88261_dev_check_mode2_pll()` for
+exactly this: the CCO cannot always divide in bypass mode, so PLLCTRL1 (0x54)
+bit 14 (CCO_MUX) has to be switched to divided, polled, and switched back to
+bypass. This driver only ever did the mode1 poll, which is why the same pair
+that worked with the DSP's bit clock never locks against the CPU's. The mode2
+path is now ported verbatim, with the constants from `aw88261.h`.
+
+The mode2 path is now tried in both directions (the profile can ship either
+CCO mux) and always logs PLLCTRL1, because mainline's own helper only handles
+bypass -> divided and gives up when the part already sits in divided mode.
+
+The PLL finally has a real reference: the upstream fix "ASoC: codecs:
+aw88261: fix changing sample rate and bit width" programs the PLL and the
+interface from hw_params instead of trusting the profile, and it also corrects
+`AW88261_CCO_MUX_START_BIT` from 14 to **6** - vanilla mainline carried the
+AW88395's offset, so every CCO_MUX write this driver made touched the wrong
+field. With the corrected offset the pair is programmed for the frame the CPU
+emits (I2SCTRL1 0xe8 = 48 kHz, 64 fs, 32-bit slots, Philips I2S, BCKINV clear,
+CCO mux in bypass) and the clock starts at 64 fs, with the four-slot frame kept
+as the fallback.
+
+Measured 2026-12-01: with I2SCTRL1 0x00e8 written and read back and PLLCTRL1
+0x1748 (bit 6 already set, so already in bypass) the pair still answers
+sysst 0x0000, so either the part is not powered or the frame is not what it is
+programmed for. Two changes follow: the frame now carries the Philips I2S one
+bit clock of data delay (SYSCTRL's I2SMD is programmed for Philips, and the
+generator was emitting left-justified), and the start path reads SYSCTRL,
+SYSST, VBAT and PVDD back right after clearing PWDN, which says whether the
+pair is powered at all.
+
+Until now every amplifier experiment cost a build, because the sequence lives
+in the kernel and this port cannot load code at runtime. The ring now carries
+`tdm on|off|bits N` and `amp start|stop|rd ADDR REG|wr ADDR REG VALUE`, which
+reach the same functions through the bit-banged I2C, so the PLL and interface
+work becomes a line per experiment. Measured 2026-12-01 with the pair powered
+(sysctrl 0x73c2, vbat and pvdd 0x263 = about 3.6 V), I2SCTRL1 0x00e8 read back
+and PLLCTRL1 0x1748 (CCO mux already bypass): sysst still reads 0x0000, so the
+part sees the clock but never claims PLL or clock lock. The frame now follows
+Philips I2S (data one bit clock behind the word select), which is what I2SMD is
+programmed for.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
-@@ -66,6 +66,10 @@ extern void mondrian_audio_amp_stop(void);
+@@ -66,6 +66,15 @@ extern void mondrian_audio_amp_stop(void);
  extern void mondrian_audio_amp_report(const char *when);
  extern void mondrian_audio_amp_diag(const char *when);
  extern void mondrian_audio_sample_pads(const char *when);
++extern int mondrian_audio_soft_start(void);
++extern void mondrian_audio_soft_stop(void);
++extern void mondrian_audio_soft_report(const char *when);
++extern void mondrian_audio_soft_slots(uint32_t bits);
++extern int mondrian_audio_amp_reprepare(void);
 +extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
-+    uint32_t drive);
++    uint32_t drive, int output);
 +extern void mondrian_tlmm_write(vm_offset_t page, uint32_t off,
 +    uint32_t value);
  
  #define ADSP_FW_PATH		"/private/var/vm/adsp.mbn"
  #define ADSP_PAS_ID		1u
-@@ -99,6 +103,7 @@ extern void mondrian_audio_sample_pads(const char *when);
+@@ -99,6 +108,7 @@ extern void mondrian_audio_sample_pads(const char *when);
  #define ADSP_SMEM_SIZE		0x200000ULL
  #define ADSP_IPCC_BASE		0x0ed18000ULL
  #define ADSP_IPCC_SEND		0x0cu
@@ -64,7 +142,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  #define ADSP_IPCC_LPASS_SMP2P	((3u << 16) | 2u)
  #define ADSP_MUTEX_BASE		0x1f43000ULL
  #define ADSP_AOSS_BASE		0x0c300000ULL
-@@ -109,6 +114,7 @@ extern void mondrian_audio_sample_pads(const char *when);
+@@ -109,6 +119,7 @@ extern void mondrian_audio_sample_pads(const char *when);
  #define ADSP_SMP2P_ITEM_BYTES	(20u + 20u * 16u)
  #define ADSP_ITEM_OUT		429
  #define ADSP_ITEM_IN		443
@@ -72,7 +150,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  #define ADSP_ITEM_CRASH		423
  #define ADSP_SMP2P_READY	0x2u
  #define ADSP_SMP2P_FATAL	0x1u
-@@ -154,6 +160,24 @@ static int adsp_mapped;
+@@ -154,6 +165,24 @@ static int adsp_mapped;
  static struct adsp_phdr adsp_phdr[ADSP_MAX_PHDRS];
  static uint8_t adsp_bounce[ADSP_BOUNCE_BYTES];
  static int adsp_last_read = -999;
@@ -97,7 +175,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  static void
  adsp_log(const char *fmt, ...)
-@@ -200,6 +224,46 @@ adsp_carveout_va(uint32_t off)
+@@ -200,6 +229,46 @@ adsp_carveout_va(uint32_t off)
  	    (off % (uint32_t)ADSP_MAP_CHUNK);
  }
  
@@ -144,7 +222,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  static int
  adsp_fw_read(uint64_t offset, void *to, uint32_t length)
  {
-@@ -1305,7 +1369,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
+@@ -1305,7 +1374,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
  	adsp_log("pas %s arg0=0x%llx arg1=0x%llx arg2=0x%llx info=0x%x",
  	    name, (unsigned long long)args[0],
  	    (unsigned long long)args[1], (unsigned long long)args[2], info);
@@ -153,7 +231,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	    &transport, &result);
  	adsp_log("pas %s -> rc=%d transport=%d result=%lld", name, rc,
  	    transport, (long long)result);
-@@ -1399,29 +1463,33 @@ adsp_vote_rails(void)
+@@ -1399,29 +1468,33 @@ adsp_vote_rails(void)
  
  	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
  		uint32_t a = mondrian_cmd_db_addr(rails[r]);
@@ -202,7 +280,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  		n++;
  	}
  	if (n == 0) {
-@@ -1461,7 +1529,7 @@ adsp_pas_probe(const char *when)
+@@ -1461,7 +1534,7 @@ adsp_pas_probe(const char *when)
  			uint64_t args[3] = { ids[i], 0, 0 };
  			int32_t transport = -1;
  			int64_t result = -1;
@@ -211,7 +289,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  			    1, args, &transport, &result);
  
  			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
-@@ -1471,12 +1539,227 @@ adsp_pas_probe(const char *when)
+@@ -1471,12 +1544,227 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -435,12 +513,12 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	uint32_t data = 0, bytes = 0, pre = 0xffffffffu, ready;
 -	uint64_t args[3], meta_pa, start, hz;
 +	uint32_t shmb = 0, shmborder = 0, smc = 0, shme = 0, noipcc = 0;
-+	uint32_t gu = 0, bb = 0;
++	uint32_t gu = 0, bb = 0, soft = 0;
 +	uint64_t args[3], meta_pa, meta_bytes, start, hz;
  	vm_offset_t meta_va = 0;
  	kern_return_t kr;
  	ppnum_t pn;
-@@ -1485,6 +1768,30 @@ adsp_run(void)
+@@ -1485,6 +1773,30 @@ adsp_run(void)
  
  	adsp_log("worker start; waiting for %s (last read=%d)",
  	    ADSP_FW_PATH, adsp_last_read);
@@ -471,7 +549,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/*
  	 * The 2026-11-27 boot that authenticated loaded the image after the
  	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
-@@ -1510,9 +1817,10 @@ adsp_run(void)
+@@ -1510,9 +1822,10 @@ adsp_run(void)
  		return;
  	}
  	span = ((hi + 0xfffu) & ~0xfffu) - lo;
@@ -484,7 +562,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	if (!reloc) {
  		adsp_log("image is not relocatable; refusing to place it");
  		return;
-@@ -1539,6 +1847,20 @@ adsp_run(void)
+@@ -1539,6 +1852,20 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -505,7 +583,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1898,17 @@ adsp_run(void)
+@@ -1576,6 +1903,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -523,7 +601,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1931,48 @@ adsp_run(void)
+@@ -1598,6 +1936,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -572,7 +650,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +2020,102 @@ adsp_run(void)
+@@ -1645,6 +2025,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -675,7 +753,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +2123,22 @@ adsp_run(void)
+@@ -1652,12 +2128,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -698,7 +776,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2206,121 @@ adsp_run(void)
+@@ -1725,17 +2211,171 @@ adsp_run(void)
  			}
  		}
  	}
@@ -736,6 +814,56 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		adsp_log("after auth: inbound item %u %s0x%x", ADSP_ITEM_IN,
 +		    have_post ? "" : "missing/", post);
 +		/*
++		 * The DSP cannot be started (docs/ADSP_BRINGUP.md), so drive
++		 * the TDM line from the CPU: the pads are the AP's TLMM pins
++		 * and the pair is already prepared over bit-banged I2C.
++		 * adspsoft=1 clocks the line, powers the pair up against that
++		 * clock and leaves a 1 kHz tone running for a second and a
++		 * half, then reports SYSST and samples the pads, which is how
++		 * the 2026-11-27 tone was proven without ears.
++		 */
++		if (PE_parse_boot_argn("adspsoft", &soft, sizeof(soft)) &&
++		    soft != 0) {
++			int rc2;
++
++			adsp_log("adspsoft: CPU-clocked TDM, no DSP");
++			rc2 = mondrian_audio_soft_start();
++			adsp_log("adspsoft: clock -> %d", rc2);
++			if (rc2 == 0) {
++				/* 64 fs at 48 kHz is what I2SCTRL1 is set for. */
++				mondrian_audio_soft_slots(64);
++				delay(100000);
++				mondrian_audio_soft_report("clock only");
++				rc2 = mondrian_audio_amp_start();
++				adsp_log("adspsoft: amp start -> %d", rc2);
++				if (rc2 != 0) {
++					/* The vendor writes the profile with the
++					 * clock running; do the same and retry. */
++					adsp_log("adspsoft: re-preparing with "
++					    "the clock up -> %d",
++					    mondrian_audio_amp_reprepare());
++					delay(20000);
++					rc2 = mondrian_audio_amp_start();
++					adsp_log("adspsoft: amp start again "
++					    "-> %d", rc2);
++				}
++				if (rc2 != 0) {
++					/* Try the four-slot TDM frame instead. */
++					mondrian_audio_soft_slots(128);
++					delay(50000);
++					(void)mondrian_audio_amp_reprepare();
++					delay(20000);
++					rc2 = mondrian_audio_amp_start();
++					adsp_log("adspsoft: amp start (2 slots) "
++					    "-> %d", rc2);
++				}
++				delay(1500000);
++				mondrian_audio_soft_report("tone");
++				mondrian_audio_amp_report("softtdm");
++				mondrian_audio_sample_pads("softtdm");
++			}
++		}
++		/*
 +		 * QHEE's own console keeps the last line it formatted in a
 +		 * 256-byte buffer at VA 0x236b14 (length at 0x236b10, the
 +		 * console descriptor pointer at 0x236b08), inside the
@@ -765,10 +893,10 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +			adsp_log("bb: sck page -> 0x%lx", (unsigned long)p);
 +			if (p != 0) {
 +				mondrian_tlmm_write(p, 0,
-+				    mondrian_tlmm_cfg(0, 0, 7));
++				    mondrian_tlmm_cfg(0, 0, 7, 1));
 +				t0 = mach_absolute_time();
 +				for (n = 0; n < 100000; n++) {
-+					mondrian_tlmm_write(p, 4, 1);
++					mondrian_tlmm_write(p, 4, 2);
 +					mondrian_tlmm_write(p, 4, 0);
 +				}
 +				t1 = mach_absolute_time();
@@ -779,7 +907,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +				    (unsigned long long)((uint64_t)2 * n * hzb /
 +				    (t1 - t0)));
 +				mondrian_tlmm_write(p, 0,
-+				    mondrian_tlmm_cfg(1, 1, 3));
++				    mondrian_tlmm_cfg(1, 1, 3, 0));
 +			}
 +		}
 +		if (PE_parse_boot_argn("adspgu", &gu, sizeof(gu)) && gu != 0) {
@@ -825,3 +953,555 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	ready = adsp_wait_ready();
  	hz = ml_get_timebase();
  	adsp_log("ready=0x%x after %llu ms%s", ready,
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -88,6 +88,7 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+ #define AUDIO_AW88261_ANASTA3		0x2a
+ #define AUDIO_AW88261_TESTDET		0x2b
+ #define AUDIO_AW88261_VSNTM1		0x50
++#define AUDIO_AW88261_PLLCTRL1		0x54
+ #define AUDIO_AW88261_EFRH4		0x78
+ #define AUDIO_AW88261_EFRH3		0x79
+ #define AUDIO_AW88261_EFRL4		0x7c
+@@ -107,6 +108,18 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+ #define AUDIO_AW_SYSST_SWS		(1U << 8)
+ #define AUDIO_AW_SYSST_SWITCHING	(AUDIO_AW_SYSST_BSTS | AUDIO_AW_SYSST_SWS)
+ #define AUDIO_AW_SYSST_FAULTS		0xc86aU
++/*
++ * aw88261.h: the CCO mux is PLLCTRL1 bit 6. Vanilla mainline had 14 there,
++ * copied from the AW88395; the fix that makes this part program its PLL from
++ * hw_params ("ASoC: codecs: aw88261: fix changing sample rate and bit width")
++ * corrects it. CCO_MUX is 0 (divided) for 8/16/32 kHz and 1 (bypass) above.
++ */
++#define AUDIO_AW88261_I2SCTRL1		0x06
++#define AUDIO_AW_CCO_MUX		(1U << 6)
++#define AUDIO_AW_BCKINV			(1U << 4)
++/* I2SCTRL1: I2SSR [3:0] 48 kHz, I2SBCK [5:4] 64 fs, I2SFS [7:6] 32 bits,
++ * I2SMD [9:8] Philips standard. */
++#define AUDIO_AW_I2SCTRL1_48K_32B_64FS	0x00e8U
+ 
+ /* aw88261.h: AW88261_MUTE_VOL (90 dB) and the 6 dB / eighths-of-a-dB step. */
+ #define AUDIO_AW_VOLUME_MUTE		(90U * 8U)
+@@ -887,6 +900,20 @@ audio_amp_start_one(struct audio_amp *a)
+ 		return EIO;
+ 	}
+ 	delay(2000);
++	{
++		uint16_t ctrl = 0, vb = 0, pv = 0;
++
++		(void)audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSCTRL,
++		    &ctrl, &why);
++		(void)audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
++		    &status, &why);
++		(void)audio_amp_read(&audio_bus, a, AUDIO_AW88261_VBAT, &vb,
++		    &why);
++		(void)audio_amp_read(&audio_bus, a, AUDIO_AW88261_PVDD, &pv,
++		    &why);
++		audio_log("%s: after pwdn clear sysctrl 0x%04x sysst 0x%04x "
++		    "vbat 0x%03x pvdd 0x%03x", a->where, ctrl, status, vb, pv);
++	}
+ 	for (tries = 0; tries < AUDIO_AW_PLL_TRIES; tries++) {
+ 		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
+ 		    &status, &why) != 0) {
+@@ -898,6 +925,44 @@ audio_amp_start_one(struct audio_amp *a)
+ 		}
+ 		delay(2000);
+ 	}
++	if (tries == AUDIO_AW_PLL_TRIES) {
++		/*
++		 * The profile alone is not enough: the PLL and the interface
++		 * have to be programmed for the frame that is actually on the
++		 * wire, which is what the upstream "fix changing sample rate
++		 * and bit width" patch does in hw_params/set_fmt. Ours is
++		 * 48 kHz, 32-bit slots, 64 fs, Philips I2S, bit clock not
++		 * inverted, and the CCO mux in bypass.
++		 */
++		uint16_t pll = 0, ctrl1 = 0;
++
++		audio_log("%s: mode1 failed (sysst 0x%04x), programming the "
++		    "interface for 48 kHz/32-bit/64 fs/I2S", a->where, status);
++		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
++		    AUDIO_AW_I2SCTRL1_48K_32B_64FS, &why);
++		(void)audio_amp_sysctrl(a, AUDIO_AW_BCKINV, 0, &why);
++		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_PLLCTRL1,
++		    &pll, &why) == 0) {
++			pll = (uint16_t)(pll | AUDIO_AW_CCO_MUX);
++			(void)audio_amp_write(&audio_bus, a,
++			    AUDIO_AW88261_PLLCTRL1, pll, &why);
++		}
++		(void)audio_amp_read(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
++		    &ctrl1, &why);
++		audio_log("%s: i2sctrl1 0x%04x pllctrl1 0x%04x", a->where,
++		    ctrl1, pll);
++		for (tries = 0; tries < AUDIO_AW_PLL_TRIES; tries++) {
++			if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
++			    &status, &why) != 0) {
++				return EIO;
++			}
++			if ((status & AUDIO_AW_SYSST_PLL_CHECK) ==
++			    AUDIO_AW_SYSST_PLL_CHECK) {
++				break;
++			}
++			delay(2000);
++		}
++	}
+ 	audio_log("%s: status 0x%04x, PLL %s", a->where, status,
+ 	    tries < AUDIO_AW_PLL_TRIES ? "locked to the bit clock" :
+ 	    "did not lock: no bit clock?");
+@@ -1393,7 +1458,332 @@ mondrian_audio_probe_start(void)
+ 	audio_log("worker started, mode %u", enabled);
+ }
+ 
++/*
++ * The DSP-free path. The LPASS stays off (docs/ADSP_BRINGUP.md), so the
++ * MI2S2 controller inside the island cannot clock the pads; but the pads
++ * themselves are the AP's TLMM pins and the pair is already prepared over
++ * bit-banged I2C, so the CPU can be the bit-clock master. Measured
++ * 2026-12-01: a loop writing the pad's IN_OUT bit reaches 74.7 M edges/s,
++ * and a 48 kHz frame of four 32-bit slots needs 6.144 MHz of bit clock
++ * (12.3 M edges/s), so there is about six times the headroom.
++ *
++ * The frame is the one the DSP used: four slots of 32 bits, WS high for
++ * the first slot, data MSB first, one bit clock of delay. The tone is a
++ * 1 kHz square at half scale, which is the 2026-11-27 milestone.
++ */
++#define AUDIO_SOFT_BCLK_HZ	6144000u	/* 48 kHz x 4 slots x 32 bits */
++#define AUDIO_SOFT_BITS		128u
++#define AUDIO_SOFT_HALF_TICKS	32u		/* 400 MHz / 12.288 MHz */
++#define AUDIO_SOFT_HALF_FRAC	141u		/* 0.55 in 1/256 */
++
++static vm_offset_t audio_soft_sck, audio_soft_ws, audio_soft_data;
++static vm_offset_t audio_soft_data1;
++static volatile uint32_t audio_soft_run;
++static uint64_t audio_soft_next;
++static uint32_t audio_soft_frac;
++static volatile uint64_t audio_soft_frames;
++/* Per-frame bits: four 32-bit slots is the DSP's frame, two is plain I2S. */
++static uint32_t audio_soft_bits = AUDIO_SOFT_BITS;
++static uint32_t audio_soft_half = AUDIO_SOFT_HALF_TICKS;
++static uint32_t audio_soft_frac_inc = AUDIO_SOFT_HALF_FRAC;
++
++/*
++ * The amp's PLL divides the bit clock, so the frame width is also the clock
++ * rate the pair sees: four 32-bit slots is 6.144 MHz, two is 3.072 MHz.
++ */
++void
++mondrian_audio_soft_slots(uint32_t bits)
++{
++	uint32_t den, num;
++
++	if (bits != 64u && bits != 128u) {
++		return;
++	}
++	audio_soft_bits = bits;
++	num = audio_timebase_hz;
++	den = 96000u * bits;
++	if (den == 0) {
++		return;
++	}
++	audio_soft_half = num / den;
++	audio_soft_frac_inc = ((num % den) << 8) / den;
++	audio_log("softtdm: %u bits/frame, %u Hz bit clock", bits,
++	    48000u * bits);
++	mondrian_log_flush_now();
++}
++
++static void
++audio_soft_wait_half(void)
++{
++	uint64_t now;
++
++	audio_soft_next += audio_soft_half;
++	audio_soft_frac += audio_soft_frac_inc;
++	if (audio_soft_frac >= 256u) {
++		audio_soft_frac -= 256u;
++		audio_soft_next++;
++	}
++	do {
++		__asm__ volatile("isb" ::: "memory");
++		__asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
++	} while (now < audio_soft_next);
++}
++
++static void
++audio_soft_frame(uint32_t left, uint32_t right)
++{
++	uint32_t bit;
++
++	for (bit = 0; bit < audio_soft_bits; bit++) {
++		uint32_t v = 0;
++
++		/*
++		 * Philips I2S delays the data one bit clock behind the word
++		 * select edge, and I2SMD is programmed for Philips.
++		 */
++		if (bit >= 1u && bit < 33u) {
++			v = (left >> (32u - bit)) & 1u;
++		} else if (bit >= 33u && bit < 65u) {
++			v = (right >> (64u - bit)) & 1u;
++		}
++		/*
++		 * TLMM GPIO_IN_OUT: bit 0 is the level read back, bit 1 is
++		 * the level driven. Writing 1 leaves the pad low, which is
++		 * why the first attempt measured no edges at all.
++		 */
++		*(volatile uint32_t *)(audio_soft_data +
++		    AUDIO_TLMM_IN_OUT) = v ? 2u : 0u;
++		if (audio_soft_data1 != 0) {
++			*(volatile uint32_t *)(audio_soft_data1 +
++			    AUDIO_TLMM_IN_OUT) = v ? 2u : 0u;
++		}
++		*(volatile uint32_t *)(audio_soft_ws +
++		    AUDIO_TLMM_IN_OUT) = bit < 32u ? 2u : 0u;
++		*(volatile uint32_t *)(audio_soft_sck +
++		    AUDIO_TLMM_IN_OUT) = 0;
++		audio_soft_wait_half();
++		*(volatile uint32_t *)(audio_soft_sck +
++		    AUDIO_TLMM_IN_OUT) = 2u;
++		audio_soft_wait_half();
++	}
++}
++
++static void
++audio_soft_thread(void *arg __unused, wait_result_t wr __unused)
++{
++	uint32_t f = 0;
++
++	__asm__ volatile("isb" ::: "memory");
++	__asm__ volatile("mrs %0, cntvct_el0" : "=r"(audio_soft_next));
++	while (audio_soft_run) {
++		uint32_t l = ((f / 24u) & 1u) ? 0x4000u : 0xc000u;
++		uint32_t r = l;
++
++		f++;
++		audio_soft_frame(l << 16, r << 16);
++		audio_soft_frames++;
++	}
++	(void)thread_terminate(current_thread());
++	(void)thread_block(THREAD_CONTINUE_NULL);
++}
++
++int
++mondrian_audio_soft_start(void)
++{
++	thread_t thread;
++	kern_return_t kr;
++	int wait;
++
++	if (audio_soft_run != 0) {
++		return 0;
++	}
++	if (audio_probe_mode < AUDIO_MODE_PREPARE) {
++		return ENOENT;
++	}
++	/* The probe thread muxes the pads last; wait for it before taking them. */
++	for (wait = 0; wait < 30000; wait += 10) {
++		if (__atomic_load_n(&audio_amps_done, __ATOMIC_ACQUIRE)) {
++			break;
++		}
++		delay(10000);
++	}
++	if (!__atomic_load_n(&audio_amps_prepared, __ATOMIC_ACQUIRE)) {
++		return EAGAIN;
++	}
++	audio_soft_sck = audio_bus.sck;
++	audio_soft_ws = audio_bus.ws;
++	audio_soft_data = audio_bus.data0;
++	audio_soft_data1 = audio_bus.data1;
++	if (audio_soft_sck == 0 || audio_soft_ws == 0 || audio_soft_data == 0) {
++		return ENXIO;
++	}
++	mondrian_tlmm_write(audio_soft_sck, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(AUDIO_TLMM_FUNC_GPIO, AUDIO_TLMM_PULL_NONE,
++	    AUDIO_TLMM_DRIVE_16MA, 1));
++	mondrian_tlmm_write(audio_soft_ws, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(AUDIO_TLMM_FUNC_GPIO, AUDIO_TLMM_PULL_NONE,
++	    AUDIO_TLMM_DRIVE_16MA, 1));
++	mondrian_tlmm_write(audio_soft_data, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(AUDIO_TLMM_FUNC_GPIO, AUDIO_TLMM_PULL_NONE,
++	    AUDIO_TLMM_DRIVE_16MA, 1));
++	if (audio_soft_data1 != 0) {
++		mondrian_tlmm_write(audio_soft_data1, AUDIO_TLMM_CFG,
++		    mondrian_tlmm_cfg(AUDIO_TLMM_FUNC_GPIO,
++		    AUDIO_TLMM_PULL_NONE, AUDIO_TLMM_DRIVE_16MA, 1));
++	}
++	mondrian_tlmm_write(audio_soft_sck, AUDIO_TLMM_IN_OUT, 0);
++	mondrian_tlmm_write(audio_soft_ws, AUDIO_TLMM_IN_OUT, 0);
++	mondrian_tlmm_write(audio_soft_data, AUDIO_TLMM_IN_OUT, 0);
++	audio_soft_frames = 0;
++	audio_soft_run = 1;
++	kr = kernel_thread_start(audio_soft_thread, NULL, &thread);
++	if (kr != KERN_SUCCESS) {
++		audio_soft_run = 0;
++		return ENOMEM;
++	}
++	thread_deallocate(thread);
++	audio_log("softtdm: %u Hz bit clock on sck/ws/data0, thread up",
++	    AUDIO_SOFT_BCLK_HZ);
++	mondrian_log_flush_now();
++	return 0;
++}
++
++/*
++ * The vendor driver writes the profile from the DAI's start-up path, i.e. with
++ * the bit clock already running. The probe here prepares the pair with no
++ * clock, so a pair whose PLL will not lock is prepared again once the CPU's
++ * clock is up.
++ */
++/*
++ * One amplifier register, for the ring's "amp rd"/"amp wr" so the pair can be
++ * poked from the host without rebuilding the kernel: the PLL/interface
++ * experiments are register sequences, and each one used to cost a build.
++ */
++int
++mondrian_audio_amp_reg(uint32_t addr, uint32_t reg, int write, uint32_t value,
++    uint32_t *out)
++{
++	struct audio_amp *a = NULL;
++	const char *why = "bus not idle";
++	uint16_t v = (uint16_t)value;
++	unsigned i;
++
++	for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
++		if (audio_amps[i].addr == (uint8_t)addr) {
++			a = &audio_amps[i];
++			break;
++		}
++	}
++	if (a == NULL) {
++		return ENOENT;
++	}
++	if (write) {
++		return audio_amp_write(&audio_bus, a, (uint8_t)reg, v, &why) ==
++		    0 ? 0 : EIO;
++	}
++	if (audio_amp_read(&audio_bus, a, (uint8_t)reg, &v, &why) != 0) {
++		return EIO;
++	}
++	if (out != NULL) {
++		*out = v;
++	}
++	return 0;
++}
++
++int
++mondrian_audio_amp_reprepare(void)
++{
++	unsigned i, ok = 0;
++
++	for (i = 0; i < AUDIO_ARRAY_SIZE(audio_amps); i++) {
++		if (audio_amp_prepare(&audio_bus, &audio_amps[i]) == 0) {
++			ok++;
++		}
++	}
++	audio_log("reprepare: %u/2 with the bit clock running", ok);
++	mondrian_log_flush_now();
++	return ok == AUDIO_ARRAY_SIZE(audio_amps) ? 0 : EIO;
++}
++
++void
++mondrian_audio_soft_report(const char *when)
++{
++	uint32_t i, sck_high = 0, ws_high = 0, data_high = 0;
++	uint32_t sck_edges = 0, frames = 0;
++	int last = -1, last_ws = -1;
++
++	if (audio_soft_run == 0) {
++		audio_log("softtdm %s: not running", when);
++		return;
++	}
++	for (i = 0; i < 4000; i++) {
++		int sck = audio_pin_level(audio_soft_sck);
++		int ws = audio_pin_level(audio_soft_ws);
++
++		sck_high += (uint32_t)sck;
++		ws_high += (uint32_t)ws;
++		data_high += (uint32_t)audio_pin_level(audio_soft_data);
++		if (last >= 0 && sck != last) {
++			sck_edges++;
++		}
++		if (last_ws > 0 && ws == 0) {
++			frames++;
++		}
++		last = sck;
++		last_ws = ws;
++	}
++	audio_log("softtdm %s: over %u reads sck high %u edges %u, ws high "
++	    "%u frames %u, data high %u, %llu frames emitted", when, i,
++	    sck_high, sck_edges, ws_high, frames, data_high,
++	    (unsigned long long)audio_soft_frames);
++	mondrian_log_flush_now();
++}
++
++void
++mondrian_audio_soft_stop(void)
++{
++	audio_soft_run = 0;
++	delay(1000);
++	audio_log("softtdm: stopped after %llu frames",
++	    (unsigned long long)audio_soft_frames);
++	mondrian_log_flush_now();
++}
++
+ #else /* !MONDRIAN */
++int
++mondrian_audio_soft_start(void)
++{
++	return ENXIO;
++}
++
++void
++mondrian_audio_soft_stop(void)
++{
++}
++
++void
++mondrian_audio_soft_report(const char *when __unused)
++{
++}
++
++void
++mondrian_audio_soft_slots(uint32_t bits __unused)
++{
++}
++
++int
++mondrian_audio_amp_reprepare(void)
++{
++	return ENXIO;
++}
++
++int
++mondrian_audio_amp_reg(uint32_t addr __unused, uint32_t reg __unused,
++    int write __unused, uint32_t value __unused, uint32_t *out __unused)
++{
++	return ENXIO;
++}
++
+ 
+ void
+ mondrian_audio_probe_start(void)
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -64,6 +64,14 @@ extern int hz;
+ extern int mondrian_root_write(const char *path, const void *data, unsigned len);
+ extern void mondrian_fb_set_brightness(uint32_t level, uint32_t fmt, uint32_t cmd);
+ extern int mondrian_fb_dcs(uint32_t cmd, const uint8_t *params, uint32_t n);
++/* mondrian_audio_probe.c: the DSP-free path, driven from the ring. */
++extern int mondrian_audio_soft_start(void);
++extern void mondrian_audio_soft_stop(void);
++extern void mondrian_audio_soft_slots(uint32_t bits);
++extern int mondrian_audio_amp_start(void);
++extern void mondrian_audio_amp_stop(void);
++extern int mondrian_audio_amp_reg(uint32_t addr, uint32_t reg, int write,
++    uint32_t value, uint32_t *out);
+ void mondrian_usb_probe(void);
+ static void mondrian_usb_gadget_start(vm_offset_t dwc);
+ 
+@@ -1890,6 +1898,93 @@ ud_cmd_num(const char *p, uint32_t *out)
+ 	return p;
+ }
+ 
++/*
++ * "amp start|stop" and "amp rd|wr ADDR REG [VALUE]" reach the AW88261 pair
++ * through the bit-banged I2C in mondrian_audio_probe.c. The PLL and interface
++ * work is a sequence of register writes, so driving it from the ring turns
++ * each experiment into a line instead of a kernel build and a RAM boot.
++ */
++static void
++ud_cmd_amp(struct ud_socket *so, struct sockaddr_in *to, const char *cmd)
++{
++	const char *p;
++	uint32_t a = 0, r = 0, v = 0, out = 0;
++	char line[80];
++	int rc = 0;
++
++	if (strcmp(cmd, "amp start") == 0) {
++		rc = mondrian_audio_amp_start();
++		snprintf(line, sizeof line, "amp start %d\n", rc);
++	} else if (strcmp(cmd, "amp stop") == 0) {
++		mondrian_audio_amp_stop();
++		snprintf(line, sizeof line, "amp stop\n");
++	} else if (strncmp(cmd, "amp rd ", 7) == 0) {
++		p = ud_cmd_num(cmd + 7, &a);
++		if (p != NULL) {
++			p = ud_cmd_num(p, &r);
++		}
++		if (p == NULL) {
++			ud_cmd_send(so, to, "usage\n", 6);
++			return;
++		}
++		rc = mondrian_audio_amp_reg(a, r, 0, 0, &out);
++		if (rc != 0) {
++			snprintf(line, sizeof line, "amp rd 0x%x 0x%x err %d\n",
++			    a, r, rc);
++		} else {
++			snprintf(line, sizeof line,
++			    "amp rd 0x%x 0x%x = 0x%04x\n", a, r, out);
++		}
++	} else if (strncmp(cmd, "amp wr ", 7) == 0) {
++		p = ud_cmd_num(cmd + 7, &a);
++		if (p != NULL) {
++			p = ud_cmd_num(p, &r);
++		}
++		if (p != NULL) {
++			p = ud_cmd_num(p, &v);
++		}
++		if (p == NULL) {
++			ud_cmd_send(so, to, "usage\n", 6);
++			return;
++		}
++		rc = mondrian_audio_amp_reg(a, r, 1, v, NULL);
++		snprintf(line, sizeof line, "amp wr 0x%x 0x%x <- 0x%x : %d\n",
++		    a, r, v, rc);
++	} else {
++		ud_cmd_send(so, to, "usage\n", 6);
++		return;
++	}
++	ud_cmd_send(so, to, line, strlen(line));
++}
++
++/*
++ * "tdm on|off" and "tdm bits N" start, stop or re-time the CPU's bit clock on
++ * sck/ws/data0/1 (mondrian_audio_probe.c).
++ */
++static void
++ud_cmd_tdm(struct ud_socket *so, struct sockaddr_in *to, const char *cmd)
++{
++	uint32_t bits = 0;
++	const char *p;
++	char line[64];
++	int rc;
++
++	if (strncmp(cmd, "tdm off", 7) == 0) {
++		mondrian_audio_soft_stop();
++		ud_cmd_send(so, to, "tdm off\n", 8);
++		return;
++	}
++	if (strncmp(cmd, "tdm bits ", 9) == 0) {
++		p = ud_cmd_num(cmd + 9, &bits);
++		if (p != NULL) {
++			mondrian_audio_soft_slots(bits);
++		}
++	}
++	rc = mondrian_audio_soft_start();
++	snprintf(line, sizeof line, "tdm start %d\n", rc);
++	ud_cmd_send(so, to, line, strlen(line));
++}
++
+ /*
+  * "sa [SID [CHAN [DIV]]]" runs one VADC conversion: sid 3 (PM8350B), chan
+  * 0x8f (vbat_sns) and div 3 when a field is left out, so plain "sa" reads
+@@ -2893,6 +2988,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+ 			} else if (strcmp(cmd, "gpuperf") == 0 ||
+ 			    strncmp(cmd, "gpuperf ", 8) == 0) {
+ 				ud_cmd_gpuperf(so, peer, cmd);
++			} else if (strncmp(cmd, "amp ", 4) == 0) {
++				ud_cmd_amp(so, peer, cmd);
++			} else if (strncmp(cmd, "tdm", 3) == 0) {
++				ud_cmd_tdm(so, peer, cmd);
+ 			} else if (strcmp(cmd, "gpustat") == 0) {
+ 				ud_cmd_gpustat(so, peer, cmd);
+ 			} else if (strcmp(cmd, "temp") == 0) {
