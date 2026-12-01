@@ -271,9 +271,12 @@ settled (`MONDRIAN UI: sample …` lines). In order of contribution:
    FadePeriod}` it is given onto the same DCS packet through
    `mondrian_fb_set_brightness`; `mondrianbacklight=0` leaves it out. The ABI
    is ios-apollo `0154` (MIT) / ios-sailfish `0168`. Measured 2026-12-01: the
-   boot logs `MONDRIAN BL: AppleARMBacklight published at 127 of 255` and the
-   DCS write follows the same path the ring's `bl` uses (`sent rc 0 ack 0`).
-   TODO: a hand on the slider; the publication is what the log proves.
+   boot logs `AppleARMBacklight published at 127 of 255`, and locking and
+   waking the phone makes CoreBrightness drive it without any ring command -
+   `CoreBrightness sets brightness 128`, `0`, `128 of 255` - with the DCS write
+   answering `sent rc 0 ack 0` on the same path `bl` uses. The slider therefore
+   has a working device behind it; what is left is a hand on it to confirm the
+   panel follows.
    The MDSS/DSI driver would also stop the 120 Hz timer and the full-canvas
    rescale (`docs/MONDIAN_PORT.md` §3).
 3. **The EPSS rows are no longer pinned** (`0299`): `cpufreq=2` runs a
