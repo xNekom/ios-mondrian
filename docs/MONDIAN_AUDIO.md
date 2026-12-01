@@ -207,10 +207,23 @@ is alive: `amp rd 0x34 0x01` answers, `sysctrl 0x73c2` shows PWDN cleared,
 `vbat`/`pvdd` read `0x263` (about 3.6 V), and stopping the clock flips SYSST to
 `0x0020` (NOCLKS), so the part does see the frame. What it never does is lock
 its PLL: SYSST stays `0x0000` with `I2SCTRL1 0x00e8` (48 kHz, 64 fs, 32-bit,
-Philips I2S), CCO mux bypass and every BCKINV/I2SMD/32-64 fs variant. The
-missing piece is the PLL divider pair `PLLCTRL2`/`PLLCTRL3` (`0x55`/`0x56`), which
-the profile carries as `0x0202`/`0x3800` and which the vendor's own driver
-computes per sample rate; that computation is what to recover next.
+Philips I2S), CCO mux bypass and every BCKINV/I2SMD/32-64 fs variant. The vendor's own tree names the frame the pair is wired for: every
+`qcom,msm-dai-tdm-*` node declares `qcom,msm-cpudai-tdm-clk-rate = 0x177000`
+(1.536 MHz = 32 fs at 48 kHz), `sync-mode = 1` (a one-bit pulse),
+`invert-sync = 1`, `data-delay = 1` and `clk-internal = 1`, so the port was
+driving the wrong frame all along; the generator now accepts a 32-bit frame
+and a live word-select pulse width/polarity (`tdm ws HIGH INVERT`). The profile
+also carries the pair's real `I2SCTRL1` (`0x34e8`/`0x38e8`, whose bits 10, 12
+and 13 the port had been clearing by writing the register whole) and
+`SYSCTRL = 0x32c0`. Restoring both still leaves `SYSST` at `0x0000`: about two
+hundred live combinations - 32/64/128-bit frames, word-select pulses from one
+to the full half frame in both polarities, 32/48/64 fs, 16/20/24/32-bit words,
+Philips/MSB/LSB justification, both bit-clock polarities and the profile's own
+values - never raise `PLLS` or `CLKS`, so what is missing is the PLL itself, not
+the frame. The chip's PLL section (the divider/enable semantics behind
+`PLLCTRL1..3`) is the one thing these sources do not give: the vendor driver
+only reads them from the profile, the upstream Linux driver only corrects the
+CCO mux, and Awinic's product page no longer serves the datasheet.
 
 ## GLINK and GPR
 
