@@ -156,6 +156,19 @@ the same init/mem/auth sequence (`mondrian_venus.c`), so the image
 verification and the PAS framework work: what is specific to PAS1 is the
 LPASS power-on or its descriptor state.
 
+The 2026 generic PAS service explains the next gate: before `auth_and_reset`
+it creates a shared-memory bridge over the firmware memory
+(`qcom_tzmem_shm_bridge_create`, SCM `SVC_MP 0x1e`), because a newer TZ
+cannot read a subsystem's carveout while authenticating. Measured
+2026-12-01: this TZ answers the bridge enable with 0, accepts the bridge
+over `0x9fd00000`+`0x3100000` (status 0, handle returned), and
+`auth_and_reset` moves from `0x300047` to `0x300044`. The rail votes turned
+out never to have run: the live apps RSC (drv-2 at `0x17a20000`) declares
+`<ACTIVE_TCS 3>, <SLEEP_TCS 2>, <WAKE_TCS 2>, <CONTROL_TCS 0>`, so TCS 0-2
+are ACTIVE and 3-4 are SLEEP; the batch wrote the lcx/lmx vote to TCS 3,
+which only runs when the AP votes for sleep. The GPU's rails were up from
+the bootloader, so its lost votes were invisible.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the
@@ -399,6 +412,15 @@ what the phone's amplifier actually runs.
   before the mute release and treat SWS/BSTS as information.
 - The firmware must be pushed to `/private/var/vm/adsp.mbn`; the worker waits
   up to 60 s for it and logs every segment it copies.
+- **RPMh TCS indices follow the DT's pair order, not a fixed map.** The
+  SM8450 apps RSC is `rsc@17a00000` with `qcom,drv-id = 2` (drv-2 at
+  `0x17a20000`) and `qcom,tcs-config = <ACTIVE_TCS 3>, <SLEEP_TCS 2>,
+  <WAKE_TCS 2>, <CONTROL_TCS 0>`: indices are assigned ACTIVE first, so TCS
+  0-2 are ACTIVE, 3-4 SLEEP and 5-6 WAKE. A command written to a SLEEP TCS
+  does not run while the AP is awake; the TCS reads idle with the trigger
+  set and never raises the RSC done bit, so the vote is dropped and the
+  caller can still read success. Check the done bit, not the command-enable
+  bits.
 - **A RAM boot re-enumerates the USB gadget and the host loses its address.**
   After `fastboot boot` the `en6` interface comes back with only a link-local
   IPv6 address, so the ring at 192.168.7.2 is unreachable and a healthy boot
