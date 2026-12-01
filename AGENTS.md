@@ -97,11 +97,15 @@ below must hold even when a skill is not loaded.
   and the `192.168.7.1` address inside each script (WSL shuts down between
   calls), look the bus id up by USB id (`1209:0001`/`18d1:d00d`) and wait for
   `cdc_ether` instead of sleeping.
-- **Unknown means donor first, not a guess.** When a register value, a sequence
-  or a fault does not match, read the donor in `docs/REFERENCE_PORTS.md`
-  implementation against implementation, not just its constants, then mainline,
-  the vendor kernel, the local research trees and the web. An assumption that
-  contradicts a donor is a bug in the assumption, not in the donor.
+- **A change needs a grounded claim, and doubt means donors and the web.** A
+  probe or a fix is written only when a measured value, a donor, mainline or the
+  vendor source names it. When the next step is not backed by one, stop and
+  read the donor in `docs/REFERENCE_PORTS.md` implementation against
+  implementation, not just its constants, then mainline, the vendor kernel and
+  the upstream patch or file on the web. An assumption that contradicts a donor
+  is a bug in the assumption, not in the donor. The SM8450 ADSP needed the 2026
+  generic PAS service's SHM bridge and the hakios donor's RPMh batch sequence;
+  both were found by reading those sources, not by another boot.
 - **Ask the vendor before writing a driver.** The live device tree and the
   vendor source answer in minutes what a boot cannot.
   `raw.githubusercontent.com` rate-limits (429), so
