@@ -21,6 +21,8 @@ separates a device-verified result from code that was only read.
 | [Mesa](https://gitlab.freedesktop.org/mesa/mesa) (`freedreno`, `turnip`) | the GLES driver on the Adreno and the Vulkan driver behind Metal2Vulkan | `FD725` GLES and `Turnip Adreno (TM) 725` measured on the phone | MIT |
 | [DenialOfGravity/ios-redfin](https://github.com/DenialOfGravity/ios-redfin) | native `HakiosMetal`, the Venus video encoder/decoder, MPSS/IPA/QRTR, camera and sensor services | device-verified on the Pixel 5 | MIT |
 | [Emilelu/UniXNU-mondrian](https://github.com/Emilelu/UniXNU-mondrian) | a sibling port for the same phone: boot args, IOSurface pitch, PMIC-GLINK battery | read 2026-11-20; facts only, no code imported | BSD-2-Clause-Patent |
+| [UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | the ADSP/PAS sequence of the same hypervisor generation: the SMP2P item and doorbell, the QMP `load_state`, the RPMh `lcx`/`lmx` levels, `init_image`/`mem_setup`, the segment copies and `auth_and_reset` in `package/AdspProbe.cpp`, with no SHM bridge | code read 2026-12-01; the DSP comes up on sheng (its GLINK serves PMIC-GLINK and GPR), and whether its speaker plays is not stated in its README; `docs/ADSP_BRINGUP.md` | BSD-2-Clause-Patent |
+| [mariqnetr/hakios-shennong](https://github.com/mariqnetr/hakios-shennong) | the SHM-bridge implementation (`SCM_SVC_MP` `0x1c`/`0x1e`/`0x1d`, the one-VM bit, vmid 3 for HLOS) and the `adsp_dtb`-before-`adsp` order on SM8650: `port/xnu/files/bsd/dev/redwood_adsp.c`, `scripts/get-adsp.sh` | read 2026-12-01; the file carries its own bring-up notes | MIT for `src/`, `scripts/`, `tools/`, `docs/`; `port/` extends APSL-2.0 code (`NOTICE.md`) |
 | [cotunjr/hakios-xnu-kernel](https://github.com/cotunjr/hakios-xnu-kernel) (`mayfly-port`) | the `minisandbox` container path, the `miniamfi` policy and entitlement grants | `0354` and `0108` in this series | APSL 2.0 kernel, MIT userland |
 | [rui12366B/UniXNU-gts7xlwifi](https://github.com/rui12366B/UniXNU-gts7xlwifi) | GPU-fault recovery on the Adreno 650 | device-verified on the Tab S7+ | BSD-2-Clause-Patent |
 
@@ -64,9 +66,10 @@ separates a device-verified result from code that was only read.
   `QcomSmp2p.c` and the live DT's `remoteproc-adsp`. Its ADSP/PRM/AudioReach
   ladder is device-verified on the same SM8475, though its README still calls
   the speaker path silent data awaiting listening. Measured on mondrian
-  2026-11-27: PAS1 `init_image`, `mem_setup` and `auth_and_reset` return 0 and
-  the ADSP reports READY | HANDOVER without the donor's QMP load-state or
-  `lcx`/`lmx` votes. GLINK then comes up on `adsp_apps` and the APM answers
+  2026-11-27: PAS1 `init_image`, `mem_setup` and `auth_and_reset` returned 0 and
+  the ADSP reported READY | HANDOVER without the donor's QMP load-state or
+  `lcx`/`lmx` votes; every boot since fails that call, and the PAS half is in
+  `docs/ADSP_BRINGUP.md`. GLINK then comes up on `adsp_apps` and the APM answers
   the SPF probe with status 1. `akshaynexus/iOSPlus10` is
   not a WCD938x donor: its own `docs/audio-plan.md` calls the codec "nothing,
   weeks", its amp is a TFA9874 and its audio never played. For the AW88261,
@@ -79,6 +82,17 @@ separates a device-verified result from code that was only read.
   and uses it in its realme 8i release (iOS 16.7.16). Our kernel still needs the
   `/dev` sink that drives the WCD938x and the AW882xx. The AW88261 identity
   probe now reads `0x2113` from both speaker amps on mondrian (`0416`).
+- **The DSP's own bring-up (PAS).** Read `docs/ADSP_BRINGUP.md` first; it holds
+  the secure-world topology, the bridge ABI and the measured refusals. Then
+  read `UniXNU/UniXNU-sheng`'s `package/AdspProbe.cpp` implementation against
+  ours - it is the only sequence of this hypervisor generation that starts a
+  DSP of this family, and it uses no bridge. `mariqnetr/hakios-shennong`'s
+  `redwood_adsp.c` is the opposite lesson: on SM8650 the TZ reads nothing it
+  has not been handed as a bridge, so copy its argument encoding, check the
+  licence of `port/` first, and do not copy its `adsp_dtb` step - this phone
+  has no such image (`qcom_q6v5_pas.ko`, the modem FAT and the live node all
+  agree). `akshaynexus/iOSPlus10`'s `0240`/`0242` and `mkadsparea.py` show the
+  carveout layout on SM8450.
 - **Video and HEVC.** `DenialOfGravity/ios-redfin`: `phone/video/venus_core.c`
   is the whole sequence to copy before writing power or HFI code (PAS 9,
   `init_image`/`mem_setup`/`auth_and_reset`, SMMU, HFI), and it records the two

@@ -255,11 +255,22 @@ colour, but the render server gets zero pixel data. `assetsd`,
 and a 128x128 HEVC Main sample reports its resolution; V19 still returns raw 0
 with `LAST`/`data=0`, so the raw port's second `SETTINGS_CHANGE` is next.
 
-The ADSP runs through PAS1 (`mondrianadsp=1`): both subgraphs start and PCM
-ring slots complete through apps-SMMU SID 0x1801. `0506` unmutes the pair and
-`0507` drives the TDM sink (`0x0700100E`) from shared memory: a four-slot frame
-makes it **play a 1 kHz tone audibly** (two slots drive nothing). `0510` fixes
-the SMMU driver to remap the PCM buffer when a client re-runs the worker.
+The ADSP graph ran through PAS1 on 2026-11-27 (`mondrianadsp=1`): both
+subgraphs started and PCM ring slots completed through apps-SMMU SID 0x1801.
+`0506` unmutes the pair and `0507` drives the TDM sink (`0x0700100E`) from
+shared memory: a four-slot frame makes it **play a 1 kHz tone audibly** (two
+slots drive nothing). `0510` fixes the SMMU driver to remap the PCM buffer when
+a client re-runs the worker.
+
+**The ADSP bring-up is the open work item.** Every boot since 2026-11-27 fails
+`PAS_AUTH_AND_RESET` with `0x300047`, and that code is the hypervisor's, not
+the TZ's, so the graph above the DSP cannot run on iOS. The measured
+eliminations - the id, four firmware builds, the hashes, the timing, the
+placement, the call convention, the rails, the AOP `load_state` and the
+shared-memory bridge - are in `docs/ADSP_BRINGUP.md`, together with the secure
+world that answers the call and the sequence that reproduces 2026-11-27
+(`adspbare=1 adspnoipcc=1`). Do not add another flag to the PAS ladder before
+that boot: the AP side is measured out.
 
 **The iOS side writes into the node through an aggregate device.** The HAL
 plug-in loads and opens `/dev/mondrian-audio` (`audio node opened`,
@@ -273,16 +284,13 @@ the earlier gate: CoreAudio's kind-1 filter hid every `HALS_PlugInDevice` from
 `kAudioHardwarePropertyDevices`, which `tools/dsc-patch.py` closes; the list
 then names Speaker, Hawking, Actuator and Codec (`docs/MONDIAN_AUDIO.md`).
 
-The **ADSP** firmware now comes out of the phone's own `modem` partition (patch
+The **ADSP** firmware comes out of the phone's own `modem` partition (patch
 `0519` plus `usb-ring.py blkdump`) and is in the root as
-`/private/var/vm/adsp.mbn`. With the stock image `auth_and_reset` answers
-transport `0xffcfffb9`, so the 2026-11-27 "every call returns 0" was a
-different firmware **and** a different ordering: that boot pushed the file over
-the ring after the root was up, so the GPU had already voted cx/mx. The worker
-now votes the rails and sends the AOP's QMP `load_state` before PAS and
-retries the ladder (patch `0520`); the next boot answers whether the AOP or the
-rails were the gate. Patch `0510` already remaps the PCM buffer when a client
-re-runs the worker.
+`/private/var/vm/adsp.mbn`. The 2026-11-27 boot that authenticated reached that
+file over the ring after the root was up; with the worker at `bsd_init` the
+same calls fail, which is why the sequence in `docs/ADSP_BRINGUP.md` is the one
+to reproduce rather than another precondition to add. `0510` remaps the PCM
+buffer when a client re-runs the worker.
 
 With `VirtualAudio.plugin` active, ANY plug-in that initialises makes
 `mediaserverd` crash in `HALS_System::DeviceManagerCreated` (CoreFoundation

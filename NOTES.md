@@ -55,6 +55,11 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   (120 Hz); CoreAnimation composites through Mesa/freedreno FD725 on the Adreno
   730 (home 81-87 fps, scroll 113-118) in place (`docs/UI_PERFORMANCE.md`).
 - **Video.** `0420` loads `vpu20_4v.mbn` through PAS 9 and accepts the iris2 data path: properties on their ports, BIN/LINE/COMV/NON_COMV before `START(1)`, DPB/raw after `START(2)` (both `flags=0x1`); firmware 2.4 marks `COMV_BUFFER_COUNT`, `OPB_ENABLE` and `PARTIAL_DATA` unsupported (info only). A 128x128 HEVC Main sample parses and answers `SETTINGS_CHANGE`; V19 (whole-batch `wait_session`) still returns raw 0 with `LAST`/`data=0`, and the raw port's `SETTINGS_CHANGE` arrives after the frame, so output reconfig is next.
+- **Audio: the graph is proven, the DSP is not.** The speaker path played a
+  1 kHz tone (2026-11-27) and the HAL writes into `/dev/mondrian-audio`, but
+  `PAS_AUTH_AND_RESET` (PAS id 1) has answered `0x300047` on every boot since,
+  and that code is the hypervisor's answer, not the TZ's
+  (`docs/MONDIAN_AUDIO.md`, `docs/ADSP_BRINGUP.md`).
 
 Current blockers, in order:
 
@@ -62,16 +67,21 @@ Current blockers, in order:
    Gen2 x1 and QCA6490 ID; W2 programs bank 74/SID `0x1c01`; W3 assigns BAR0
    and proves bus master; W4/W5 read MHI and BHI 1.2. The BHI image load is
    the open question; QMI/ath11k and camera remain absent.
-2. **Metal is partial.** Metal2Vulkan passes blit/clear tests. WebKit's GPU
+2. **The ADSP never starts, so iOS has no audio.** PAS1 refuses with status
+   `0x300047` on every boot from iOS, while PAS9 (Venus) authenticates on the
+   same TZ, so the framework works and the DSP bring-up does not. The AP-side
+   variables are measured out; the open question and the next sequence are in
+   `docs/ADSP_BRINGUP.md`.
+3. **Metal is partial.** Metal2Vulkan passes blit/clear tests. WebKit's GPU
    and WebContent hooks fire but still allocate `w30r` surfaces and paint
    black; the Gestalt interposers are never called, so 8-bit is not the
    selector (`docs/REFERENCE_FINDINGS.md`). The UI composites through Mesa GLES.
-3. **Haptics: kernel half is whole, iOS half is not.** `/dev/mondrian-haptic`
+4. **Haptics: kernel half is whole, iOS half is not.** `/dev/mondrian-haptic`
    (`0511`, `major 20 node ok`) coalesces HAL frames into a PM8350B buzz, but
    no iOS client has opened it. Direct SPMI play lifts the boost and programs
    `0x498`, yet long tones moved nothing; `hapclick` stages the DT's click.
-4. **Brightness.** The panel takes the DCS write (`0305`); the iOS slider moves nothing (`docs/MONDIAN_POWER.md`).
-5. **Stability.** Reflashing `backup/ios-root.simg` and deleting VirtualAudio
+5. **Brightness.** The panel takes the DCS write (`0305`); the iOS slider moves nothing (`docs/MONDIAN_POWER.md`).
+6. **Stability.** Reflashing `backup/ios-root.simg` and deleting VirtualAudio
    removes the mediaserverd crash loop (`crash 2`, zero crash lines); large
    `wfile` uploads damage HFS again. `bluetoothd` still dies twice per boot
    with `sig 6` after HCI traffic; a warm reboot can leave the boot core
@@ -140,6 +150,8 @@ From the live device tree (and from the shim's own dump):
 | touch | Goodix on QUPv3 SPI, `xiaomi,m11a-spi`, SE4 `0x990000`, IRQ TLMM GPIO21, reset GPIO20, AVDD GPIO71; its pin registers are at `0x0f100000`, not the `0x0f000000` the DT node declares: that 16 MB region starts with a 1 MB hole, and a read there wedges the interconnect until the watchdog resets the phone |
 | volume up key | PM8350 GPIO6 (`&pm8350_gpios 6`) |
 | SPMI arbiter | version 7 (`0x70000000`) |
+| secure world | `tz_a`/`tz_b` are 4 MiB ELF64 QTEE images with identical code (one 102-byte signature run at file offset `0x3b8619`), `hyp_a` is an 8 MiB QHEE; the `/hypervisor` node and the carve-outs are in `docs/ADSP_BRINGUP.md` |
+| ADSP | `remoteproc-adsp@03000000` (`qcom,cape-adsp-pas`), carveout `0x9fd00000+0x3100000`, SMP2P items 443/429; the node's properties and what it omits are in `docs/ADSP_BRINGUP.md` |
 
 Partition geometry (from `fastboot getvar`): `boot` 192 MiB, `vendor_boot`
 96 MiB, `recovery` 100 MiB, `misc` 4 MiB (holds the A/B BCB), `vbmeta`
@@ -200,6 +212,27 @@ timer fires once the guest unmasks it for EL1 (`0069`), and `0173` programs
 `CNTV_TVAL` before clearing IMASK or the level-sensitive PPI storms.
 `-march=armv8.5-a+crypto` also emits 226 RCpc `ldapr`s these cores lack (no PAC
 either), unlike QEMU's `-cpu max`: keep plain `arm64`.
+
+**LPASS is not readable from the AP.** The QDSP6SS block at `0x03000000` is
+unclocked until the TZ powers the island, so mapping and reading it stops the
+SoC before USB and leaves the phone on the POCO splash: no console, no ring, no
+control channel. It is the third region of this kind after the TZ diag area and
+the touch's 16 MB hole - never "check the DSP is alive" with a register read.
+The SMP2P item and the auth status are the only witnesses the AP has
+(`docs/ADSP_BRINGUP.md`).
+
+**The DSP cannot be handed over from Android.** The recovery kernel has
+`CONFIG_KEXEC`, `CONFIG_KEXEC_FILE`, `CONFIG_DEVMEM` and `CONFIG_PROC_KCORE`
+all disabled and the AP cannot read physical memory from Android, so a warm
+handoff of a running ADSP into iOS is not available. The DSP has to be started
+by the boot that uses it.
+
+**`modem_a`/`modem_b` are no longer stock.** The 2026-12-01 ADSP experiments
+wrote `adsp.*` images into the FAT on both, which is not why the auth failures
+happen (they predate the writes) but leaves a partition off the never-written
+list. Restoring it is a `fastboot flash` of the stock image and needs the
+user's explicit approval first; until then, do not treat either FAT as
+evidence of the vendor's layout.
 
 **`ml_io_map()` traps twice: it never unmaps, and an early mapping dies.** The
 I/O submap is 8 MiB, so re-mapping a 128 KiB touch DB per lookup, 4 MiB of SPMI

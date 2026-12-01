@@ -1,22 +1,26 @@
 # Audio on mondrian
 
-The speaker path is proven end to end: the ADSP graph drives the AW88261 pair
-on the live TDM line and the pair plays a 1 kHz tone (measured 2026-11-27, heard
-on the speaker). Everything below is how that path is built, what each stage
-needs and which measurements it answers to.
+The chain from the ADSP's audio graph down to the speaker is built and was
+proven end to end on 2026-11-27: the graph drives the AW88261 pair on the live
+TDM line and the pair played a 1 kHz tone (heard on the speaker). Getting the
+ADSP started at all is the open problem - `docs/ADSP_BRINGUP.md` - so none of
+this runs on iOS today. Everything below is how the path is built, what each
+stage needs and which measurements it answers to.
 
-The ADSP is up through PAS1. `mondrianadsp=1` starts a worker that reads the
-joined `/private/var/vm/adsp.mbn` (`tools/adsp-image.py` joins the stock
-`adsp.mdt` and `adsp.bNN`), maps the APPS-ADSP windows, and calls PAS1:
-`init_image`, `mem_setup`, the ELF segment copies and `auth_and_reset`.
-Measured 2026-11-27: every call returns 0, and the ADSP's `slave-kernel`
-SMP2P entry answers `0x6` (READY | HANDOVER, the donor's bits 1 and 2) two
-milliseconds after the reset. That boot pushed the firmware over the ring
-after the root was up; a worker that runs at `bsd_init` with the file already
-in the root fails `auth_and_reset` with transport `0xffcfffb9` (measured
-2026-11-30), so the preconditions below are part of the sequence. The
-`master-kernel` outbound SMP2P item and its LPASS doorbell go in before the
-load, because the ADSP looks for it at boot.
+The ADSP chain is implemented (`mondrianadsp=1`): the worker reads the joined
+`/private/var/vm/adsp.mbn` (`tools/adsp-image.py` joins the stock `adsp.mdt`
+and `adsp.bNN`), maps the APPS-ADSP windows, puts the `master-kernel` outbound
+SMP2P item and its LPASS doorbell in before the load because the ADSP looks for
+it at boot, and calls PAS1: `init_image`, `mem_setup`, the ELF segment copies
+and `auth_and_reset`. Measured 2026-11-27: every call returned 0 and the
+`slave-kernel` SMP2P entry answered `0x6` (READY | HANDOVER, the donor's bits 1
+and 2) two milliseconds after the reset; that boot pushed the firmware over the
+ring after the root was up. Every boot since, with the worker at `bsd_init`,
+fails `auth_and_reset`, and the status it reads is the hypervisor's, not the
+TZ's: `docs/ADSP_BRINGUP.md` is the home for that call, its measured refusals,
+the secure world behind it and the sequence that reproduces 2026-11-27. None of
+that touches the graph above the DSP, which stays proven and is described
+below.
 
 The standard `tools/boards.py` line has no `mondrianadsp` and only eight bytes
 of headroom. The audio test boots with a trimmed override: drop `battfix=`,
@@ -52,8 +56,10 @@ The `modem_b` image (the 2026-03-11 build) is not accepted as it stands:
 worker used to treat that as success and return without a word). `modem_a`
 carries the older 2025-10-24 build. Both are kept on the host, not in git.
 
-The 0xffcfffb9 is a TZ status, not a lost call: `0xFFCFFFFF - 0x46`, and
-`shutdown` on the same boot answers `0xFFCFFFFF - 0x47`. Measured
+The `0xffcfffb9` is not a lost call: it is the raw negative `x0` the earlier
+SMC wrapper returned, `-0x300047`, and `shutdown` on the same boot answered
+`0xffcfffb8` (`-0x300048`). Both are QHEE's codes and neither is a TZ verdict
+(`docs/ADSP_BRINGUP.md` decodes them). Measured
 2026-11-30 on a `modem_a` root: the older 2025-10-24 image answers exactly
 the same pair (`init_image`/`mem_setup` 0, `auth_and_reset` `0xffcfffb9`,
 `shutdown` `0xffcfffb8`), so the refusal is not the difference between these
@@ -78,10 +84,12 @@ The image itself verifies: its hash segment is MBN v7 (`sw_id` 4 = LPA QDSP6,
 doing is voting the supplies that node names: `power-domains = <&rpmhpd
 RPMHPD_LCX>, <&rpmhpd RPMHPD_LMX>`. `0524` votes `lcx.lvl` and `lmx.lvl` at
 their cmd-db table maximum next to `cx`/`mx`/`mxc`. Measured 2026-11-30 with
-all five voted: the TZ still answers `0xffcfffb9`, so the power domains are
-not the gate either. The RPMh batch reports status `0x10101` for every
-command, the same value the GPU's own batch reports, so that return is not a
-usable error (the GPU's rails are up regardless).
+all five written: the status stays `0x300047`, so the power domains are not
+the gate. Read that boot with the next fix in mind: the votes were going to a
+SLEEP TCS at the time (`0529`), so the rails never moved. `0529` writes the
+ACTIVE TCS and `0528` the corner index, and the status is still `0x300047`.
+The per-command `0x10101` is ISSUED|COMPL with the response flag clear, a
+normal completion, not an error.
 
 With the id, the hashes, the AOP vote and the supplies all checked, the
 **image version** was the next test. Four retail builds now: the phone's 2025-10 and 2026-03, the newest China
@@ -103,10 +111,10 @@ comparison.
 
 Measured 2026-11-30: `adspdelay=120` answers `0xffcfffb9` like the immediate
 boot (timing is not the gate), and `adspcorrupt=1` (`flipped carveout+0x0`)
-answers the **same** status, so the TZ refuses **before** it compares segment
-hashes. The first check after the state machine is the region the segments
-fall in: `0526` adds `adspatpaddr=1`, which sets `mem_setup` and the copy base
-to the image's own `p_paddr` base (`0x86300000`) instead of the DT's
+answers the **same** status, so the refusal happens before the segment hashes
+are compared. The first check after the state machine is the region the
+segments fall in: `0526` adds `adspatpaddr=1`, which sets `mem_setup` and the
+copy base to the image's own `p_paddr` base (`0x86300000`) instead of the DT's
 `adsp_region` (`0x9fd00000`). Measured 2026-11-30: `adspatpaddr=1` answers
 `0xffcfffb9` too, so the placement is not it either.
 
@@ -121,13 +129,13 @@ back at a time, so the additions are bisected over boots instead of builds.
 Measured 2026-11-30: the bare 27 sequence answers `0xffcfffb9` like the full
 one, and so does a **cold boot** (the ring's `poweroff`, then Power + Volume
 Down into fastboot): the block's state across warm resets is not it either.
-Every variable that can be changed from the AP has now been measured. The
-phone's TZ is `TZ.XF.5.18-40341-9`; the `tz_b` partition is a readable ELF64
-(4 MiB, 35 PT_LOAD segments) and Ghidra 12.1.4 with its arm64 decompiler
-gives its pseudocode.
+Every variable that can be changed from the AP has now been measured; the
+secure world behind the call, its images and the way they were read are in
+`docs/ADSP_BRINGUP.md`.
 
-The decompilation names the PAS path. `FUN_1c06020c` is the auth wrapper and
-negates the handler's status, so a TZ status `0x3000NN` reaches the AP as
+The decompilation of `tz_b` names the TZ's half of the PAS path.
+`FUN_1c06020c` is the auth wrapper and
+negates the handler's status, so a TZ status `0x3000NN` would reach the AP as
 `x0 = -0x3000NN`. `FUN_1c05e6b8` is `auth_and_reset`: it checks the DEVCFG
 load region (`FUN_1c05e1f0`), powers the subsystem (`FUN_1c05ea48`), verifies
 the segment hashes (`FUN_1c05fe0c` -> `FUN_1c05f34c` -> `FUN_1c05f178`) and
@@ -135,54 +143,47 @@ releases the reset. `FUN_1c05e4ec` is the init that sets the descriptor state
 to 1, `FUN_1c05e108`/`FUN_1c05e1f0` set it to 2, and `FUN_1c05e3c4` (shutdown
 and the failure path) clears it. The handler returns `0x300015/16`
 (state/overlap), `0x300013` (power callback), `0x30003b/3c` (clocks) or a hash
-status, and `0x300017` when the state is not 1 or 2.
+status. It is the TZ's half only: the constant scan of the whole image finds
+none of the codes the AP actually reads for PAS1, so none of them is a TZ
+verdict (`docs/ADSP_BRINGUP.md`).
 
 Measured 2026-12-01, every probe in one boot: the baseline `auth_and_reset`
 answers `0x300047`, a second identical auth answers **`0x300017`**, `auth` on
 PAS4 and PAS9 answers `0x300017`, and the unsupported PAS2 answers `0x300047`
-again. `0x300047` is therefore the answer *before* the state machine (the
-first auth of a boot, and any id without a descriptor) and `0x300017` is the
-"descriptor at state 0" answer, and `init_image` and `mem_setup` do leave the
-state at 2. Measured 2026-12-01 with `adspx` (patch `0528`): an auth before
+again. Measured 2026-12-01 with `adspx` (patch `0528`): an auth before
 `init_image` answers `0x300017` (the front end sees state 0), and the auth
 after `init_image`+`mem_setup` answers `0x300047`; re-running `init_image`
 and `mem_setup` after that failure and authenticating again answers
 `0x300047` again, so the state machine does run and the refusal is
-deterministic, not a half-built state. `0x300047` is returned by no branch of
-the decompiled handler, while the handler does return `0x300017` for state
-0, so the dispatcher either masks the inner failure or the callee that
-returns it was not recovered. PAS9 (Venus) authenticates on the same TZ with
-the same init/mem/auth sequence (`mondrian_venus.c`), so the image
-verification and the PAS framework work: what is specific to PAS1 is the
-LPASS power-on or its descriptor state.
+deterministic, not a half-built state.
 
-The 2026 generic PAS service explains the next gate: before `auth_and_reset`
-it creates a shared-memory bridge over the firmware memory
-(`qcom_tzmem_shm_bridge_create`, SCM `SVC_MP 0x1e`), because a newer TZ
-cannot read a subsystem's carveout while authenticating. Measured
-2026-12-01: this TZ answers the bridge enable with 0, accepts the bridge
-over `0x9fd00000`+`0x3100000` (status 0, handle returned), and
-`auth_and_reset` moves from `0x300047` to `0x300044`. The rail votes turned
-out never to have run: the live apps RSC (drv-2 at `0x17a20000`) declares
-`<ACTIVE_TCS 3>, <SLEEP_TCS 2>, <WAKE_TCS 2>, <CONTROL_TCS 0>`, so TCS 0-2
-are ACTIVE and 3-4 are SLEEP; the batch wrote the lcx/lmx vote to TCS 3,
-which only runs when the AP votes for sleep. The GPU's rails were up from
-the bootloader, so its lost votes were invisible.
+The two codes come from different hands. `0x300017` is QHEE's front-end state
+answer (the state is 0 before `init_image` and again after an auth has run),
+and `0x300047` is QHEE's auth-and-reset step, whose TZ reason is discarded -
+which is why no branch of the decompiled TZ handler returns `0x300047`. PAS9
+(Venus) authenticates on the same TZ with the same init/mem/auth sequence
+(`mondrian_venus.c`), so image verification and the PAS framework do work for
+another subsystem: the open part is specific to the DSP's own bring-up
+(`docs/ADSP_BRINGUP.md`).
 
-With TCS 0 the RSC marks the vote done (`no done` disappears at boot), and
-the per-command status is `0x10101`: the commands run and the RPMh rejects
-the data. A level resource takes the **corner index** into the cmd-db table,
-not the level value (mainline `rpmhpd_send_corner` sets `.data = corner`;
-the donor votes the position `rail_position()` returns). The driver voted
-the table's maximum value (`0x1a0`), which is out of range; it now votes the
-index of that level.
+The 2026 generic PAS service names the next gate: before `auth_and_reset` it
+creates a shared-memory bridge over the firmware memory
+(`qcom_tzmem_shm_bridge_create`, SCM `SVC_MP 0x1e`), because a newer TZ cannot
+read a subsystem's carveout while authenticating. That bridge is a dead end
+here, and the measured table of nine boots that proves it is in
+`docs/ADSP_BRINGUP.md`: this TZ enables and creates the bridge over
+`0x9fd00000`+`0x3100000` (status 0, handle returned) and `auth_and_reset` moves
+from `0x300047` to `0x300044`, but `0x300044` is QHEE's own map failing before
+the TZ is ever called. The hunt did find two real bugs on the way: the rail
+votes were written to a SLEEP TCS and a level resource takes a corner index,
+not a level value (`0528`, `0529`; the rules are in the traps below).
 
-`init_image` is what validates the image: flipping one byte of the
-metadata's hash table makes it fail with `0x300045`, while the clean image
-answers 0, so the signature and hash table are accepted by this TZ. A
-corrupted segment leaves `auth_and_reset`'s `0x300044` unchanged, so the
-auth fails **after** the signature and **before** the segment hashes: the
-image is not the gate, the TZ's power step is.
+`init_image` is what validates the image, and it fails honestly: a flipped
+byte in the metadata's hash table answers `0x300045`, which is QHEE's image
+step, while the clean image answers 0. A corrupted segment leaves
+`auth_and_reset`'s `0x300044` unchanged, which is what a status emitted before
+the TZ call has to do - no bridged boot compares a hash, so that pair says
+nothing about the segments.
 
 ## GLINK and GPR
 
@@ -452,9 +453,8 @@ what the phone's amplifier actually runs.
 - **The TZ diag area is not readable from the AP.** The first word at
   `qcom,tz-log@146AA720` points at `0x14696000`; mapping and reading that
   area kills the boot before USB enumerates (measured 2026-11-30, no ring and
-  no fastboot). It is TZ-owned memory. Read the TZ's verdict from the SCM
-  return instead; the status is `0xFFCFFFFF - code` (`0xffcfffb9` is code
-  `0x46`).
+  no fastboot). It is TZ-owned memory. Read the SCM return instead, and decode
+  it as a QHEE code: `0xffcfffb9` is `-0x300047` (`docs/ADSP_BRINGUP.md`).
 - **A restarted `mediaserverd` segfaults, and the dead audio server freezes the
   whole UI.** Measured 2026-11-27: after `killname mediaserverd`, every fresh
   instance dies at startup in CoreFoundation (`pc` `CoreFoundation+0x7ab64`,
@@ -697,17 +697,15 @@ flashed root: `MONDRIAN PROC: ... crash 2`, zero `CRASH mediaserverd` lines and
 still 0, so the missing piece remains a userland route into this device.
 
 
-The kernel side is complete: the ADSP graph starts with `status=0`, the HAL
-loads and opens `/dev/mondrian-audio` (`opened=1`), and the SMMU map no longer
-fails. Since 2026-11-30 the device list is no longer the gap: the four devices
-are published, so the next step is the node and then the route, in that order.
+The kernel and userland sides are as complete as they can be without the DSP:
+the HAL loads and opens `/dev/mondrian-audio`, the SMMU map works, and the four
+devices are published, so the next step used to be the node and then the route.
 Booting with `mondrianadsp=1` creates `/dev/mondrian-audio` (measured
 2026-11-30: `MONDRIAN ADSP: audio node /dev/mondrian-audio major 20`, then the
-HAL's `audio node opened` and `client: init: sink 3`), and the worker then waits
-for `/private/var/vm/adsp.mbn`, which this root does not carry; without the
-argument the driver logs `No such file or directory` and drops the output. The
-next step is the route: make `Speaker` the default output and start an
-`AudioQueue` at it, with the firmware in place when the graph has to run.
+HAL's `audio node opened` and `client: init: sink 3`), and the worker then fails
+`auth_and_reset`, so the graph never opens. The gate is therefore the DSP bring-up
+and not another userland probe: reproduce the 2026-11-27 sequence
+(`docs/ADSP_BRINGUP.md`) before spending a boot on the route.
 `VirtualAudio.plugin` stays disabled until the NULL bundle-id crash in
 `DeviceManagerCreated` is fixed.
 
