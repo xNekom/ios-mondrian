@@ -300,6 +300,39 @@ does not need it. See `docs/REFERENCE_FINDINGS.md` for the controlled A/B
 table and the exhausted hypotheses; do not re-test UID, BundleID,
 ResourceBundle, open timing, the Bluetooth plug-in or `/product/audio`.
 
+## Donor deltas, second pass (2026-12-01)
+
+A second, unbounded pass over the same donors answered "what do they have that
+we do not" per subsystem, with each file's licence. The per-repo licences are
+in `docs/REFERENCE_PORTS.md`; this section keeps only what would become a
+patch. Provenance: *code* = the file was read, *log* = the donor published a
+device record.
+
+| area | donor | what to take | patch |
+| --- | --- | --- | --- |
+| Wi-Fi firmware load | `Emilelu/UniXNU-mondrian` (BSD-2, *log*) | after READY, poll `BHI_EXECENV` 200x10 ms, gate on `BHI_STATUS` top bits 2, set EE=SBL and push `amss20.bin` in the same worker pass; after a 0 return poll 2500x10 ms and on AMSS/WFW update the cached EE, create the IPCR channels and wake the power-up waiter; ready timeout 60 s | `0530`+ |
+| Wi-Fi MSI | same (code) | decide the route before touching MHI again: legacy PARF `MSI0` -> SPI 140 / INTID 172 (one shared INTID, the handler clears `MsiStatus`) or ITS; add a counter a scan must advance, or a hang is indistinguishable from a lost MSI | `0535` |
+| Brightness slider | `aTechGeekDev/ios-apollo` (MIT, code) | an `AppleARMBacklight` IOService under `AppleCLCD` publishing `IODisplayParameters` brightness 0..255 and accepting `{brightness, FadePeriod, backlight-level}` | `0536` |
+| Haptics, iOS half | `DenialOfGravity/ios-redfin` (MIT, code) | the SpringBoard/app dylib that maps the UIKit feedback generators onto a `kern.*` write, plus the exec-time dylib injection | `0537`-`0538` |
+| Runaway daemons | apollo (MIT, code) | a task-wide CPU budget with `TASK_POLICY_RESOURCE_ATTRIBUTE_THROTTLE` instead of `mondriankill`, plus idle-time sampling for the governor | `0539` |
+| USB | `UniXNU/QcomDwc3` (BSD-2, code) | role switch from the cable (UCSI over the charger channel) first; the Apple XDCI/XHCI stacks are a project and need the stream-0x40 identity map | `0540`+ |
+| BT | apollo (MIT, code) + `Emilelu` (BSD-2) | answer the vendor commands and honour the transport speed byte (921600 ceiling) before any qbt rewrite; `qbt_k60.c` and `hpbtfw21.tlv` are the fallback | `0541`-`0543` |
+| Storage | redfin (MIT, code) | the RPMB relay (LUN override, SECURITY PROTOCOL OUT/IN, quiet, autosense) only if keymaster/gatekeeper is attempted | `0544` |
+| Camera | redfin (MIT, code) | reference only: the `/dev/redwood-camera` ABI, three sub-4 GiB write-combined places and a write master per RDI0 start of frame; the CSID/VFE map and the sensors differ | - |
+| Tooling | redfin (MIT, code) | its `tools/agent` ring/panel/fps/trace readers instead of re-writing slices; `RamBlock`'s solid-state identity if a RAM disk is used; `XnuPrelink` only for an 18/26 kernel | - |
+
+Nothing in the survey is ahead of this port in: ICE/inline crypto, UFS discard,
+GPT handling, PSCI/SMC/watchdog/RTC, SMMU stage-2, TZ logging, the SPI/SE4
+touch transport, the UFS write path, the RPMh batch, the PAS/SHM-bridge work,
+and nobody has a CI runner for this tree. Do not search those again.
+
+The amplifier's supply is settled the same way: no donor and not this phone's
+own vendor DTS (`MiCode/kernel_devicetree`, `qcom/mondrian-sm8475.dtsi`) gives
+the pair a `vdd-supply`; the only board property is `spksw-gpio = <&tlmm 52 0>`,
+and the K60 port's patch says in as many words "do not write guessed PMIC
+votes" for it. `UniXNU_marble`, which plays system audio, brings the parts up
+with the reset GPIO and register writes alone.
+
 ## Getting the numbers off the device
 
 Two sources, and both are the phone's own: the live device tree read in
