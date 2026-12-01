@@ -157,20 +157,21 @@ uses the bridge this port tried: `qiumochen/UniXNU-zizhan`, on **this same
 SM8475**, does it from an IOKit worker (`drivers/PongPower/PongAdsp.cpp`), and
 `FoXLinne/UniXNU_marble`, on an SM7475 Gunyah board, does it with no SHM bridge
 and no pre-PAS shutdown and its own record shows system audio playing. So the
-AP-side variables are not exhausted; three differences are worth one boot each,
-in this order:
+AP-side variables are not exhausted by argument alone, so the two ordering
+differences were implemented and measured (patch `0528`, boot with
+`adspxo=1 adspglinkearly=1`, 2026-12-01):
 
-1. **GLINK before the auth.** `MarbleAdsp.cpp` calls its `startGlink(false)`
-   between the segment copies and `auth_and_reset`, and resets the APPS FIFO
-   indices while the DSP is halted. This port opens GLINK only after the auth
-   and after the DSP checks in.
-2. **The rail vote includes `xo.lvl`.** Marble votes `lcx.lvl`, `lmx.lvl` and
-   `xo.lvl = 3` in one batch and gives the vote back to 0 at `HANDOVER` because
-   the DSP holds its own; this port never votes `xo.lvl`.
-3. **The RPMh command shape.** Zizhan's `PongRpmh.cpp` writes a single
-   resource command on the ACTIVE TCS (`TCS[+0x30] = 0x10108`, address, value,
-   trigger, wait for `0x10100` and idle), which sidesteps the batch/TCS/corner
-   class of bug `NOTES.md` records.
+1. **GLINK before the auth - measured, does not move it.** `adspglinkearly=1`
+   starts GLINK between the segment copies and `auth_and_reset` and logs
+   `glink started before auth_and_reset`; `auth_and_reset` still answers
+   `0x300047` (`transport = -3145799`).
+2. **`xo.lvl` in the rail vote - measured, does not move it.** `adspxo=1`
+   (the default) adds `xo.lvl` at index 3 to the six-rail batch; the log shows
+   the vote and the status is unchanged. `adspxo=0` leaves it out, so the two
+   are bisected over boots without a rebuild.
+3. **The RPMh command shape is untested**, but the batch form is not the
+   blocker on this path: `init_image` and `mem_setup` both answer transport 0
+   through it, so the rail commands do reach the RSC.
 
 Zizhan's own `start()`, read line by line on 2026-12-01, is this port's
 sequence almost exactly: `PAS_SHUTDOWN` when the inbound SMP2P item is nonzero,
