@@ -34,8 +34,17 @@ qtee_shmbridge calls SCM SVC_MP 0x1c (enable) once at probe, long before any
 PIL call; this driver called it only right before auth, so every bridge the
 hypervisor tries to create during its own PIL pass came after the feature was
 still off. adspshme=1 enables the feature as the first thing the worker does
-and creates no bridge of its own, which is the one arrangement that has not
-been tried.
+and creates no bridge of its own: measured 2026-12-01, still 0x300047, so
+the hypervisor's own bridge is not what is missing.
+
+What is left is which VM the bridge is for. The hypervisor's envAuthReset
+bridges the image region for the subsystem's VM (its call carries vmid 4,
+ns perm 6, tz perm 4); this driver bridged it for HLOS (vmid 3) with tz perm
+6. The TZ keeps one owner per shared range, so a bridge taken for HLOS is a
+candidate explanation for QHEE's map failing immediately after it. adspshmid
+and adspshtp select the vmid and the TZ permission bits, and adspshmb=1
+bridges only the carveout (the metadata needs no bridge: init_image reads a
+plain kmem buffer, and SMEM only failed when its bridge was created late).
 
 The ADSP also proves itself: it writes READY|HANDOVER into the inbound SMP2P
 item 443 the moment its firmware runs, and the worker now reads that item
@@ -69,7 +78,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  #define ADSP_ITEM_CRASH		423
  #define ADSP_SMP2P_READY	0x2u
  #define ADSP_SMP2P_FATAL	0x1u
-@@ -154,6 +156,14 @@ static int adsp_mapped;
+@@ -154,6 +156,24 @@ static int adsp_mapped;
  static struct adsp_phdr adsp_phdr[ADSP_MAX_PHDRS];
  static uint8_t adsp_bounce[ADSP_BOUNCE_BYTES];
  static int adsp_last_read = -999;
@@ -81,10 +90,20 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 + * way, so the difference can only show on the long power-up call.
 + */
 +static uint32_t adsp_pil_base = ADSP_SCM_PIL_BASE;
++/*
++ * The VM a SHM bridge is created for and the TZ's own permission bits. The
++ * hypervisor bridges a PIL region for the subsystem's VM (its envAuthReset
++ * passes vmid 4, ns perm 6, tz perm 4); this driver used HLOS (vmid 3) and
++ * tz perm 6. The TZ keeps one owner per shared range, so bridging the
++ * carveout as HLOS is a candidate explanation for QHEE's map failing right
++ * afterwards. adspshmid/adspshtp select them.
++ */
++static uint32_t adsp_shm_vmid = 3;
++static uint32_t adsp_shm_tzperm = 6;
  
  static void
  adsp_log(const char *fmt, ...)
-@@ -200,6 +210,46 @@ adsp_carveout_va(uint32_t off)
+@@ -200,6 +220,46 @@ adsp_carveout_va(uint32_t off)
  	    (off % (uint32_t)ADSP_MAP_CHUNK);
  }
  
@@ -131,7 +150,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  static int
  adsp_fw_read(uint64_t offset, void *to, uint32_t length)
  {
-@@ -1305,7 +1355,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
+@@ -1305,7 +1365,7 @@ adsp_pas_call(uint32_t command, uint32_t info, uint64_t args[3],
  	adsp_log("pas %s arg0=0x%llx arg1=0x%llx arg2=0x%llx info=0x%x",
  	    name, (unsigned long long)args[0],
  	    (unsigned long long)args[1], (unsigned long long)args[2], info);
@@ -140,7 +159,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	    &transport, &result);
  	adsp_log("pas %s -> rc=%d transport=%d result=%lld", name, rc,
  	    transport, (long long)result);
-@@ -1399,29 +1449,33 @@ adsp_vote_rails(void)
+@@ -1399,29 +1459,33 @@ adsp_vote_rails(void)
  
  	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
  		uint32_t a = mondrian_cmd_db_addr(rails[r]);
@@ -189,7 +208,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  		n++;
  	}
  	if (n == 0) {
-@@ -1461,7 +1515,7 @@ adsp_pas_probe(const char *when)
+@@ -1461,7 +1525,7 @@ adsp_pas_probe(const char *when)
  			uint64_t args[3] = { ids[i], 0, 0 };
  			int32_t transport = -1;
  			int64_t result = -1;
@@ -198,7 +217,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  			    1, args, &transport, &result);
  
  			adsp_log("pas %s cmd%u(%u) -> rc=%d transport=%d result=%lld",
-@@ -1471,12 +1525,226 @@ adsp_pas_probe(const char *when)
+@@ -1471,12 +1535,226 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -380,8 +399,8 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +	int rc;
 +
 +	adsp_shm_bridge_enable();
-+	rc = adsp_smc_bridge(0x1eu, 4, base | 6u, base | 6u,
-+	    size | (1ull << 9), 3u, &status, &handle);
++	rc = adsp_smc_bridge(0x1eu, 4, base | 6u, base | adsp_shm_tzperm,
++	    size | (1ull << 9), adsp_shm_vmid, &status, &handle);
 +	adsp_log("shmbridge create 0x%llx+0x%llx -> rc=%d status=0x%llx "
 +	    "handle=0x%llx", (unsigned long long)base,
 +	    (unsigned long long)size, rc, (unsigned long long)status,
@@ -426,13 +445,25 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	vm_offset_t meta_va = 0;
  	kern_return_t kr;
  	ppnum_t pn;
-@@ -1485,6 +1753,18 @@ adsp_run(void)
+@@ -1485,6 +1763,30 @@ adsp_run(void)
  
  	adsp_log("worker start; waiting for %s (last read=%d)",
  	    ADSP_FW_PATH, adsp_last_read);
 +	(void)PE_parse_boot_argn("adspshmb", &shmb, sizeof(shmb));
 +	(void)PE_parse_boot_argn("adspshmborder", &shmborder,
 +	    sizeof(shmborder));
++	{
++		uint32_t v = 0;
++
++		if (PE_parse_boot_argn("adspshmid", &v, sizeof(v)) && v != 0) {
++			adsp_shm_vmid = v;
++		}
++		if (PE_parse_boot_argn("adspshtp", &v, sizeof(v)) && v != 0) {
++			adsp_shm_tzperm = v;
++		}
++		adsp_log("shmbridge vmid=%u tzperm=%u", adsp_shm_vmid,
++		    adsp_shm_tzperm);
++	}
 +	if (PE_parse_boot_argn("adspshme", &shme, sizeof(shme)) && shme != 0) {
 +		adsp_log("adspshme: enabling the SHM bridge feature first");
 +		adsp_shm_bridge_enable();
@@ -445,7 +476,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/*
  	 * The 2026-11-27 boot that authenticated loaded the image after the
  	 * root was up, not at bsd_init. adspdelay=N reproduces that timing
-@@ -1510,9 +1790,10 @@ adsp_run(void)
+@@ -1510,9 +1812,10 @@ adsp_run(void)
  		return;
  	}
  	span = ((hi + 0xfffu) & ~0xfffu) - lo;
@@ -458,7 +489,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	if (!reloc) {
  		adsp_log("image is not relocatable; refusing to place it");
  		return;
-@@ -1539,6 +1820,15 @@ adsp_run(void)
+@@ -1539,6 +1842,15 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -474,7 +505,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1866,17 @@ adsp_run(void)
+@@ -1576,6 +1888,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -492,7 +523,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1899,48 @@ adsp_run(void)
+@@ -1598,6 +1921,48 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -541,7 +572,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +1988,102 @@ adsp_run(void)
+@@ -1645,6 +2010,102 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -644,7 +675,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +2091,22 @@ adsp_run(void)
+@@ -1652,12 +2113,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -667,7 +698,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2174,48 @@ adsp_run(void)
+@@ -1725,17 +2196,48 @@ adsp_run(void)
  			}
  		}
  	}
