@@ -9,14 +9,16 @@ from 0x300047 to 0x300044), which the 2026 generic PAS service creates with
 qcom_tzmem_shm_bridge_create (SCM SVC_MP 0x1e).
 
 The Android driver's live ADSP node has no power-domains and no proxy
-clocks -- it votes no rails at all -- yet it authenticates, so the rails
-are not the gate either. What it does hand the TZ is a dma_alloc_coherent
+clocks -- it votes no rails at all -- yet it authenticates, so the rails are
+not the gate either. What it does hand the TZ is a dma_alloc_coherent
 metadata buffer, and the generic service allocates it from TZMEM: both are
-non-cacheable, because the TZ enables memory protection over the blob
-during the call ("non-cachable to avoid XPU violations" in qcom_scm.c).
-init_image reads this driver's cached, cleaned blob; auth re-reads it.
-adspio=1 copies the blob through a Device mapping of the same physical
-pages, so the TZ reads DRAM like it does for Android.
+non-cacheable, because the TZ enables memory protection over the blob during
+the call ("non-cachable to avoid XPU violations" in qcom_scm.c). This
+driver's blob is cached (cleaned once): init_image reads it, auth re-reads
+it. adspio=1 mapped the kernel pages as Device and stopped the worker on the
+firmware read; adspsmem=1 copies the metadata into an SMEM item (SMEM is
+already mapped IO and used by the SMP2P items) and points the TZ at
+ADSP_SMEM_BASE+offset, which adspshmb bit 1 can bridge.
 
 The other fixes stay: the RPMh batch uses ACTIVE TCS 0 (the tree assigns
 ACTIVE first; TCS 3 is SLEEP) and waits for the RSC done bit; a level
@@ -35,7 +37,15 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  #define ADSP_IPCC_LPASS_SMP2P	((3u << 16) | 2u)
  #define ADSP_MUTEX_BASE		0x1f43000ULL
  #define ADSP_AOSS_BASE		0x0c300000ULL
-@@ -1399,29 +1400,33 @@ adsp_vote_rails(void)
+@@ -109,6 +110,7 @@ extern void mondrian_audio_sample_pads(const char *when);
+ #define ADSP_SMP2P_ITEM_BYTES	(20u + 20u * 16u)
+ #define ADSP_ITEM_OUT		429
+ #define ADSP_ITEM_IN		443
++#define ADSP_ITEM_META		500
+ #define ADSP_ITEM_CRASH		423
+ #define ADSP_SMP2P_READY	0x2u
+ #define ADSP_SMP2P_FATAL	0x1u
+@@ -1399,29 +1401,33 @@ adsp_vote_rails(void)
  
  	for (r = 0; r < sizeof(rails) / sizeof(rails[0]); r++) {
  		uint32_t a = mondrian_cmd_db_addr(rails[r]);
@@ -84,7 +94,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  		n++;
  	}
  	if (n == 0) {
-@@ -1471,6 +1476,170 @@ adsp_pas_probe(const char *when)
+@@ -1471,6 +1477,170 @@ adsp_pas_probe(const char *when)
  	}
  }
  
@@ -255,7 +265,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  static void
  adsp_run(void)
  {
-@@ -1539,6 +1708,15 @@ adsp_run(void)
+@@ -1539,6 +1709,15 @@ adsp_run(void)
  	    adsp_rd32(adsp_aoss, 0x14), adsp_rd32(adsp_aoss, 0x24),
  	    adsp_rd32(adsp_aoss, 0x2c));
  
@@ -271,7 +281,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	/* The outbound SMP2P item and the host's doorbell go in before PAS:
  	 * the ADSP looks for "master-kernel" while it starts. */
  	if (adsp_smem_partition() != 0) {
-@@ -1576,6 +1754,17 @@ adsp_run(void)
+@@ -1576,6 +1755,17 @@ adsp_run(void)
  		adsp_log("metadata read failed (last read=%d)", adsp_last_read);
  		return;
  	}
@@ -289,7 +299,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	{
  		vm_offset_t at;
  
-@@ -1598,6 +1787,39 @@ adsp_run(void)
+@@ -1598,6 +1788,39 @@ adsp_run(void)
  	meta_pa = (uint64_t)ptoa_64(pn);
  	adsp_log("metadata va=0x%lx pa=0x%llx bytes=%u", (unsigned long)meta_va,
  	    (unsigned long long)meta_pa, hdr_size + adsp_phdr[hash].filesz);
@@ -329,7 +339,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	/*
  	 * The AOP and the rails come first: the worker runs at bsd_init, long
-@@ -1645,6 +1867,19 @@ adsp_run(void)
+@@ -1645,6 +1868,60 @@ adsp_run(void)
  		delay(500);     /* the stop is asynchronous; give it a moment */
  	}
  
@@ -346,10 +356,51 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +			    "auth0 before init");
 +		}
 +	}
++	{
++		uint32_t sm = 0;
++
++		/*
++		 * Android's PAS driver hands the TZ a dma_alloc_coherent
++		 * buffer and the generic service allocates it from TZMEM; both
++		 * are non-cacheable because the TZ protects the blob during the
++		 * call. adspio's Device mapping of kernel RAM stopped the
++		 * worker; SMEM is already mapped IO and is used as a buffer by
++		 * the SMP2P items, so adspsmem=1 builds the metadata there and
++		 * points the TZ at it (adspshmb bit 1 can bridge it).
++		 */
++		if (PE_parse_boot_argn("adspsmem", &sm, sizeof(sm)) && sm != 0) {
++			uint32_t sdata = 0, sbytes = 0;
++			uint32_t total = hdr_size + adsp_phdr[hash].filesz;
++			uint32_t i;
++
++			if (adsp_item_alloc(ADSP_ITEM_META, 0x2000) != 0 ||
++			    adsp_item(ADSP_ITEM_META, &sdata, &sbytes) != 0 ||
++			    sbytes < total) {
++				adsp_log("adspsmem: no SMEM item (%u bytes)",
++				    sbytes);
++			} else if (adsp_fw_read(0, adsp_bounce, hdr_size) != 0 ||
++			    adsp_fw_read(adsp_phdr[hash].offset,
++			    adsp_bounce + hdr_size,
++			    adsp_phdr[hash].filesz) != 0) {
++				adsp_log("adspsmem: metadata read failed");
++			} else {
++				for (i = 0; i < total; i += 4) {
++					uint32_t w = 0;
++
++					memcpy(&w, adsp_bounce + i, 4);
++					adsp_wr32(adsp_smem, sdata + i, w);
++				}
++				__asm__ volatile("dsb sy" ::: "memory");
++				meta_pa = ADSP_SMEM_BASE + sdata;
++				adsp_log("adspsmem: metadata in SMEM pa=0x%llx",
++				    (unsigned long long)meta_pa);
++			}
++		}
++	}
  	args[0] = ADSP_PAS_ID;
  	args[1] = meta_pa;
  	args[2] = 0;
-@@ -1652,12 +1887,22 @@ adsp_run(void)
+@@ -1652,12 +1929,22 @@ adsp_run(void)
  	    "init_image") != 0) {
  		return;
  	}
@@ -372,7 +423,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,16 +1970,64 @@ adsp_run(void)
+@@ -1725,16 +2012,64 @@ adsp_run(void)
  			}
  		}
  	}
