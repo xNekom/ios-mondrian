@@ -1,23 +1,46 @@
-xnu 0529: make the RPMh batch a real transaction
+xnu 0529: send the RPMh batch to an ACTIVE TCS and wait for done
 
-The audio DSP's lcx/lmx vote goes through mondrian_rpmh_write_batch(), the
-batch the GPU path also uses. It writes the commands and the enable mask and
-then waits for the command-enable bits to clear, and it never writes
-WAIT_FOR_DONE (0x10 at the TCS), so the TCS keeps the last single-word value
-(1) and only the first command is waited for. The donor that brings the same
-audio DSP up on SC7280 (hakios.adsp.c, same RSC block, working audio) does
-the transaction differently: it waits for the TCS status to say idle, clears
-the RSC done bit, writes the WAIT_FOR_DONE mask with the commands, triggers
-through the control register and waits for the RSC's done bit for that TCS.
-A batch whose votes are silently dropped leaves the LPASS powered from
-whatever the bootloader left, which is the state in which a rail vote reads
-success but the DSP's own rails never come up. This patch makes the batch
-follow the donor: idle check, IRQ clear, WAIT_FOR_DONE = mask, trigger,
-wait for the done bit, clear it, then the per-command status.
+The apps_rsc node (rsc@17a00000, qcom,drv-id = 2, so drv-2 at 0x17a20000)
+declares <ACTIVE_TCS 3>, <SLEEP_TCS 2>, <WAKE_TCS 2>, <CONTROL_TCS 0>; the
+driver assigned the indices in that order, and this tree had them backwards
+(WAKE first), so it used TCS 3 -- a SLEEP TCS. A sleep TCS only runs its
+commands when the AP votes for sleep, which never happens while it is
+running: measured with this batch's done check, TCS 3 reads idle
+(status 0x1) with the trigger set (control 0x1010000) and never sets the
+RSC's done bit, so the lcx/lmx vote was dropped while its caller read
+success. The GPU's rails were up from the bootloader, which hid it.
+
+The batch now uses ACTIVE TCS 0 and follows the donor's transaction
+(hakios.adsp.c, working audio on the same RSC block): wait for the TCS to
+say idle, clear the RSC done bit, write the commands, WAIT_FOR_DONE = mask,
+trigger through the control register and wait for the done bit before
+reading the per-command status. A dropped vote is now an error instead of a
+success.
 diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
 --- a/bsd/dev/mondrian_touch.c
 +++ b/bsd/dev/mondrian_touch.c
-@@ -754,40 +754,82 @@ mondrian_rpmh_write_batch(const uint32_t *addr, const uint32_t *data, uint32_t n
+@@ -165,12 +165,15 @@ extern void mondrian_log_flush_now(void);
+ #define MONDRIAN_RSC_TCS_OFF	0xd00
+ #define MONDRIAN_RSC_TCS_STRIDE	672
+ /*
+- * qcom,tcs-config is <WAKE 3, ACTIVE 2, SLEEP 2, CONTROL 0, FAST 1> and
+- * rpmh_probe_tcs_config assigns offsets in that order, so TCS 0-2 are WAKE
+- * and the first ACTIVE TCS is 3. A WAKE command only takes effect when the
+- * AP votes for sleep, which never happens here.
++ * The live tree's apps_rsc (rsc@17a00000, qcom,drv-id = 2, so drv-2 at
++ * 0x17a20000) declares <ACTIVE_TCS 3>, <SLEEP_TCS 2>, <WAKE_TCS 2>,
++ * <CONTROL_TCS 0>: rpmh_probe_tcs_config assigns the indices in that order,
++ * so TCS 0-2 are ACTIVE, 3-4 SLEEP and 5-6 WAKE. A SLEEP TCS only runs its
++ * commands when the AP votes for sleep, which never happens while it is
++ * running: writing the rail votes to TCS 3 is why the RSC never marked them
++ * done and the LPASS stayed on whatever the bootloader left.
+  */
+-#define MONDRIAN_RSC_ACTIVE_TCS	3
++#define MONDRIAN_RSC_ACTIVE_TCS	0
+ #define MONDRIAN_RSC_ACTIVE_BASE	\
+ 	(MONDRIAN_RSC_TCS_OFF + MONDRIAN_RSC_ACTIVE_TCS * MONDRIAN_RSC_TCS_STRIDE)
+ #define MONDRIAN_RSC_STATUS	0x18
+@@ -754,40 +757,82 @@ mondrian_rpmh_write_batch(const uint32_t *addr, const uint32_t *data, uint32_t n
  	uint32_t base = MONDRIAN_RSC_ACTIVE_BASE;
  	uint32_t msgid = MONDRIAN_CMD_MSGID_LEN | MONDRIAN_CMD_MSGID_WRITE |
  	    MONDRIAN_CMD_MSGID_RESP;
