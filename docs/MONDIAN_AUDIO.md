@@ -1,11 +1,19 @@
 # Audio on mondrian
 
-The chain from the ADSP's audio graph down to the speaker is built and was
-proven end to end on 2026-11-27: the graph drives the AW88261 pair on the live
-TDM line and the pair played a 1 kHz tone (heard on the speaker). Getting the
-ADSP started at all is the open problem - `docs/ADSP_BRINGUP.md` - so none of
-this runs on iOS today. Everything below is how the path is built, what each
-stage needs and which measurements it answers to.
+**The speaker plays on iOS, without the DSP (measured 2026-12-02).** The CPU
+clocks the TDM line itself and drives the AW88261 pair directly: `amp start 0`,
+`SYSST 0x0011` (PLL locked) for both parts, `0x0311` after the power stage comes
+up, and one part unmuted at -24 dB reporting `amplifier switching` while `SWS`
+follows the tone. The 1 kHz tone was heard on the speaker. The gate was a
+platform bug, not hardware: `ml_get_timebase()` is a tick count, not the
+frequency, so the bit clock ran 39 times too slow (see the traps below and
+`NOTES.md`); with `MONDRIAN_TIMEBASE_HZ` the frame is 3.072 MHz and the start
+succeeds first time.
+
+The ADSP chain below is built and was proven end to end on 2026-11-27 through
+the DSP as well, but the DSP itself is still refused - `docs/ADSP_BRINGUP.md` -
+so on iOS the DSP-free path is the one that runs. Everything below is how the
+path is built, what each stage needs and which measurements it answers to.
 
 The ADSP chain is implemented (`mondrianadsp=1`): the worker reads the joined
 `/private/var/vm/adsp.mbn` (`tools/adsp-image.py` joins the stock `adsp.mdt`

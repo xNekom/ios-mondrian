@@ -55,11 +55,14 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   (120 Hz); CoreAnimation composites through Mesa/freedreno FD725 on the Adreno
   730 (home 81-87 fps, scroll 113-118) in place (`docs/UI_PERFORMANCE.md`).
 - **Video.** `0420` loads `vpu20_4v.mbn` through PAS 9 and accepts the iris2 data path: properties on their ports, BIN/LINE/COMV/NON_COMV before `START(1)`, DPB/raw after `START(2)` (both `flags=0x1`); firmware 2.4 marks `COMV_BUFFER_COUNT`, `OPB_ENABLE` and `PARTIAL_DATA` unsupported (info only). A 128x128 HEVC Main sample parses and answers `SETTINGS_CHANGE`; V19 (whole-batch `wait_session`) still returns raw 0 with `LAST`/`data=0`, and the raw port's `SETTINGS_CHANGE` arrives after the frame, so output reconfig is next.
-- **Audio: the graph is proven, the DSP is not.** The speaker path played a
-  1 kHz tone (2026-11-27) and the HAL writes into `/dev/mondrian-audio`, but
-  `PAS_AUTH_AND_RESET` (PAS id 1) has answered `0x300047` on every boot since,
-  and that code is the hypervisor's answer, not the TZ's
-  (`docs/MONDIAN_AUDIO.md`, `docs/ADSP_BRINGUP.md`).
+- **Audio: the speaker plays without the DSP (2026-12-02).** The CPU clocks the
+  TDM line and drives the AW88261 pair: the pair locks (`SYSST 0x0011`),
+  switches (`0x0311`) and the 1 kHz tone is audible at -24 dB. The DSP remains
+  refused (`PAS_AUTH_AND_RESET` answers `0x300047`, the hypervisor's code), so
+  the graph above it does not run; the DSP-free path is the one that works
+  (`docs/MONDIAN_AUDIO.md`). The gate was `ml_get_timebase()` being used as a
+  frequency: the bit clock ran 39 times too slow until patch `0528` used the
+  ADT's 19.2 MHz.
 
 Current blockers, in order:
 

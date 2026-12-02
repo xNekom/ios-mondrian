@@ -262,6 +262,14 @@ shared memory: a four-slot frame makes it **play a 1 kHz tone audibly** (two
 slots drive nothing). `0510` fixes the SMMU driver to remap the PCM buffer when
 a client re-runs the worker.
 
+**The DSP-free path plays (2026-12-02).** The CPU clocks the TDM line and drives
+the AW88261 pair directly, and the pair plays a 1 kHz tone on the speaker; the
+gate was `ml_get_timebase()` used as a frequency, which made the bit clock 39
+times too slow (patch `0528`, `docs/MONDIAN_AUDIO.md`). The DSP itself is still
+refused, so the graph below does not run on iOS; the ADSP bring-up remains open
+as the route to the graph, the DSP's audio processing and anything that needs
+the island.
+
 **The ADSP bring-up is the open work item.** Every boot since 2026-11-27 fails
 `PAS_AUTH_AND_RESET` with `0x300047`, and that code is the hypervisor's, not
 the TZ's, so the graph above the DSP cannot run on iOS. The measured
