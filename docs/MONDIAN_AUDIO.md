@@ -346,12 +346,19 @@ and the two ways to start it are both closed from the ring:
   errno 0`. It only runs if the dylib is built **without** this port's new
   audio client; with that code linked, the hook produced nothing, so the build
   that gets installed is the plain one and the client is spawned, not linked.
-  The client itself is the next blocker: the port's own prebuilt binary exits
-  `0xb` (SIGSEGV) and a rebuild of `mondrian-audio-play.c` exits `0x5`
-  (SIGTRAP), both before writing its log, so neither the HAL nor the node is
-  reached yet. Debug that crash (a signal handler that appends its backtrace to
-  a mobile-writable file, since `/private/var/vm` is root-only and the client
-  runs as mobile) before re-arming it.
+  The client is the next blocker, and it is now visible. Its log goes to
+  `/private/var/mobile/Library/Logs/audio-play.log` (the client runs as mobile;
+  `/private/var/vm` is root's) and a signal handler appends the faulting
+  backtrace there. Measured 2026-12-02: with `dyld` also loading the hook into
+  the spawned child, the client died with SIGTRAP; the hook now returns at once
+  outside containermanagerd/backboardd/SpringBoard, and the client gets to
+  `CoreAudio loaded` and `5 devices, speaker=41` before a SIGSEGV at
+  `main+2448` inside Foundation - the CFString read of a device property. So
+  the HAL is there and the Speaker device exists (id 41); what breaks is the
+  tool's own property/CFString handling. Fix that (check the read's status and
+  that the object is a CFString before `CFStringGetCString`, and log the
+  property id) and the next run should set the default output and start the
+  queue, which is what makes the plug-in drain to `/dev/mondrian-audio`.
 - **launchd ignores `/Library/LaunchDaemons`.** A job written there, with
   `RunAtLoad` and `sh -c 'chmod +x ...; ...'`, is not started; only the system's
   own daemons are.

@@ -18,6 +18,9 @@
 #include <time.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <execinfo.h>
 
 typedef uint32_t AudioObjectID;
 typedef int32_t OSStatus;
@@ -145,7 +148,7 @@ callback(void *user, void *aq, void *buf)
 static void
 mondrian_play_log(const char *fmt, ...)
 {
-	FILE *f = fopen("/private/var/vm/audio-play.log", "a");
+	FILE *f = fopen("/private/var/mobile/Library/Logs/audio-play.log", "a");
 	va_list ap;
 
 	if (f == NULL) {
@@ -158,12 +161,38 @@ mondrian_play_log(const char *fmt, ...)
 	fclose(f);
 }
 
+/*
+ * A crash before any log line says nothing; the handler writes the signal and
+ * the backtrace where mobile can write (the client runs as mobile, and
+ * /private/var/vm is root's).
+ */
+static void
+mondrian_play_crash(int sig)
+{
+	void *frames[32];
+	int n = backtrace(frames, 32);
+	int fd = open("/private/var/mobile/Library/Logs/audio-play.log",
+	    O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+	if (fd >= 0) {
+		dprintf(fd, "signal %d, %d frames\n", sig, n);
+		backtrace_symbols_fd(frames, n, fd);
+		close(fd);
+	}
+	_exit(128 + sig);
+}
+
 int
 main(void)
 {
 	const char *ao = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio";
-	void *h;
+	void *h = dlopen(ao, RTLD_LAZY);
 
+	signal(SIGSEGV, mondrian_play_crash);
+	signal(SIGBUS, mondrian_play_crash);
+	signal(SIGTRAP, mondrian_play_crash);
+	signal(SIGABRT, mondrian_play_crash);
+	signal(SIGILL, mondrian_play_crash);
 	mondrian_play_log("start pid %d", (int)getpid());
 	sleep(45);	/* SpringBoard and the HAL have to be up */
 	if (h == NULL) {
