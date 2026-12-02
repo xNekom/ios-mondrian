@@ -275,8 +275,10 @@ settled (`MONDRIAN UI: sample …` lines). In order of contribution:
    waking the phone makes CoreBrightness drive it without any ring command -
    `CoreBrightness sets brightness 128`, `0`, `128 of 255` - with the DCS write
    answering `sent rc 0 ack 0` on the same path `bl` uses. The slider therefore
-   has a working device behind it; what is left is a hand on it to confirm the
-   panel follows.
+   has a working device behind it. Confirmed with a hand on it (2026-12-02):
+   dragging the Control Center slider makes CoreBrightness set `58`, `56` and
+   `55 of 255`, each followed by `MONDRIAN BL: sent rc 0 ack 0x00000000`, and
+   the panel follows. The slider is done.
    The MDSS/DSI driver would also stop the 120 Hz timer and the full-canvas
    rescale (`docs/MONDIAN_PORT.md` §3).
 3. **The EPSS rows are no longer pinned** (`0299`): `cpufreq=2` runs a
