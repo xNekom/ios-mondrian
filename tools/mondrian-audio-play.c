@@ -11,6 +11,7 @@
  * CoreAudio reached the node; with the ADSP graph up, the speaker plays them.
  */
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,7 +87,7 @@ typedef OSStatus (*aq_dispose_fn)(void *, int);
 
 static aq_enqueue_fn aq_enqueue;
 static uint32_t phase;
-static double sample_rate = 44100.0;
+static double sample_rate = 48000.0;   /* what the HAL device publishes */
 
 /* AudioBufferList: UInt32 count, then {UInt32 channels, UInt32 bytes, void *data}. */
 struct abl { uint32_t count; struct { uint32_t channels; uint32_t bytes; void *data; } b[8]; };
@@ -235,6 +236,20 @@ main(int argc, char **argv)
 			snd(1104);      /* Tock */
 			sleep(3);
 		}
+		return 0;
+	}
+	/*
+	 * vad: put Apple's VirtualAudio.plugin back where the HAL scans for
+	 * plug-ins. The root tweaks parked it in HAL.disabled because with no
+	 * output device it killed mediaserverd; now the node exists. A plain
+	 * rename, so the answer is a permission or a path problem, not a guess.
+	 */
+	if (argc > 1 && strcmp(argv[1], "vad") == 0) {
+		int r = rename(
+		    "/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin",
+		    "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin");
+
+		mondrian_play_log("vad rename -> %d errno %d", r, errno);
 		return 0;
 	}
 	/* The 45 s are for a cold boot; a client run from a live system skips them. */
@@ -513,6 +528,31 @@ main(int argc, char **argv)
 		printf("MONDRIAN PLAY: using device format %.0f/0x%x/%u ch\n",
 		    fmt.mSampleRate, (unsigned)fmt.mFormatID,
 		    (unsigned)fmt.mChannelsPerFrame);
+	}
+	{
+		/*
+		 * iOS gates a queue on its audio session. The Objective-C API
+		 * crashes this CLI (Foundation), the C one is a plain call: try
+		 * it and log both statuses so the next run says whether it is the
+		 * gate.
+		 */
+		typedef OSStatus (*as_init_fn)(void *, void *, void *, void *);
+		typedef OSStatus (*as_setactive_fn)(int);
+		as_init_fn as_init = at ? (as_init_fn)dlsym(at,
+		    "AudioSessionInitialize") : NULL;
+		as_setactive_fn as_active = at ? (as_setactive_fn)dlsym(at,
+		    "AudioSessionSetActive") : NULL;
+
+		mondrian_play_log("session init=%p active=%p",
+		    (void *)as_init, (void *)as_active);
+		if (as_init != NULL) {
+			mondrian_play_log("session init -> %d",
+			    (int)as_init(NULL, NULL, NULL, NULL));
+		}
+		if (as_active != NULL) {
+			mondrian_play_log("session active -> %d",
+			    (int)as_active(1));
+		}
 	}
 	void *aq = NULL;
 	OSStatus e;
