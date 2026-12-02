@@ -374,21 +374,58 @@ Speaker device id, the **aggregate** route is the one that plays:
 `mondrian-audio-aggregate hold` ran, exited 0, and `tdm pcm` read
 `in 142084 out 142084 drop 1276` - about three seconds of the HAL's own PCM at
 48 kHz, consumed by the clock thread while the pair was at `0x0311`. The raw
-plug-in device cannot start an AudioQueue: `aq_start` answers `-66680` (`unop`)
-exactly as this file already recorded, which is why the aggregate is the client.
+plug-in device cannot start an AudioQueue: `aq_start` answers `-66680`
+(`kAudioQueueErr_InvalidDevice`, from `AudioToolbox/AudioQueue.h`), which is why
+the aggregate is the client.
 What is **not** yet shown: the HAL's tone heard (the user has only heard the
 kernel's own square) and a *system* sound writing frames - both need the client
 to run on demand, and the hook's run watcher is unreliable: it fired once in
 some boots and not at all in others (three distinct arms in one boot produced no
 run), it fires at most once per SpringBoard start, and it ignores a command
 identical to the one it last saw, which the file's persistence makes easy to
-hit. Registering the client where launchd actually looks - `tools/
-patch-launchd-plist.py` edits a system plist's `LaunchDaemons` dict, which is
-the mechanism the root already uses - is the reliable way.
+hit. `mondrianaudio=1` is the reliable trigger instead (measured 2026-12-02):
+the hook spawns `/private/var/vm/mondrian-audio-play` 25 s into SpringBoard and
+the ring shows `MONDRIAN AUDIO CLIENT: spawning ... pid N rc 0 errno 0`. It
+spawns rather than links CoreAudio into the dylib, because a linked client left
+the hook inert.
 
 The whole chain is therefore proven end to end on iOS without the DSP:
 CoreAudio -> the plug-in's writer -> `/dev/mondrian-audio` -> the soft ring ->
 the soft-TDM frame -> the AW88261 pair -> the speaker.
+
+**The node exists only with the ADSP started (measured 2026-12-02).** `0509`
+creates `/dev/mondrian-audio` from `mondrian_adsp_start()`, so a boot without
+`mondrianadsp=1` has no node and the plug-in logs
+`/dev/mondrian-audio: No such file or directory: the Speaker output is dropped`
+while everything above it looks healthy (device list, default output, queue
+created). Carry `mondrianadsp=1` with `mondrianaudio=1` in
+`tools/boards.py`; `/private/var/vm/adsp.mbn` must be on the root (the first
+bytes are `7f 45 4c 46`).
+
+**What a sessionless client can and cannot do (measured 2026-12-02, both args
+in the line).** With the node up, `tools/mondrian-audio-play.c` set the default
+output to `Speaker` (`default set=0 read=41`), created the queue and enqueued
+three buffers, and stopped at the same wall as 2026-11-30: `ioproc -> 'unop'`
+and `aq_start -> -66680`. Two more answers point at the session layer, not at
+the plug-in:
+
+- `AudioComponentFindNext('auou','ahal','appl')` returns NULL in this process
+  (`auhal comp 0x0`), so an app-style HALOutput unit cannot even be built.
+- `AudioServicesPlaySystemSound(1104)` returns without error and produces no
+  frames, with `Speaker` or with the aggregate as the default output.
+
+So the plug-in, the node and the soft ring all work (an aggregate IOProc writes
+PCM: `in 4096`, `PCM 256 frames`), and what is missing is the iOS audio session
+that gives a client its route. `VirtualAudio` is that layer and remains the
+open front; everything below it needs no more probes.
+
+**An aggregate lives only while its creator does (measured 2026-12-02).** With
+the aggregate spawned by the UI hook's watcher (`posix_spawn` from
+SpringBoard), the process disappears with a SpringBoard restart and the device
+with it: the next client reads five devices and `default set=0 read=50`
+(Actuator), not the aggregate. A persistent aggregate needs a daemon that
+survives SpringBoard, which is the launchd job the root's own plist mechanism
+would have to carry.
 
 ## GLINK and GPR
 
