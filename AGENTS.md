@@ -53,6 +53,38 @@ workstation backup, because a reachable fastboot restores the device.
   every write, and every destructive step waits for the user. Fastboot access
   is the real disaster baseline.
 
+## Legal posture: patches are ours, iOS is not
+
+Booting iOS on hardware you own is treated here as interoperability work, not
+piracy. The distinction that matters for this repository is what crosses the
+wire, not what runs on the test unit.
+
+- **Everything committed here is first-party or licensed.** The shim, the
+  patches under `xnu/patches-mondrian`, the host tools and the userland hooks
+  are original code, so their copyright belongs to their authors. Keep it that
+  way: `git cherry-pick -x`, or a `Co-authored-by:` line when copying by hand,
+  and check a donor's licence before importing (`iOSPlus10` is MIT; OneiOS ships
+  no licence file, so read it and do not copy it).
+- **Never commit Apple's code or images.** No IPSW, no extracted kernel,
+  `dyld` caches, frameworks, `iBoot`/`LLB` blobs or modified iOS images, and no
+  downloaded XNU release tarball. Each user obtains the firmware themselves and
+  the tooling patches it in place; `tools/` holds the addresses and scripts,
+  never the bytes. R04 already fails a tracked disk image, and the `.gitignore`
+  keeps `out/`, `backup/` and the `xnu` build trees out of history.
+- **Reverse engineering for compatibility is covered** by the interoperability
+  cases (`Sega v. Accolade`, `Sony v. Connectix`) and by the recurring DMCA
+  §1201 exemptions for jailbreaking, security research and interoperability on
+  phones. Reading the vendor kernel, the live device tree and the vendor
+  firmware to learn a register sequence is exactly the work those cover; using
+  that knowledge to pirate apps or paid services is not, and has no place here.
+- **A voided warranty is not a legal problem.** The device is owned hardware;
+  a EULA breach is a civil matter between the user and the vendor. Never
+  distribute Apple binaries, never sell an image and never imply the vendor
+  endorses the port.
+
+When in doubt, the safe move is the same one the rest of the repo uses: publish
+the patch and the numbers, let each user supply the firmware.
+
 ## Never build an image from guessed addresses
 
 The shim takes the framebuffer and the UFS host from the device tree, and
