@@ -340,12 +340,18 @@ and the two ways to start it are both closed from the ring:
   already uses. The hook now also **builds with Xcode 27's SDK** (the hand
   written `xpc` block is behind `__has_include`, and the one function the SDK
   marks unavailable is reached through a `weak_import` alias), so the host can
-  rebuild and drop it without the CI or a root flash. What is still unproven is
-  that the injected dylib runs: with it present and the mask including
-  SpringBoard (`3334` is bits 1 and 2 = backboardd and SpringBoard; `3338`
-  drops both), the run watcher still produced no client log, so the next check
-  is whether dyld refuses this dylib (a minimal build of the hook without the
-  new audio code isolates the dylib from the injection).
+  rebuild and drop it without the CI or a root flash. Measured 2026-12-02: the injected dylib **does** run with `0531` and the mask
+  `3334` (bits 1 and 2 = backboardd and SpringBoard; `3338` drops both) - the
+  ring shows `MONDRIAN RUN: /private/var/vm/mondrian-audio-play pid 260 rc 0
+  errno 0`. It only runs if the dylib is built **without** this port's new
+  audio client; with that code linked, the hook produced nothing, so the build
+  that gets installed is the plain one and the client is spawned, not linked.
+  The client itself is the next blocker: the port's own prebuilt binary exits
+  `0xb` (SIGSEGV) and a rebuild of `mondrian-audio-play.c` exits `0x5`
+  (SIGTRAP), both before writing its log, so neither the HAL nor the node is
+  reached yet. Debug that crash (a signal handler that appends its backtrace to
+  a mobile-writable file, since `/private/var/vm` is root-only and the client
+  runs as mobile) before re-arming it.
 - **launchd ignores `/Library/LaunchDaemons`.** A job written there, with
   `RunAtLoad` and `sh -c 'chmod +x ...; ...'`, is not started; only the system's
   own daemons are.
