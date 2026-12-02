@@ -213,6 +213,16 @@ bridge - are now testable per boot: `adspxo=1` (default) adds `xo.lvl` at index
 3 to the rail vote, and `adspglinkearly=1` starts GLINK between the segment
 copies and `auth_and_reset` instead of after READY. `adspxo=0` leaves the xo
 vote out, so the two are bisected over boots.
+
+The bit clock was 20 to 40 times too slow, and the reason is a platform bug:
+`ml_get_timebase()` returns the current timebase COUNT (osfmk/arm64/
+machine_routines.c builds it from `cpu_base_timebase` plus the hardware clock),
+not the frequency, so `audio_timebase_hz` held a tick count - 389M to 754M in
+the logs - and every half period was divided by that instead of by the ADT's
+19,200,000. The pair therefore saw a ~150 kHz clock with a frame configured for
+3.072 MHz, which is why the PLL locked only in the boots where the tick count
+happened to be near the right value. The probe now uses `MONDRIAN_TIMEBASE_HZ`
+(the value `tools/boards.py` puts in the ADT) and logs it.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -951,7 +961,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  
  	for (i = 0; i < ADSP_MAX_PHDRS; i++) {
  		struct adsp_phdr *p = &adsp_phdr[i];
-@@ -1725,17 +2241,188 @@ adsp_run(void)
+@@ -1725,19 +2241,191 @@ adsp_run(void)
  			}
  		}
  	}
@@ -1079,7 +1089,7 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 +		if (PE_parse_boot_argn("adspbb", &bb, sizeof(bb)) && bb != 0) {
 +			vm_offset_t p = ml_io_map_unmappable(0x0f100000ULL +
 +			    0x1000ULL * 121ULL, 0x1000, VM_WIMG_IO);
-+			uint64_t t0, t1, hzb = ml_get_timebase();
++			uint64_t t0, t1, hzb = 19200000u;
 +			uint32_t n;
 +
 +			adsp_log("bb: sck page -> 0x%lx", (unsigned long)p);
@@ -1143,8 +1153,12 @@ diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
  	}
 +ready:
  	ready = adsp_wait_ready();
- 	hz = ml_get_timebase();
+-	hz = ml_get_timebase();
++	/* ml_get_timebase() is a tick count, not the frequency; see the probe. */
++	hz = 19200000u;
  	adsp_log("ready=0x%x after %llu ms%s", ready,
+ 	    (unsigned long long)((mach_absolute_time() - start) * 1000 / hz),
+ 	    ready == 0xffffffffu ? " (no value)" :
 diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 --- a/bsd/dev/mondrian_audio_probe.c
 +++ b/bsd/dev/mondrian_audio_probe.c
@@ -1164,7 +1178,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  #define AUDIO_AW88261_EFRH4		0x78
  #define AUDIO_AW88261_EFRH3		0x79
  #define AUDIO_AW88261_EFRL4		0x7c
-@@ -107,8 +109,32 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+@@ -107,10 +109,36 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
  #define AUDIO_AW_SYSST_SWS		(1U << 8)
  #define AUDIO_AW_SYSST_SWITCHING	(AUDIO_AW_SYSST_BSTS | AUDIO_AW_SYSST_SWS)
  #define AUDIO_AW_SYSST_FAULTS		0xc86aU
@@ -1196,8 +1210,12 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +#define AUDIO_AW_START_VOLUME		(24U * 8U)
  #define AUDIO_AW_VOLUME_MUTE		(90U * 8U)
  #define AUDIO_AW_VOLUME_STEP		(6U * 8U)
++/* tools/boards.py timebase; mkadt writes it as timebase-frequency. */
++#define MONDRIAN_TIMEBASE_HZ		19200000u
  #define AUDIO_AW_PLL_TRIES		20
-@@ -282,6 +308,20 @@ audio_reset_level(vm_offset_t page, int high)
+ #define AUDIO_AW_STATUS_TRIES		10
+ 
+@@ -282,6 +310,20 @@ audio_reset_level(vm_offset_t page, int high)
  	    AUDIO_TLMM_DRIVE_16MA, 1));
  }
  
@@ -1218,7 +1236,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  static int
  audio_map_pins(struct audio_pins *pins, int prepare)
  {
-@@ -887,6 +927,39 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -887,6 +929,39 @@ audio_amp_start_one(struct audio_amp *a)
  		return EIO;
  	}
  	delay(2000);
@@ -1258,7 +1276,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	for (tries = 0; tries < AUDIO_AW_PLL_TRIES; tries++) {
  		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
  		    &status, &why) != 0) {
-@@ -898,6 +971,46 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -898,6 +973,46 @@ audio_amp_start_one(struct audio_amp *a)
  		}
  		delay(2000);
  	}
@@ -1305,7 +1323,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	audio_log("%s: status 0x%04x, PLL %s", a->where, status,
  	    tries < AUDIO_AW_PLL_TRIES ? "locked to the bit clock" :
  	    "did not lock: no bit clock?");
-@@ -956,6 +1069,9 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -956,6 +1071,9 @@ audio_amp_start_one(struct audio_amp *a)
  		return EIO;
  	}
  
@@ -1315,7 +1333,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	value = (uint16_t)(a->volume_high |
  	    (a->volume_at / AUDIO_AW_VOLUME_STEP) << 6 |
  	    a->volume_at % AUDIO_AW_VOLUME_STEP);
-@@ -1022,7 +1138,7 @@ audio_amp_power_down(struct audio_amp *a)
+@@ -1022,7 +1140,7 @@ audio_amp_power_down(struct audio_amp *a)
  int
  mondrian_audio_amp_start(void)
  {
@@ -1324,7 +1342,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	int wait;
  
  	if (audio_probe_mode < AUDIO_MODE_PREPARE) {
-@@ -1054,21 +1170,47 @@ mondrian_audio_amp_start(void)
+@@ -1054,21 +1172,47 @@ mondrian_audio_amp_start(void)
  	    AUDIO_SPKSW_GPIO);
  	audio_spksw(&audio_bus, 1);
  	delay(1000);
@@ -1382,7 +1400,30 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	}
  	mondrian_log_flush_now();
  	return 0;
-@@ -1393,7 +1535,596 @@ mondrian_audio_probe_start(void)
+@@ -1273,10 +1417,18 @@ mondrian_audio_probe_thread(__unused void *arg, __unused wait_result_t wr)
+ 	int error;
+ 	unsigned i;
+ 
+-	audio_timebase_hz = ml_get_timebase();
+-	if (audio_timebase_hz == 0) {
+-		audio_timebase_hz = 19200000;
+-	}
++	/*
++	 * ml_get_timebase() returns the current timebase COUNT, not the
++	 * frequency (osfmk/arm64/machine_routines.c: cpu_base_timebase plus the
++	 * hardware clock), so using it here made every bit-clock period 20 to 40
++	 * times too long - the pair saw a ~150 kHz clock instead of 3.072 MHz and
++	 * locked only when the tick count happened to be near a right value. The
++	 * ADT declares the real rate: tools/boards.py timebase = 19200000, and
++	 * tools/mkadt.py writes it as timebase-frequency.
++	 */
++	audio_timebase_hz = MONDRIAN_TIMEBASE_HZ;
++	audio_log("softtdm: timebase %u Hz (the ADT's, not ml_get_timebase)",
++	    audio_timebase_hz);
+ 	if (audio_map_pins(pins, mode >= AUDIO_MODE_PREPARE) != 0) {
+ 		goto done;
+ 	}
+@@ -1393,7 +1545,596 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
