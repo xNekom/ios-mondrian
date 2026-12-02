@@ -221,6 +221,14 @@ the touch's 16 MB hole - never "check the DSP is alive" with a register read.
 The SMP2P item and the auth status are the only witnesses the AP has
 (`docs/ADSP_BRINGUP.md`).
 
+**Locking the phone with the ring's power key takes the ring away.** Pressing
+`key 0` (power) to lock, and even the wake that follows, leaves the USB gadget
+detached: `en6` stays configured on the Mac but the phone is no longer on the
+bus, does not answer ARP or ping, does not re-enumerate when the cable is
+replugged, and only a reboot brings it back (measured 2026-12-02). Do not lock
+or sleep the phone in the middle of a measurement; drive the UI with `tap` and
+`swipe`, which do not touch the power state.
+
 **The AW88261 wants its reset pin, not the I2C soft reset.** Writing `0x55aa`
 into register 0 leaves the part in whatever state a failed power-up put it in:
 after one start that falls back to `SYSST 0x0000`, no frame, divider or
