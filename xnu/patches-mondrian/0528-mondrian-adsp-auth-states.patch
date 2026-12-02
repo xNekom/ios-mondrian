@@ -242,6 +242,11 @@ The frame is now the vendor DT's 1.536 MHz one: two 16-bit slots at 48 kHz
 what the loop can hold - 3.072 MHz was at the edge of what the MMIO stores
 allow. `tdm pcm` also reports the clock thread's total frames, so its real rate
 is one subtraction away instead of a guess.
+
+The clock thread holds the vendor's 1.536 MHz frame at ~49,700 frames per
+second (two `tdm pcm` reads two seconds apart), so the consumer is paced
+correctly. The PCM test's drops were its own bug - `delay(n * 1000 / 48000)`
+is 5 microseconds, not 5.3 milliseconds - and it now paces at 48 kHz.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1443,7 +1448,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	if (audio_map_pins(pins, mode >= AUDIO_MODE_PREPARE) != 0) {
  		goto done;
  	}
-@@ -1393,7 +1546,687 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1546,689 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1626,7 +1631,9 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		}
 +		mondrian_audio_soft_pcm(buf, n);
 +		done += n;
-+		delay(n * 1000u / 48000u);
++		/* n frames at 48 kHz, in microseconds (1000 would be 5 us, not
++		 * 5.3 ms: the first version pushed 1000 times too fast). */
++		delay(n * 1000000u / 48000u);
 +	}
 +	audio_log("pcm test: %u frames injected", done);
 +	mondrian_log_flush_now();
