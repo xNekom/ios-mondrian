@@ -29,9 +29,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# git and opencode write progress to stderr; do not turn that into a terminating
+# error on the PowerShell versions that opt into native-command error handling.
+if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+    $PSNativeCommandUseErrorActionPreference = $false
+}
 
 function Say([string]$Message) { Write-Host "== $Message" }
-function Die([string]$Message) { Write-Error $Message; exit 1 }
+function Die([string]$Message) { Write-Host "error: $Message"; exit 1 }
 
 if (-not (Test-Path -LiteralPath $Bundle)) { Die "bundle not found: $Bundle" }
 if (-not (Test-Path -LiteralPath (Join-Path $Repo ".git"))) {
