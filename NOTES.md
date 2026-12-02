@@ -221,6 +221,17 @@ the touch's 16 MB hole - never "check the DSP is alive" with a register read.
 The SMP2P item and the auth status are the only witnesses the AP has
 (`docs/ADSP_BRINGUP.md`).
 
+**`ml_get_timebase()` is a tick count, not a frequency.** XNU's
+`osfmk/arm64/machine_routines.c` builds it from `cpu_base_timebase` plus the
+hardware clock, so it grows with time - 389M to 754M in one afternoon's logs -
+and the ADT's real rate is `tools/boards.py`'s `timebase = 19200000`, written
+by `tools/mkadt.py` as `timebase-frequency`. Anything that divides by it as if
+it were Hz is wrong by two orders of magnitude: the soft TDM did, which made
+the bit clock ~150 kHz instead of 3.072 MHz (patch `0528` now uses the constant
+and logs it). `mondrian_touch.c` (`mondrian_spi_hz`), `mondrian_clock.c`
+(`mondrian_utc_hz`) and the ADSP worker's timing logs still take it from there
+and want the same audit.
+
 **Locking the phone with the ring's power key takes the ring away.** Pressing
 `key 0` (power) to lock, and even the wake that follows, leaves the USB gadget
 detached: `en6` stays configured on the Mac but the phone is no longer on the
