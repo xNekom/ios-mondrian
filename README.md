@@ -243,6 +243,7 @@ tools/phone-log.sh out/boot-mondrian.img ring.txt
 | `docs/QEMU_TESTING.md` | booting the same payload on QEMU's `virt` machine |
 | `docs/BUILD_LINUX.md` | building the kernel on Windows/WSL2, with no Mac |
 | `docs/HANDOFF_MACOS.md` | continuing on a Mac: mounting the HFS+ root and patching the dyld shared cache |
+| `docs/HANDOFF_WINDOWS.md` | moving a checkout and its OpenCode session to Windows/WSL |
 | `docs/PAC_PROBE.md` | whether this phone can run an arm64e kernel: the PAC measurements |
 | `NOTES.md` | port state, measured hardware facts and the traps already paid for |
 

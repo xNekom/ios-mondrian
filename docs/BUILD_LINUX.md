@@ -10,7 +10,8 @@ Mach-O toolchain**. Two other paths exist and are not described here: the CI
 build.
 
 Everything lives under `tools/wsl/`; the patch series and the staging scripts
-are the same ones the Mac and the CI use, untouched.
+are the same ones the Mac and the CI use, untouched. Moving an existing checkout
+and its OpenCode session to this path is `docs/HANDOFF_WINDOWS.md`.
 
 ## One-time setup
 
