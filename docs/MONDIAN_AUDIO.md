@@ -323,6 +323,30 @@ a boot when ignored:
   volume), and the start path now unmutes at -24 dB and leaves a running part
   running.
 
+## The HAL's frames need a client, and the root has none
+
+`tools/mondrian-audio-play.c` is the media client: it makes the HAL device whose
+uid is Speaker the default output, starts an AudioQueue and runs three seconds,
+and it logs every step to `/private/var/vm/audio-play.log` because its stdout
+(`/dev/console`) shows nothing on this port. Measured 2026-12-02, it never ran,
+and the two ways to start it are both closed from the ring:
+
+- **The UI hook is not on the root.** `DYLD_INSERT_LIBRARIES` names
+  `/usr/libexec/mondrian-ui-hook.dylib` (`0106`) and the file does not exist -
+  neither does a copy under `/private/var/vm` - so no hook code runs at all,
+  including its run watcher, which is the only thing that could spawn the
+  client. The hook also does not build with Xcode 27's SDK: the file declares
+  `xpc` by hand because the 16.5 SDK had no headers, and the newer SDK does,
+  which collides. Build it with the CI's 16.5 SDK and install it into the root.
+- **launchd ignores `/Library/LaunchDaemons`.** A job written there, with
+  `RunAtLoad` and `sh -c 'chmod +x ...; ...'`, is not started; only the system's
+  own daemons are.
+
+So the last link is a root/tooling change, not a boot: install the hook (or a
+properly registered daemon) into the root image and the client will write into
+`/dev/mondrian-audio`, which the kernel already routes to the soft ring when the
+DSP's ring does not exist.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the

@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <stdarg.h>
+#include <unistd.h>
 
 typedef uint32_t AudioObjectID;
 typedef int32_t OSStatus;
@@ -135,14 +137,39 @@ callback(void *user, void *aq, void *buf)
 	(void)aq_enqueue(aq, (struct aqbuf *)buf, 0, NULL);
 }
 
+/*
+ * The hook spawns this with its stdout on /dev/console, which on this port is
+ * the framebuffer console and shows nothing, so a failure is invisible. Every
+ * step is also appended to a file the host can read with the ring's `rf`.
+ */
+static void
+mondrian_play_log(const char *fmt, ...)
+{
+	FILE *f = fopen("/private/var/vm/audio-play.log", "a");
+	va_list ap;
+
+	if (f == NULL) {
+		return;
+	}
+	va_start(ap, fmt);
+	vfprintf(f, fmt, ap);
+	va_end(ap);
+	fputc('\n', f);
+	fclose(f);
+}
+
 int
 main(void)
 {
 	const char *ao = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio";
-	void *h = dlopen(ao, RTLD_LAZY);
+	void *h;
+
+	mondrian_play_log("start pid %d", (int)getpid());
+	sleep(45);	/* SpringBoard and the HAL have to be up */
 	if (h == NULL) {
 		h = dlopen("/usr/lib/libAudioObject.dylib", RTLD_LAZY);
 	}
+	mondrian_play_log("CoreAudio %s", h ? "loaded" : "MISSING");
 	if (h == NULL) {
 		printf("MONDRIAN PLAY: no CoreAudio\n");
 		return 1;
@@ -192,6 +219,7 @@ main(void)
 		}
 	}
 	printf("MONDRIAN PLAY: %u devices, speaker=%u\n", n, (unsigned)speaker);
+	mondrian_play_log("%u devices, speaker=%u", n, (unsigned)speaker);
 	if (speaker == 0) {
 		printf("MONDRIAN PLAY: no Speaker uid\n");
 		return 1;
