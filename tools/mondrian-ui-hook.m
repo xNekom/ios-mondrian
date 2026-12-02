@@ -20092,6 +20092,45 @@ mondrian_dump_images(void)
 	}
 }
 
+/*
+ * The media client, spawned and not linked: CoreAudio inside this injected
+ * dylib produces nothing (measured 2026-12-02 - with the client linked, the
+ * hook's own hooking stops working), while the same client runs from the root
+ * and logs on the console. Boot-arg `mondrianaudio=1` starts it once per
+ * SpringBoard, late enough for mediaserverd to have published the HAL devices.
+ */
+static void *
+mondrian_audio_client(void *unused)
+{
+	posix_spawn_file_actions_t actions;
+	char *argv[] = { "/private/var/vm/mondrian-audio-play", NULL };
+	pid_t pid = 0;
+	int out, rc;
+
+	extern char **environ;
+
+	(void)unused;
+	sleep(25);
+	out = open("/dev/console", O_WRONLY);
+	(void)posix_spawn_file_actions_init(&actions);
+	if (out >= 0) {
+		(void)posix_spawn_file_actions_adddup2(&actions, out, STDOUT_FILENO);
+		(void)posix_spawn_file_actions_adddup2(&actions, out, STDERR_FILENO);
+	}
+	mondrian_probe_fmt("MONDRIAN AUDIO CLIENT: spawning %s\n", argv[0]);
+	/* wfile writes the bytes and not the mode (tools/usb-ring.py). */
+	(void)chmod(argv[0], 0755);
+	errno = 0;
+	rc = posix_spawn(&pid, argv[0], &actions, NULL, argv, environ);
+	mondrian_probe_fmt("MONDRIAN AUDIO CLIENT: pid %d rc %d errno %d\n",
+	    (int)pid, rc, errno);
+	(void)posix_spawn_file_actions_destroy(&actions);
+	if (out >= 0) {
+		(void)close(out);
+	}
+	return NULL;
+}
+
 __attribute__((constructor))
 static void
 mondrian_install_ui_hooks(void)
@@ -20149,6 +20188,14 @@ mondrian_install_ui_hooks(void)
 
 		if (pthread_create(&opener, NULL, mondrian_open_thread, NULL) == 0) {
 			(void)pthread_detach(opener);
+		}
+		if (boot_arg_set("mondrianaudio=1")) {
+			pthread_t client;
+
+			if (pthread_create(&client, NULL, mondrian_audio_client,
+			    NULL) == 0) {
+				(void)pthread_detach(client);
+			}
 		}
 	}
 	/*

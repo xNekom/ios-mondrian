@@ -74,6 +74,7 @@ typedef OSStatus (*data_fn)(AudioObjectID, const struct pa *, uint32_t,
 typedef OSStatus (*set_fn)(AudioObjectID, const struct pa *, uint32_t,
     const void *, uint32_t, const void *);
 typedef unsigned char (*cfstr_fn)(const void *, char *, long, uint32_t);
+typedef const void *(*cfmk_fn)(const void *, const char *, uint32_t);
 
 typedef OSStatus (*aq_new_fn)(const struct asbd *, aq_cb, void *, void *, void *,
     uint32_t, void **);
@@ -115,6 +116,28 @@ ioproc(AudioObjectID dev, const void *now, const void *inData, const void *inTim
 	return 0;
 }
 static struct asbd dev_fmt;      /* the stream's own format, when it reads */
+
+/* The HALOutput render callback: float32 stereo, the format set above. */
+static OSStatus
+auhal_render(void *ref, uint32_t *flags, const void *ts, uint32_t bus,
+    uint32_t frames, struct abl *out)
+{
+	float *p;
+	uint32_t i;
+
+	(void)ref; (void)flags; (void)ts; (void)bus;
+	if (out == NULL || out->count == 0 || out->b[0].data == NULL) {
+		return 0;
+	}
+	p = (float *)out->b[0].data;
+	for (i = 0; i < frames && i * 2 + 1 < out->b[0].bytes / 4; i++) {
+		float v = ((phase++ / 40) & 1) ? 0.05f : -0.05f;
+
+		p[i * 2] = v;
+		p[i * 2 + 1] = v;
+	}
+	return 0;
+}
 
 static void
 fill(struct aqbuf *buf)
@@ -194,7 +217,30 @@ main(int argc, char **argv)
 	signal(SIGABRT, mondrian_play_crash);
 	signal(SIGILL, mondrian_play_crash);
 	mondrian_play_log("start pid %d", (int)getpid());
-	sleep(45);	/* SpringBoard and the HAL have to be up */
+	/*
+	 * sysonly: play one system sound and stop, without touching the default
+	 * output. It is how the aggregate-default probe asks the system (not this
+	 * process) to render, so the frame counters answer whether the OS can use
+	 * whatever is default at that moment. Checked before the cold-boot sleep.
+	 */
+	if (argc > 1 && strcmp(argv[1], "sysonly") == 0) {
+		void *tb = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+		    RTLD_LAZY);
+		typedef void (*snd_fn)(uint32_t);
+		snd_fn snd = tb ? (snd_fn)dlsym(tb,
+		    "AudioServicesPlaySystemSound") : NULL;
+
+		mondrian_play_log("sysonly %s", snd != NULL ? "found" : "MISSING");
+		if (snd != NULL) {
+			snd(1104);      /* Tock */
+			sleep(3);
+		}
+		return 0;
+	}
+	/* The 45 s are for a cold boot; a client run from a live system skips them. */
+	if (!(argc > 1 && strcmp(argv[1], "nosleep") == 0)) {
+		sleep(45);
+	}
 	if (h == NULL) {
 		h = dlopen("/usr/lib/libAudioObject.dylib", RTLD_LAZY);
 	}
@@ -212,6 +258,7 @@ main(int argc, char **argv)
 	void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
 	    RTLD_LAZY);
 	cfstr_fn cfstr = cf ? (cfstr_fn)dlsym(cf, "CFStringGetCString") : NULL;
+	cfmk_fn cfmk = cf ? (cfmk_fn)dlsym(cf, "CFStringCreateWithCString") : NULL;
 	if (get_size == NULL || get_data == NULL || set_data == NULL || cfstr == NULL) {
 		printf("MONDRIAN PLAY: missing symbols\n");
 		return 1;
@@ -224,6 +271,14 @@ main(int argc, char **argv)
 	AudioObjectID *ids;
 	AudioObjectID speaker = 0;
 	const void *speaker_ref = NULL;
+	/*
+	 * aggq: the queue's device is an aggregate over Speaker, not the plug-in
+	 * device. A queue refuses the plug-in device here (kAudioQueueErr_
+	 * InvalidDevice) while the aggregate accepts an IOProc, so this mode says
+	 * whether the system's own queue path can play through an aggregate.
+	 */
+	const char *want = (argc > 1 && strcmp(argv[1], "aggq") == 0) ?
+	    "com.mondrian.aggregate" : "Speaker";
 
 	get_size(SYS, &devs, 0, NULL, &size);
 	if (size == 0) {
@@ -252,17 +307,19 @@ main(int argc, char **argv)
 			continue;
 		}
 		cfstr(ref, text, sizeof(text), 0x08000100);
-		if (strcmp(text, "Speaker") == 0) {
+		if (strcmp(text, want) == 0) {
 			speaker = ids[i];
 			speaker_ref = ref;
 		}
 	}
-	printf("MONDRIAN PLAY: %u devices, speaker=%u\n", n, (unsigned)speaker);
-	mondrian_play_log("%u devices, speaker=%u", n, (unsigned)speaker);
+	printf("MONDRIAN PLAY: %u devices, %s=%u\n", n, want,
+	    (unsigned)speaker);
+	mondrian_play_log("%u devices, %s=%u", n, want, (unsigned)speaker);
 	if (speaker == 0) {
-		printf("MONDRIAN PLAY: no Speaker uid\n");
+		printf("MONDRIAN PLAY: no %s uid\n", want);
 		return 1;
 	}
+	(void)cfmk;
 	/*
 	 * The stream/layout reads below are diagnostics, and on 2026-12-02 the
 	 * client died inside one of them (SIGSEGV, Foundation, right after the
@@ -349,8 +406,81 @@ main(int argc, char **argv)
 		    (unsigned)back);
 	}
 
+	/*
+	 * Two probes that do not need this process to own an audio session:
+	 *
+	 * - a system sound is played by mediaserverd itself, through the
+	 *   session of whoever asked, so it says whether the HAL can be
+	 *   started by the system at all;
+	 * - a HALOutput unit is the unit an app uses; if it starts where the
+	 *   AudioQueue does not, the queue's refusal is its own device check
+	 *   and not the plug-in.
+	 */
 	void *at = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
 	    RTLD_LAZY);
+	{
+		typedef void (*snd_fn)(uint32_t);
+		snd_fn snd = at ? (snd_fn)dlsym(at, "AudioServicesPlaySystemSound") : NULL;
+
+		mondrian_play_log("system sound %s", snd != NULL ? "found" : "MISSING");
+		if (snd != NULL) {
+			snd(1104);      /* Tock */
+			sleep(2);
+		}
+	}
+	{
+		struct cd { uint32_t type, sub, man, flags, reserved; } desc = {
+			FOURCC('a', 'u', 'o', 'u'), FOURCC('a', 'h', 'a', 'l'),
+			FOURCC('a', 'p', 'p', 'l'), 0, 0 };
+		typedef void *(*find_fn)(void *, const struct cd *);
+		typedef OSStatus (*new_fn)(void *, void **);
+		typedef OSStatus (*setp_fn)(void *, uint32_t, uint32_t, uint32_t,
+		    const void *, uint32_t);
+		typedef OSStatus (*init_fn)(void *);
+		typedef OSStatus (*start_fn)(void *);
+		find_fn find = (find_fn)dlsym(h, "AudioComponentFindNext");
+		new_fn anew = (new_fn)dlsym(h, "AudioComponentInstanceNew");
+		setp_fn aset = (setp_fn)dlsym(h, "AudioUnitSetProperty");
+		init_fn ainit = (init_fn)dlsym(h, "AudioUnitInitialize");
+		start_fn astart = (start_fn)dlsym(h, "AudioOutputUnitStart");
+		void *unit = NULL, *comp = NULL;
+
+		if (find != NULL && anew != NULL && aset != NULL && ainit != NULL &&
+		    astart != NULL) {
+			comp = find(NULL, &desc);
+		}
+		mondrian_play_log("auhal comp %p", comp);
+		if (comp != NULL && anew(comp, &unit) == 0 && unit != NULL) {
+			struct asbd f = { 0 };
+			OSStatus s1, s2, s3, s4;
+
+			f.mSampleRate = sample_rate;
+			f.mFormatID = FOURCC('l', 'p', 'c', 'm');
+			f.mFormatFlags = 1 | 8;     /* float, packed */
+			f.mBytesPerPacket = 8;
+			f.mFramesPerPacket = 1;
+			f.mBytesPerFrame = 8;
+			f.mChannelsPerFrame = 2;
+			f.mBitsPerChannel = 32;
+			s1 = aset(unit, 2000 /* current device */, 0, 0, &speaker,
+			    sizeof speaker);
+			s2 = aset(unit, 8 /* stream format */, 1, 0, &f, sizeof f);
+			s3 = aset(unit, 23 /* set render callback */, 1, 0,
+			    &(struct { OSStatus (*proc)(void *, uint32_t *,
+			    const void *, uint32_t, uint32_t, struct abl *);
+			    void *ref; }){ auhal_render, NULL },
+			    2 * sizeof(void *));
+			s4 = ainit(unit);
+			mondrian_play_log("auhal dev=%d fmt=%d cb=%d init=%d",
+			    (int)s1, (int)s2, (int)s3, (int)s4);
+			if (s4 == 0) {
+				mondrian_play_log("auhal start -> %d",
+				    (int)astart(unit));
+				sleep(3);
+			}
+		}
+	}
+
 	aq_new_fn aq_new = at ? (aq_new_fn)dlsym(at, "AudioQueueNewOutput") : NULL;
 	aq_alloc_fn aq_alloc = at ? (aq_alloc_fn)dlsym(at,
 	    "AudioQueueAllocateBuffer") : NULL;
