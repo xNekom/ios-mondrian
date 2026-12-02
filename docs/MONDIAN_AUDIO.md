@@ -310,6 +310,10 @@ a boot when ignored:
   `amplifier switching`. `SWS` (bit 8) alternates with the tone's halves
   (`0x0311`/`0x0211`/`0x0011` across reads), which is the class D following the
   signal - so the software clock was never the limit; the arithmetic was.
+  The frame is the vendor DT's 1.536 MHz one (two 16-bit slots, `tdm bits 32`,
+  `I2SCTRL1 = 0x3408`): at 3.072 MHz the loop sat at the edge of what the MMIO
+  stores allow, and two `tdm pcm` reads two seconds apart now show **~49,700
+  frames per second**, which is the 48 kHz it is built for.
 - **The class D only stays up for about half a second.** With the PLL locked,
   `AMPPD` cleared reaches `0x0311` for roughly 0.5 s and then the part falls
   back to `0x0000` with no fault bit set and `SYSCTRL` still `0x73c0`. That is
