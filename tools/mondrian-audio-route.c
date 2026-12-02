@@ -16,6 +16,7 @@
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <execinfo.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -339,8 +340,20 @@ static void
 mondrian_route_init(void)
 {
 	pthread_t thread;
+	int r;
 
-	syslog(LOG_NOTICE, "MONDRIAN ROUTE: load pid %d", (int)getpid());
+	/*
+	 * VirtualAudio is the routing layer iOS clients need (a plug-in device has
+	 * no I/O context of its own). The root tweaks parked it in HAL.disabled
+	 * because with no output device it killed the server; the node exists
+	 * now. This runs as mediaserverd, the process that scans the directory,
+	 * and before its HAL is up: a rename, whose result the ring records.
+	 */
+	errno = 0;
+	r = rename("/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin",
+	    "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin");
+	syslog(LOG_NOTICE, "MONDRIAN ROUTE: load pid %d vad rename -> %d errno %d",
+	    (int)getpid(), r, errno);
 	if (pthread_create(&thread, NULL, mondrian_route_thread, NULL) == 0)
 		pthread_detach(thread);
 	mondrian_schedule_main_query();

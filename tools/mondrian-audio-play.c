@@ -239,17 +239,23 @@ main(int argc, char **argv)
 		return 0;
 	}
 	/*
-	 * vad: put Apple's VirtualAudio.plugin back where the HAL scans for
-	 * plug-ins. The root tweaks parked it in HAL.disabled because with no
-	 * output device it killed mediaserverd; now the node exists. A plain
-	 * rename, so the answer is a permission or a path problem, not a guess.
+	 * Put Apple's VirtualAudio.plugin back where the HAL scans for plug-ins,
+	 * every run: the root tweaks parked it in HAL.disabled when there was no
+	 * output device, and the rename is idempotent (it fails once it is in
+	 * place). The result is logged, so a permission problem is visible
+	 * instead of guessed.
 	 */
-	if (argc > 1 && strcmp(argv[1], "vad") == 0) {
+	{
 		int r = rename(
 		    "/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin",
 		    "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin");
 
 		mondrian_play_log("vad rename -> %d errno %d", r, errno);
+	}
+	/*
+	 * vad: the same step alone, for a run that must not touch the queue.
+	 */
+	if (argc > 1 && strcmp(argv[1], "vad") == 0) {
 		return 0;
 	}
 	/* The 45 s are for a cold boot; a client run from a live system skips them. */
@@ -409,6 +415,32 @@ main(int argc, char **argv)
 	{
 		OSStatus se;
 
+		/*
+		 * Leave a non-Speaker default alone: the aggregate the route builds
+		 * is the only device that accepts I/O, so a run that must play
+		 * through it does not need this process to undo that choice.
+		 */
+		AudioObjectID cur = 0;
+		uint32_t cs = sizeof(cur);
+		struct pa nameaddr = { 0x6c6e616d /* 'lnam' */, GLOBAL, 0 };
+		char curname[64] = { 0 };
+		const void *nameref = NULL;
+		uint32_t ns = sizeof(nameref);
+		int keep = 0;
+
+		if (get_data(SYS, &dout, 0, NULL, &cs, &cur) == 0 && cur != 0 &&
+		    get_data(cur, &nameaddr, 0, NULL, &ns, &nameref) == 0 &&
+		    nameref != NULL) {
+			cfstr(nameref, curname, sizeof(curname), 0x08000100);
+			if (strcmp(curname, "Speaker") != 0) {
+				keep = 1;
+				mondrian_play_log("keeping default %u (%s)",
+				    (unsigned)cur, curname);
+			}
+		}
+		if (keep) {
+			goto default_done;
+		}
 		mondrian_play_log("step: set default output");
 		se = set_data(SYS, &dout, 0, NULL, sizeof(speaker), &speaker);
 		AudioObjectID back = 0;
@@ -420,6 +452,7 @@ main(int argc, char **argv)
 		mondrian_play_log("default set=%d read=%u", (int)se,
 		    (unsigned)back);
 	}
+default_done:
 
 	/*
 	 * Two probes that do not need this process to own an audio session:

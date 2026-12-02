@@ -419,6 +419,22 @@ PCM: `in 4096`, `PCM 256 frames`), and what is missing is the iOS audio session
 that gives a client its route. `VirtualAudio` is that layer and remains the
 open front; everything below it needs no more probes.
 
+**The session API is not the gate (measured 2026-12-02).** The client called the
+C audio-session entry points before opening the queue and both answered 0
+(`AudioSessionInitialize -> 0`, `AudioSessionSetActive(1) -> 0`), with the
+queue's sample rate at the device's 48 kHz; `aq_start` still answered `-66680`.
+So a client cannot be fixed from its own side by activating a session.
+
+**VirtualAudio cannot be restored from userland (measured 2026-12-02).** The
+root tweaks parked it at `/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin`
+(its `Info.plist` still reads `bplist00`), and the HAL only scans
+`/Library/Audio/Plug-Ins/HAL`. A `rename()` of the bundle from a process the
+hook spawns answers `-1` with `errno 13` (EACCES), and the mediaserverd dylib
+gets no fresh exec to try it from there. Restoring it needs a root-level
+filesystem operation: either a `rename`/`mkdir` command on the control channel
+(a kernel patch) or a host that can write the HFS root. Until then the routing
+layer stays out and no iOS client can start the plug-in device.
+
 **An aggregate lives only while its creator does (measured 2026-12-02).** With
 the aggregate spawned by the UI hook's watcher (`posix_spawn` from
 SpringBoard), the process disappears with a SpringBoard restart and the device
