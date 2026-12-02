@@ -376,6 +376,16 @@ Speaker device id, the **aggregate** route is the one that plays:
 48 kHz, consumed by the clock thread while the pair was at `0x0311`. The raw
 plug-in device cannot start an AudioQueue: `aq_start` answers `-66680` (`unop`)
 exactly as this file already recorded, which is why the aggregate is the client.
+What is **not** yet shown: the HAL's tone heard (the user has only heard the
+kernel's own square) and a *system* sound writing frames - both need the client
+to run on demand, and the hook's run watcher is unreliable: it fired once in
+some boots and not at all in others (three distinct arms in one boot produced no
+run), it fires at most once per SpringBoard start, and it ignores a command
+identical to the one it last saw, which the file's persistence makes easy to
+hit. Registering the client where launchd actually looks - `tools/
+patch-launchd-plist.py` edits a system plist's `LaunchDaemons` dict, which is
+the mechanism the root already uses - is the reliable way.
+
 The whole chain is therefore proven end to end on iOS without the DSP:
 CoreAudio -> the plug-in's writer -> `/dev/mondrian-audio` -> the soft ring ->
 the soft-TDM frame -> the AW88261 pair -> the speaker.
