@@ -223,7 +223,9 @@ the LPASS unreachable, the CPU can be the bit-clock master: `tools/usb-ring.py
 tdm on|off|bits 64|128`, `tdm pcm` (frames in, consumed and dropped) and
 `tdm pcm test N` (N seconds of a 440 Hz square at -24 dB injected into the
 ring the HAL writes, so the consumer can be heard and counted without an app)
-starts, stops or re-times the frame on sck (gpio121),
+and `tdm tone on|off` (the kernel's 1 kHz square, off by default: the thread
+plays silence when the ring is empty, so nothing hums after a start) start,
+stop or re-time the frame on sck (gpio121),
 ws (gpio123) and both data pads, and `amp start|stop|rd ADDR REG|wr ADDR REG
 VALUE` reaches the AW88261 pair through the bit-banged I2C, so an amplifier
 register experiment costs a line instead of a build and a RAM boot. The pads
