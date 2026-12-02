@@ -331,13 +331,21 @@ and it logs every step to `/private/var/vm/audio-play.log` because its stdout
 (`/dev/console`) shows nothing on this port. Measured 2026-12-02, it never ran,
 and the two ways to start it are both closed from the ring:
 
-- **The UI hook is not on the root.** `DYLD_INSERT_LIBRARIES` names
-  `/usr/libexec/mondrian-ui-hook.dylib` (`0106`) and the file does not exist -
-  neither does a copy under `/private/var/vm` - so no hook code runs at all,
-  including its run watcher, which is the only thing that could spawn the
-  client. The hook also does not build with Xcode 27's SDK: the file declares
-  `xpc` by hand because the 16.5 SDK had no headers, and the newer SDK does,
-  which collides. Build it with the CI's 16.5 SDK and install it into the root.
+- **The UI hook is not on the root, and `/usr` cannot take it at run time.**
+  `DYLD_INSERT_LIBRARIES` named `/usr/libexec/mondrian-ui-hook.dylib` (`0106`)
+  and the file did not exist. A 337 KB `wfile` there reports success and then
+  `rf` answers `-2`: `/usr` is on the signed system volume, while the same
+  upload to `/private/var/vm` sticks. `0531` therefore points the injection at
+  `/private/var/vm/mondrian-ui-hook.dylib`, the place the poster hook (`0223`)
+  already uses. The hook now also **builds with Xcode 27's SDK** (the hand
+  written `xpc` block is behind `__has_include`, and the one function the SDK
+  marks unavailable is reached through a `weak_import` alias), so the host can
+  rebuild and drop it without the CI or a root flash. What is still unproven is
+  that the injected dylib runs: with it present and the mask including
+  SpringBoard (`3334` is bits 1 and 2 = backboardd and SpringBoard; `3338`
+  drops both), the run watcher still produced no client log, so the next check
+  is whether dyld refuses this dylib (a minimal build of the hook without the
+  new audio code isolates the dylib from the injection).
 - **launchd ignores `/Library/LaunchDaemons`.** A job written there, with
   `RunAtLoad` and `sh -c 'chmod +x ...; ...'`, is not started; only the system's
   own daemons are.
