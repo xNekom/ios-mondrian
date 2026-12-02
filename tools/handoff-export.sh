@@ -96,10 +96,22 @@ if [ "$NO_SESSION" != 1 ]; then
 	say "exporting OpenCode session $SESSION"
 	opencode session export "$SESSION" > "$OUT/session/$SESSION.json"
 	python3 - "$OUT/session/$SESSION.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
+import json, os, sys
+
+p = sys.argv[1]
+d = json.load(open(p))
 assert d.get("info") and d.get("messages"), "session export is empty"
-print("   %d messages" % len(d["messages"]))
+# opencode 2.0.29 exports compaction entries without `recent`, and its own
+# importer rejects the file for that missing string key. Fill it so the export
+# round-trips; the key carries the recent-context text, not the summary.
+for m in d["messages"]:
+    if m.get("type") == "compaction" and "recent" not in m:
+        m["recent"] = ""
+with open(p, "w") as f:
+    json.dump(d, f, separators=(",", ":"))
+with open(os.path.join(os.path.dirname(p), "id.txt"), "w") as f:
+    f.write(d["info"]["id"] + "\n")
+print("   %d messages, session %s" % (len(d["messages"]), d["info"]["id"]))
 PY
 else
 	say "NO_SESSION=1: no transcript in this bundle"
@@ -172,10 +184,10 @@ run, in PowerShell from this directory:
     powershell -ExecutionPolicy Bypass -File .\handoff-import.ps1
 
 The importer takes the repository from the bundle, checks out \`$BRANCH\`,
-re-applies \`repo/uncommitted.patch\`, copies \`artifacts/\` and
-\`host-scripts/\` to \`out\\handoff\`, and imports the OpenCode session with
-\`opencode session import\`. It refuses to run on a dirty checkout: commit or
-stash there first, nothing is deleted.
+re-applies \`repo/uncommitted.patch\`, copies \`artifacts/\` (and
+\`host-scripts/\` when present) to \`out\\handoff\`, and imports the OpenCode
+session with \`opencode session import\`. It refuses to run on a dirty checkout:
+commit or stash there first, nothing is deleted.
 
 If the Windows clone has its own commits on \`$BRANCH\`, the importer stops
 instead of resetting them; move that work to a branch and run it again.

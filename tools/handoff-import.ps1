@@ -116,6 +116,18 @@ if ($LASTEXITCODE -eq 0 -and $local) {
 # ------------------------------------------------- 4. uncommitted working tree
 $patch = Join-Path $Bundle "repo\uncommitted.patch"
 if ((Test-Path -LiteralPath $patch) -and ((Get-Item -LiteralPath $patch).Length -gt 0)) {
+    # git apply matches context byte for byte: a CRLF copy of a file the patch
+    # touches fails even though the content is the same. Report it instead of
+    # rewriting the owner's files.
+    $patched = Select-String -LiteralPath $patch -Pattern '^\+\+\+ b/(.+)$' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique
+    foreach ($rel in $patched) {
+        $abs = Join-Path $Repo ($rel -replace '/', '\')
+        if ((Test-Path -LiteralPath $abs) -and
+            ([IO.File]::ReadAllText($abs).Contains("`r`n"))) {
+            Die "$rel has CRLF; set core.autocrlf=false and re-checkout it before importing"
+        }
+    }
     Say "re-applying the uncommitted patch"
     & git -C $Repo apply --check --whitespace=nowarn $patch
     if ($LASTEXITCODE -ne 0) {
@@ -142,9 +154,39 @@ if (-not $SkipSession) {
         if (-not (Get-Command opencode -ErrorAction SilentlyContinue)) {
             Die "opencode is not on PATH; install it or rerun with -SkipSession"
         }
-        Say "importing OpenCode session $($sessionFile.BaseName)"
-        & opencode session import $sessionFile.FullName --directory $Repo
-        if ($LASTEXITCODE -ne 0) { Die "opencode session import failed" }
+        $idFile = Join-Path $Bundle "session\id.txt"
+        $sessionId = if (Test-Path -LiteralPath $idFile) {
+            (Get-Content -LiteralPath $idFile -Raw).Trim()
+        } else { "" }
+
+        # A second run must not fail with UNIQUE constraint (message ids are
+        # database keys), and a half-imported session must not be mistaken for
+        # a complete one.
+        $exists = $false
+        if ($sessionId) {
+            Push-Location $Repo
+            try {
+                $listJson = & opencode session list --format json -n 1000 2>$null
+                if ($LASTEXITCODE -eq 0 -and $listJson) {
+                    $sessions = $listJson | ConvertFrom-Json
+                    $exists = [bool]($sessions | Where-Object { $_.id -eq $sessionId })
+                }
+            } catch { } finally { Pop-Location }
+        }
+        if ($exists) {
+            Write-Warning "session $sessionId is already imported; delete it with 'opencode session delete $sessionId' and run this again if it is incomplete"
+        } else {
+            Say "importing OpenCode session $($sessionFile.BaseName)"
+            $importLog = & opencode session import $sessionFile.FullName --directory $Repo 2>&1
+            $importLog | Write-Host
+            if ($LASTEXITCODE -ne 0) {
+                if (($importLog | Out-String) -match 'already exists') {
+                    Write-Warning "the session already exists; nothing was imported"
+                } else {
+                    Die "opencode session import failed"
+                }
+            }
+        }
     } else {
         Say "no session in the bundle"
     }
