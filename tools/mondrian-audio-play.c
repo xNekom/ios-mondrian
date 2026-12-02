@@ -148,7 +148,7 @@ callback(void *user, void *aq, void *buf)
 static void
 mondrian_play_log(const char *fmt, ...)
 {
-	FILE *f = fopen("/private/var/mobile/Library/Logs/audio-play.log", "a");
+	FILE *f = fopen("/private/var/mobile/Library/Logs/ap2.log", "a");
 	va_list ap;
 
 	if (f == NULL) {
@@ -171,7 +171,7 @@ mondrian_play_crash(int sig)
 {
 	void *frames[32];
 	int n = backtrace(frames, 32);
-	int fd = open("/private/var/mobile/Library/Logs/audio-play.log",
+	int fd = open("/private/var/mobile/Library/Logs/ap2.log",
 	    O_WRONLY | O_CREAT | O_APPEND, 0644);
 
 	if (fd >= 0) {
@@ -335,12 +335,17 @@ main(int argc, char **argv)
 	}
 #endif
 	{
-		OSStatus se = set_data(SYS, &dout, 0, NULL, sizeof(speaker), &speaker);
+		OSStatus se;
+
+		mondrian_play_log("step: set default output");
+		se = set_data(SYS, &dout, 0, NULL, sizeof(speaker), &speaker);
 		AudioObjectID back = 0;
 		uint32_t bs = sizeof(back);
 
 		(void)get_data(SYS, &dout, 0, NULL, &bs, &back);
 		printf("MONDRIAN PLAY: default set=%d read=%u\n", (int)se,
+		    (unsigned)back);
+		mondrian_play_log("default set=%d read=%u", (int)se,
 		    (unsigned)back);
 	}
 
@@ -380,14 +385,21 @@ main(int argc, char **argv)
 		    (unsigned)fmt.mChannelsPerFrame);
 	}
 	void *aq = NULL;
-	OSStatus e = aq_new(&fmt, callback, NULL, NULL, NULL, 0, &aq);
+	OSStatus e;
+
+	mondrian_play_log("step: aq_new");
+	e = aq_new(&fmt, callback, NULL, NULL, NULL, 0, &aq);
+	mondrian_play_log("aq_new %d", (int)e);
 	printf("MONDRIAN PLAY: new %d %p\n", (int)e, aq);
 	if (e != 0 || aq == NULL) {
 		return 1;
 	}
+#if 0
 	{
 		/* iOS refuses to start a queue for a process with no audio session:
-		 * activate the Playback category through the ObjC runtime first. */
+		 * activate the Playback category through the ObjC runtime first.
+		 * Crashes in Foundation on this port (2026-12-02, main+1776), and the
+		 * low-level IOProc below does not need it. */
 		void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY);
 		typedef void *(*msg_fn)(void *, const char *, ...);
 		msg_fn msg = objc ? (msg_fn)dlsym(objc, "objc_msgSend") : NULL;
@@ -402,6 +414,7 @@ main(int argc, char **argv)
 			    RTLD_LAZY);
 		}
 		printf("MONDRIAN PLAY: session avf=%p msg=%p\n", avf, (void *)msg);
+		mondrian_play_log("step: session avf=%d", avf != NULL);
 		if (msg && getclass && selreg && avf) {
 			void *cls = getclass("AVAudioSession");
 			void *str = getclass("NSString");
@@ -419,6 +432,7 @@ main(int argc, char **argv)
 			}
 		}
 	}
+#endif
 	{
 		typedef OSStatus (*mk_fn)(AudioObjectID, void *, void *, void **);
 		typedef OSStatus (*devstart_fn)(AudioObjectID, void *);
