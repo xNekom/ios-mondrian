@@ -1,0 +1,19 @@
+xnu 0531: the UI hook loads from /private/var/vm
+
+/usr is on the signed system volume, so the hook uploaded there at run time
+does not persist (`rf` answers -2 after a 337 KB wfile that reports success,
+while the same upload to /private/var/vm sticks). The poster hook already
+injects from /private/var/vm (`0223`), so the UI hook moves there too: the host
+can drop a rebuilt dylib without touching the root image or flashing it.
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6088,7 +6088,7 @@ mondrian_ui_hook_env(struct image_params *imgp, char *env, size_t size)
+ 	int targets = 0;
+ 	uint32_t wanted = 0;
+ 	const char *name;
+-	const char library[] = "DYLD_INSERT_LIBRARIES=/usr/libexec/mondrian-ui-hook.dylib";
++	const char library[] = "DYLD_INSERT_LIBRARIES=/private/var/vm/mondrian-ui-hook.dylib";
+ 	/*
+ 	 * glblob=1 writes this build's copy of the hook into /private/var/vm at
+ 	 * boot (mondrian_ufs.c). When that copy exists it wins: a hook change
