@@ -222,7 +222,9 @@ because at 3.072 MHz a half period is about 63 ticks.
 the LPASS unreachable, the CPU can be the bit-clock master: `tools/usb-ring.py
 tdm on|off|bits 64|128`, `tdm pcm` (frames in, consumed and dropped) and
 `tdm pcm test N` (N seconds of a 440 Hz square at -24 dB injected into the
-ring the HAL writes, so the consumer can be heard and counted without an app)
+ring the HAL writes, so the consumer can be heard and counted without an app;
+measured 2026-12-02 with both parts at `0x0311`: `in 96000 out 96000 drop 0`,
+two seconds at 48 kHz, and the thread's own rate 49,724 frames/s)
 and `tdm tone on|off` (the kernel's 1 kHz square, off by default: the thread
 plays silence when the ring is empty, so nothing hums after a start) start,
 stop or re-time the frame on sck (gpio121),
