@@ -16,7 +16,7 @@ that machine without losing the uncommitted work.
 | `repo/branch.txt`, `head.txt`, `state.txt` | the branch, commit and OpenCode version the bundle was taken from |
 | `session/<id>.json` | `opencode session export` of the current transcript |
 | `artifacts/` | kernel, both audio clients and the UI hook dylib, so the first Windows boot does not need a build |
-| `host-scripts/` | the `/tmp/boot-*.sh` ring helpers, copied to `out/handoff` on import |
+| `host-scripts/` | the `/tmp/boot-*.sh` ring helpers, when they still exist; copied to `out/handoff` on import |
 | `handoff-import.ps1`, `handoff-wsl-verify.sh` | the importer, duplicated here because it runs before the checkout exists |
 
 Credentials, device dumps, `backup/`, `out/` and the build caches stay behind.
@@ -51,7 +51,10 @@ cannot read them. After the import, keep using the Windows git for `fetch` and
 
 The OpenCode session lands in the Windows OpenCode data directory. It is a
 snapshot: messages after the export are not in it, and continuing on both
-machines produces two histories.
+machines produces two histories. OpenCode 2.0.29 exports compaction entries
+without the `recent` string its own importer requires, so the exporter fills
+that key before writing the file; without it the import stops at the first
+compaction with `SchemaError: Missing key`.
 
 ## One-time setup on the new machine
 
