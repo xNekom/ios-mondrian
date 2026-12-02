@@ -230,6 +230,12 @@ paced in real time, so the pair plays that instead of the kernel's 1 kHz
 square and `tdm pcm` reports the frames in and consumed. That separates "the
 clock thread plays what the ring holds" from "iOS writes into the ring",
 which is the last link the HAL still has to prove.
+
+The clock thread's fallback is silence now, not the 1 kHz square: with the pair
+working, `amp start` used to leave a tone humming until something stopped it,
+which is wrong for a device that is supposed to be idle. `tdm tone on` brings
+the square back for a bring-up test, and `tdm pcm test N` plays its own PCM
+regardless.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1430,7 +1436,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	if (audio_map_pins(pins, mode >= AUDIO_MODE_PREPARE) != 0) {
  		goto done;
  	}
-@@ -1393,7 +1545,644 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1545,662 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1477,6 +1483,8 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +#define AUDIO_SOFT_PCM_FRAMES	4096u	/* about 85 ms at 48 kHz */
 +static int16_t audio_soft_pcm_ring[AUDIO_SOFT_PCM_FRAMES * 2u];
 +static volatile uint32_t audio_soft_pcm_wr, audio_soft_pcm_rd;
++/* The 1 kHz square is opt-in: silence is the default, so nothing hums for ever. */
++static volatile uint32_t audio_soft_tone;
 +static volatile uint64_t audio_soft_pcm_in, audio_soft_pcm_out, audio_soft_pcm_drop;
 +static uint32_t audio_soft_half = AUDIO_SOFT_HALF_TICKS;
 +static uint32_t audio_soft_frac_inc = AUDIO_SOFT_HALF_FRAC;
@@ -1563,6 +1571,14 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 + * consumer (clock thread -> 32-bit slot -> AW88261) can be heard and its
 + * counters advanced without an app that plays media.
 + */
++void
++mondrian_audio_soft_tone(int on)
++{
++	audio_soft_tone = on != 0;
++	audio_log("softtdm: the 1 kHz square is %s", on ? "on" : "off");
++	mondrian_log_flush_now();
++}
++
 +void
 +mondrian_audio_soft_pcm_test(uint32_t seconds)
 +{
@@ -1764,10 +1780,13 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +			__atomic_store_n(&audio_soft_pcm_rd, rd + 1u,
 +			    __ATOMIC_RELEASE);
 +			audio_soft_pcm_out++;
-+		} else {
-+			/* No PCM: the 1 kHz square the pair can be heard with. */
++		} else if (audio_soft_tone != 0) {
++			/* Only when asked: the 1 kHz square of the bring-up test. */
 +			l = ((f / 24u) & 1u) ? 0xc0000000u : 0x40000000u;
 +			r = l;
++		} else {
++			l = 0;
++			r = 0;
 +		}
 +		f++;
 +		audio_soft_frame(l, r);
@@ -2031,6 +2050,11 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +}
 +
 +void
++mondrian_audio_soft_tone(int on __unused)
++{
++}
++
++void
 +mondrian_audio_soft_pcm_test(uint32_t seconds __unused)
 +{
 +}
@@ -2078,7 +2102,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 --- a/bsd/dev/mondrian_usb.c
 +++ b/bsd/dev/mondrian_usb.c
-@@ -64,6 +64,21 @@ extern int hz;
+@@ -64,6 +64,22 @@ extern int hz;
  extern int mondrian_root_write(const char *path, const void *data, unsigned len);
  extern void mondrian_fb_set_brightness(uint32_t level, uint32_t fmt, uint32_t cmd);
  extern int mondrian_fb_dcs(uint32_t cmd, const uint8_t *params, uint32_t n);
@@ -2092,6 +2116,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +extern void mondrian_audio_soft_div(uint32_t ticks);
 +extern void mondrian_audio_soft_pcm_stats(uint64_t *in, uint64_t *out, uint64_t *drop);
 +extern void mondrian_audio_soft_pcm_test(uint32_t seconds);
++extern void mondrian_audio_soft_tone(int on);
 +extern void mondrian_audio_tzstat(void);
 +extern int mondrian_audio_amp_start(void);
 +extern void mondrian_audio_amp_stop(void);
@@ -2100,7 +2125,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  void mondrian_usb_probe(void);
  static void mondrian_usb_gadget_start(vm_offset_t dwc);
  
-@@ -1890,6 +1905,161 @@ ud_cmd_num(const char *p, uint32_t *out)
+@@ -1890,6 +1906,169 @@ ud_cmd_num(const char *p, uint32_t *out)
  	return p;
  }
  
@@ -2204,6 +2229,14 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +		ud_cmd_send(so, to, line, strlen(line));
 +		return;
 +	}
++	if (strncmp(cmd, "tdm tone ", 9) == 0) {
++		int on = strncmp(cmd + 9, "off", 3) != 0;
++
++		mondrian_audio_soft_tone(on);
++		snprintf(line, sizeof line, "tdm tone %s\n", on ? "on" : "off");
++		ud_cmd_send(so, to, line, strlen(line));
++		return;
++	}
 +	if (strncmp(cmd, "tdm pcm test", 12) == 0) {
 +		uint32_t seconds = 2;
 +		uint64_t in = 0, out = 0, drop = 0;
@@ -2262,7 +2295,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  /*
   * "sa [SID [CHAN [DIV]]]" runs one VADC conversion: sid 3 (PM8350B), chan
   * 0x8f (vbat_sns) and div 3 when a field is left out, so plain "sa" reads
-@@ -2893,6 +3063,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2893,6 +3072,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
  			} else if (strcmp(cmd, "gpuperf") == 0 ||
  			    strncmp(cmd, "gpuperf ", 8) == 0) {
  				ud_cmd_gpuperf(so, peer, cmd);
