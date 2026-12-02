@@ -236,6 +236,12 @@ working, `amp start` used to leave a tone humming until something stopped it,
 which is wrong for a device that is supposed to be idle. `tdm tone on` brings
 the square back for a bring-up test, and `tdm pcm test N` plays its own PCM
 regardless.
+
+The frame is now the vendor DT's 1.536 MHz one: two 16-bit slots at 48 kHz
+(`tdm bits 32`, `I2SCTRL1 = 0x3408`), which doubles the time per bit and is
+what the loop can hold - 3.072 MHz was at the edge of what the MMIO stores
+allow. `tdm pcm` also reports the clock thread's total frames, so its real rate
+is one subtraction away instead of a guess.
 diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
 --- a/bsd/dev/mondrian_adsp.c
 +++ b/bsd/dev/mondrian_adsp.c
@@ -1191,7 +1197,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  #define AUDIO_AW88261_EFRH4		0x78
  #define AUDIO_AW88261_EFRH3		0x79
  #define AUDIO_AW88261_EFRL4		0x7c
-@@ -107,10 +109,36 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+@@ -107,10 +109,37 @@ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
  #define AUDIO_AW_SYSST_SWS		(1U << 8)
  #define AUDIO_AW_SYSST_SWITCHING	(AUDIO_AW_SYSST_BSTS | AUDIO_AW_SYSST_SWS)
  #define AUDIO_AW_SYSST_FAULTS		0xc86aU
@@ -1211,7 +1217,8 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 + * ONE-BIT sync pulse and the CCO mux in bypass. A 50 % word clock, the
 + * profile's TDM4s (0x3020) or the CCO mux divided never lock, and neither
 + * does any 6.144 MHz frame, which the software loop cannot hold steadily. */
-+#define AUDIO_AW_I2SCTRL1_48K_32B_64FS	0x34e8U
++/* 48 kHz, 32 fs (16-bit slots), 16-bit words, Philips, CHSEL: 1.536 MHz. */
++#define AUDIO_AW_I2SCTRL1_48K_16B_32FS	0x3408U
 +/* Measured 2026-12-01: the pair locks to two 32-bit slots at 3.072 MHz with a
 + * one-bit sync pulse; the profile's TDM4s frame (0x3020, four slots, 6.144 MHz)
 + * never locked in any boot, and every 50 % word clock answered 0x0000. */
@@ -1228,7 +1235,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  #define AUDIO_AW_PLL_TRIES		20
  #define AUDIO_AW_STATUS_TRIES		10
  
-@@ -282,6 +310,20 @@ audio_reset_level(vm_offset_t page, int high)
+@@ -282,6 +311,20 @@ audio_reset_level(vm_offset_t page, int high)
  	    AUDIO_TLMM_DRIVE_16MA, 1));
  }
  
@@ -1249,7 +1256,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  static int
  audio_map_pins(struct audio_pins *pins, int prepare)
  {
-@@ -887,6 +929,39 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -887,6 +930,39 @@ audio_amp_start_one(struct audio_amp *a)
  		return EIO;
  	}
  	delay(2000);
@@ -1276,7 +1283,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		uint16_t pll = 0;
 +
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
-+		    AUDIO_AW_I2SCTRL1_48K_32B_64FS, &why);
++		    AUDIO_AW_I2SCTRL1_48K_16B_32FS, &why);
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL2,
 +		    AUDIO_AW88261_I2SCTRL2_2SLOT, &why);
 +		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_PLLCTRL1,
@@ -1289,7 +1296,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	for (tries = 0; tries < AUDIO_AW_PLL_TRIES; tries++) {
  		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
  		    &status, &why) != 0) {
-@@ -898,6 +973,46 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -898,6 +974,46 @@ audio_amp_start_one(struct audio_amp *a)
  		}
  		delay(2000);
  	}
@@ -1305,9 +1312,9 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		uint16_t pll = 0, ctrl1 = 0;
 +
 +		audio_log("%s: mode1 failed (sysst 0x%04x), programming the "
-+		    "interface for 48 kHz/32-bit/64 fs/I2S", a->where, status);
++		    "interface for 48 kHz/16-bit/32 fs/I2S", a->where, status);
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
-+		    AUDIO_AW_I2SCTRL1_48K_32B_64FS, &why);
++		    AUDIO_AW_I2SCTRL1_48K_16B_32FS, &why);
 +		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL2,
 +		    AUDIO_AW88261_I2SCTRL2_2SLOT, &why);
 +		(void)audio_amp_sysctrl(a, AUDIO_AW_BCKINV, 0, &why);
@@ -1336,7 +1343,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	audio_log("%s: status 0x%04x, PLL %s", a->where, status,
  	    tries < AUDIO_AW_PLL_TRIES ? "locked to the bit clock" :
  	    "did not lock: no bit clock?");
-@@ -956,6 +1071,9 @@ audio_amp_start_one(struct audio_amp *a)
+@@ -956,6 +1072,9 @@ audio_amp_start_one(struct audio_amp *a)
  		return EIO;
  	}
  
@@ -1346,7 +1353,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	value = (uint16_t)(a->volume_high |
  	    (a->volume_at / AUDIO_AW_VOLUME_STEP) << 6 |
  	    a->volume_at % AUDIO_AW_VOLUME_STEP);
-@@ -1022,7 +1140,7 @@ audio_amp_power_down(struct audio_amp *a)
+@@ -1022,7 +1141,7 @@ audio_amp_power_down(struct audio_amp *a)
  int
  mondrian_audio_amp_start(void)
  {
@@ -1355,7 +1362,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	int wait;
  
  	if (audio_probe_mode < AUDIO_MODE_PREPARE) {
-@@ -1054,21 +1172,47 @@ mondrian_audio_amp_start(void)
+@@ -1054,21 +1173,47 @@ mondrian_audio_amp_start(void)
  	    AUDIO_SPKSW_GPIO);
  	audio_spksw(&audio_bus, 1);
  	delay(1000);
@@ -1413,7 +1420,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	}
  	mondrian_log_flush_now();
  	return 0;
-@@ -1273,10 +1417,18 @@ mondrian_audio_probe_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1273,10 +1418,18 @@ mondrian_audio_probe_thread(__unused void *arg, __unused wait_result_t wr)
  	int error;
  	unsigned i;
  
@@ -1436,7 +1443,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
  	if (audio_map_pins(pins, mode >= AUDIO_MODE_PREPARE) != 0) {
  		goto done;
  	}
-@@ -1393,7 +1545,662 @@ mondrian_audio_probe_start(void)
+@@ -1393,7 +1546,687 @@ mondrian_audio_probe_start(void)
  	audio_log("worker started, mode %u", enabled);
  }
  
@@ -1453,8 +1460,8 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 + * the first slot, data MSB first, one bit clock of delay. The tone is a
 + * 1 kHz square at half scale, which is the 2026-11-27 milestone.
 + */
-+#define AUDIO_SOFT_BCLK_HZ	3072000u	/* 48 kHz x 2 slots x 32 bits */
-+#define AUDIO_SOFT_BITS		64u
++#define AUDIO_SOFT_BCLK_HZ	1536000u	/* 48 kHz x 2 slots x 16 bits */
++#define AUDIO_SOFT_BITS		32u
 +#define AUDIO_SOFT_HALF_TICKS	32u		/* 400 MHz / 12.288 MHz */
 +#define AUDIO_SOFT_HALF_FRAC	141u		/* 0.55 in 1/256 */
 +
@@ -1466,6 +1473,8 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +static volatile uint64_t audio_soft_frames;
 +/* Per-frame bits: four 32-bit slots is the DSP's frame, two is plain I2S. */
 +static uint32_t audio_soft_bits = AUDIO_SOFT_BITS;
++/* Bits per slot: what the sample is shifted to, half the two-slot frame. */
++static uint32_t audio_soft_word = AUDIO_SOFT_BITS / 2u;
 +/* Live TDM shape: how many bit clocks the word select stays high, and its
 + * polarity. The vendor's tdm nodes declare a 1.536 MHz bit clock (32 fs at
 + * 48 kHz), a one-bit sync pulse and invert-sync, which is not I2S framing. */
@@ -1510,8 +1519,9 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +	audio_soft_half = num / den;
 +	audio_soft_frac_inc = ((num % den) << 8) / den;
 +	audio_soft_ws_high = 1u;
-+	audio_log("softtdm: %u bits/frame, %u Hz bit clock", bits,
-+	    48000u * bits);
++	audio_soft_word = bits >= 96u ? 32u : bits / 2u;
++	audio_log("softtdm: %u bits/frame (%u-bit words), %u Hz bit clock", bits,
++	    audio_soft_word, 48000u * bits);
 +	mondrian_log_flush_now();
 +}
 +
@@ -1571,6 +1581,12 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 + * consumer (clock thread -> 32-bit slot -> AW88261) can be heard and its
 + * counters advanced without an app that plays media.
 + */
++uint64_t
++audio_soft_frames_total(void)
++{
++	return audio_soft_frames;
++}
++
 +void
 +mondrian_audio_soft_tone(int on)
 +{
@@ -1714,12 +1730,22 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +		 * both channels in slots 0/1 the pair locks but never sees valid
 +		 * data.
 +		 */
-+		uint32_t right_at = audio_soft_bits >= 96u ? 64u : 32u;
++		uint32_t word = audio_soft_word;
++		uint32_t right_at = word;   /* slot 0 left, slot 1 right */
++		uint32_t ls = left, rs = right;
 +
-+		if (bit >= 1u && bit < 33u) {
-+			v = (left >> (32u - bit)) & 1u;
-+		} else if (bit > right_at && bit <= right_at + 32u) {
-+			v = (right >> (right_at + 32u - bit)) & 1u;
++		/*
++		 * A 32-bit sample goes out as the top `word` bits: 16-bit words
++		 * take bits 31..16, so the same Q31 tone works at either width.
++		 */
++		if (word < 32u) {
++			ls = left >> (32u - word);
++			rs = right >> (32u - word);
++		}
++		if (bit >= 1u && bit <= word) {
++			v = (ls >> (word - bit)) & 1u;
++		} else if (bit > right_at && bit <= right_at + word) {
++			v = (rs >> (right_at + word - bit)) & 1u;
 +		}
 +		/*
 +		 * TLMM GPIO_IN_OUT: bit 0 is the level read back, bit 1 is
@@ -2049,6 +2075,12 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 +{
 +}
 +
++uint64_t
++audio_soft_frames_total(void)
++{
++	return 0;
++}
++
 +void
 +mondrian_audio_soft_tone(int on __unused)
 +{
@@ -2102,7 +2134,7 @@ diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
 diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 --- a/bsd/dev/mondrian_usb.c
 +++ b/bsd/dev/mondrian_usb.c
-@@ -64,6 +64,22 @@ extern int hz;
+@@ -64,6 +64,23 @@ extern int hz;
  extern int mondrian_root_write(const char *path, const void *data, unsigned len);
  extern void mondrian_fb_set_brightness(uint32_t level, uint32_t fmt, uint32_t cmd);
  extern int mondrian_fb_dcs(uint32_t cmd, const uint8_t *params, uint32_t n);
@@ -2117,6 +2149,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +extern void mondrian_audio_soft_pcm_stats(uint64_t *in, uint64_t *out, uint64_t *drop);
 +extern void mondrian_audio_soft_pcm_test(uint32_t seconds);
 +extern void mondrian_audio_soft_tone(int on);
++extern uint64_t audio_soft_frames_total(void);
 +extern void mondrian_audio_tzstat(void);
 +extern int mondrian_audio_amp_start(void);
 +extern void mondrian_audio_amp_stop(void);
@@ -2125,7 +2158,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  void mondrian_usb_probe(void);
  static void mondrian_usb_gadget_start(vm_offset_t dwc);
  
-@@ -1890,6 +1906,169 @@ ud_cmd_num(const char *p, uint32_t *out)
+@@ -1890,6 +1907,170 @@ ud_cmd_num(const char *p, uint32_t *out)
  	return p;
  }
  
@@ -2254,9 +2287,10 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +		uint64_t in = 0, out = 0, drop = 0;
 +
 +		mondrian_audio_soft_pcm_stats(&in, &out, &drop);
-+		snprintf(line, sizeof line, "tdm pcm in %llu out %llu drop %llu\n",
-+		    (unsigned long long)in, (unsigned long long)out,
-+		    (unsigned long long)drop);
++		snprintf(line, sizeof line, "tdm pcm in %llu out %llu drop %llu "
++		    "frames %llu\n", (unsigned long long)in,
++		    (unsigned long long)out, (unsigned long long)drop,
++		    (unsigned long long)audio_soft_frames_total());
 +		ud_cmd_send(so, to, line, strlen(line));
 +		return;
 +	}
@@ -2295,7 +2329,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  /*
   * "sa [SID [CHAN [DIV]]]" runs one VADC conversion: sid 3 (PM8350B), chan
   * 0x8f (vbat_sns) and div 3 when a field is left out, so plain "sa" reads
-@@ -2893,6 +3072,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2893,6 +3074,10 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
  			} else if (strcmp(cmd, "gpuperf") == 0 ||
  			    strncmp(cmd, "gpuperf ", 8) == 0) {
  				ud_cmd_gpuperf(so, peer, cmd);
