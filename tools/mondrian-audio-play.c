@@ -446,11 +446,14 @@ main(int argc, char **argv)
 
 		printf("MONDRIAN PLAY: lowlevel mk=%p start=%p\n", (void *)mk,
 		    (void *)dstart);
+		mondrian_play_log("lowlevel mk=%d dstart=%d", mk != NULL,
+		    dstart != NULL);
 		if (mk != NULL && dstart != NULL) {
 			OSStatus ce = mk(speaker, (void *)ioproc, NULL, &proc);
 
 			printf("MONDRIAN PLAY: create ioproc -> %d %p\n", (int)ce,
 			    proc);
+			mondrian_play_log("ioproc -> %d", (int)ce);
 			if (ce == 0 && proc != NULL) {
 				OSStatus se = dstart(speaker, proc);
 
@@ -479,6 +482,7 @@ main(int argc, char **argv)
 	for (i = 0; i < 3; i++) {
 		struct aqbuf *buf = NULL;
 		e = aq_alloc(aq, 4096, &buf);
+		mondrian_play_log("alloc %u -> %d", i, (int)e);
 		if (e != 0) {
 			printf("MONDRIAN PLAY: alloc %d\n", (int)e);
 			return 1;
@@ -487,9 +491,11 @@ main(int argc, char **argv)
 		fill(buf);
 		e = aq_enqueue(aq, buf, 0, NULL);
 		printf("MONDRIAN PLAY: enqueue %u -> %d\n", i, (int)e);
+		mondrian_play_log("enqueue %u -> %d", i, (int)e);
 	}
 	e = aq_start(aq, NULL);
 	printf("MONDRIAN PLAY: start -> %d\n", (int)e);
+	mondrian_play_log("aq_start -> %d", (int)e);
 	if (e != 0) {
 		return 1;
 	}

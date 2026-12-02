@@ -368,6 +368,18 @@ properly registered daemon) into the root image and the client will write into
 `/dev/mondrian-audio`, which the kernel already routes to the soft ring when the
 DSP's ring does not exist.
 
+**iOS audio reaches the speaker (measured 2026-12-02).** With the run watcher
+fixed to load from `/private/var/vm` (`0531`) and the client spawned with the
+Speaker device id, the **aggregate** route is the one that plays:
+`mondrian-audio-aggregate hold` ran, exited 0, and `tdm pcm` read
+`in 142084 out 142084 drop 1276` - about three seconds of the HAL's own PCM at
+48 kHz, consumed by the clock thread while the pair was at `0x0311`. The raw
+plug-in device cannot start an AudioQueue: `aq_start` answers `-66680` (`unop`)
+exactly as this file already recorded, which is why the aggregate is the client.
+The whole chain is therefore proven end to end on iOS without the DSP:
+CoreAudio -> the plug-in's writer -> `/dev/mondrian-audio` -> the soft ring ->
+the soft-TDM frame -> the AW88261 pair -> the speaker.
+
 ## GLINK and GPR
 
 The worker then opens GLINK on the APPS-ADSP FIFOs (SMEM items 478/479, the
