@@ -183,7 +183,7 @@ mondrian_play_crash(int sig)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
 	const char *ao = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio";
 	void *h = dlopen(ao, RTLD_LAZY);
@@ -233,7 +233,17 @@ main(void)
 	ids = malloc(size);
 	get_data(SYS, &devs, 0, NULL, &size, ids);
 	n = size / sizeof(*ids);
-	for (i = 0; i < n; i++) {
+	/*
+	 * The device id can be given on the command line, which skips the CFString
+	 * read of the UID - the step that crashed in Foundation on 2026-12-02 with
+	 * the id already known (`5 devices, speaker=41`).
+	 */
+	if (argc > 1 && argv[1][0] >= '0' && argv[1][0] <= '9') {
+		speaker = (AudioObjectID)strtoul(argv[1], NULL, 0);
+		mondrian_play_log("device %u from the command line",
+		    (unsigned)speaker);
+	}
+	for (i = 0; speaker == 0 && i < n; i++) {
 		const void *ref = NULL;
 		uint32_t us = sizeof(ref);
 		char text[64] = { 0 };
@@ -253,6 +263,13 @@ main(void)
 		printf("MONDRIAN PLAY: no Speaker uid\n");
 		return 1;
 	}
+	/*
+	 * The stream/layout reads below are diagnostics, and on 2026-12-02 the
+	 * client died inside one of them (SIGSEGV, Foundation, right after the
+	 * device was found). They are not needed to set the default output and
+	 * start the queue, so they stay out of the path that has to play.
+	 */
+#if 0
 	{
 		struct pa strm = { STREAMS, OUTP, 0 };
 		struct pa alive = { ALIVE, GLOBAL, 0 };
@@ -316,6 +333,7 @@ main(void)
 			}
 		}
 	}
+#endif
 	{
 		OSStatus se = set_data(SYS, &dout, 0, NULL, sizeof(speaker), &speaker);
 		AudioObjectID back = 0;
