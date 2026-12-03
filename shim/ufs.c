@@ -269,36 +269,6 @@ ufs_read(uint32_t lba, uint32_t bytes, void *dst)
 	return 1;
 }
 
-int
-ufs_vendor_ramdisk(uintptr_t dst, uint32_t max, uint64_t *got)
-{
-	uint32_t vlba = 0, vblocks = 0;
-	uint8_t hdr[4096];
-	uint32_t ver, page, vrs;
-
-	*got = 0;
-	if (ufs_base == 0)
-		return 0;
-	if (!ufs_part("vendor_boot_b", &vlba, &vblocks) &&
-	    !ufs_part("vendor_boot_a", &vlba, &vblocks))
-		return 0;
-	if (vlba < 1 || vblocks < 128)
-		return 0;
-	if (!ufs_read(vlba, sizeof hdr, hdr))
-		return 0;
-	if (hdr[0] != 'V' || hdr[1] != 'N' || hdr[2] != 'D' || hdr[3] != 'R' ||
-	    hdr[4] != 'B' || hdr[5] != 'O' || hdr[6] != 'O' || hdr[7] != 'T')
-		return 0;
-	ver = le32(hdr + 8);
-	page = le32(hdr + 12);
-	vrs = le32(hdr + 24);
-	if (ver < 3 || page != 4096 || vrs == 0 || vrs > max)
-		return 0;
-	if (!ufs_read(vlba + 1, vrs, (void *)dst))
-		return 0;
-	*got = vrs;
-	return 1;
-}
 
 /* A GPT entry's name is 36 UTF-16LE units at +56; every name here is ASCII. */
 static int

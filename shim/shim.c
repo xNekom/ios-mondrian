@@ -724,9 +724,6 @@ static uint32_t to_us(uint64_t ticks)
  * the kernel are attributed instead of guessed. */
 uint64_t shim_start_ticks;
 
-/* vendor_boot's ramdisk, read early and used by the chainloader. */
-uint64_t shim_vendor_pa, shim_vendor_bytes;
-
 
 /*
  * Volume up held at power-on: boot the recovery image the payload
@@ -844,25 +841,6 @@ void shim_main(uint64_t dtb)
 	 * the kernel's console appeared. The keyboard is still probed, because
 	 * the SPMI status bytes are worth seeing in a photo of a failed boot.
 	 */
-	/*
-	 * vendor_boot's ramdisk (UFS and panel modules) is what ABL hands
-	 * the recovery kernel. Read it here, before the payload unpack: the
-	 * host answers early and does not after 100 MB have been written
-	 * (measured 2026-12-03). Kept at the top of the window.
-	 */
-	{
-		uintptr_t vdst = (uintptr_t)((win.base + win.size -
-		    (64ULL << 20)) & ~0xFFFULL);
-		uint64_t got = 0;
-
-		if (ufs_vendor_ramdisk(vdst, 32u << 20, &got)) {
-			shim_vendor_pa = vdst;
-			shim_vendor_bytes = got;
-			con_hex64("VNDRAM", got);
-		} else {
-			con_str("VNDRAM", "not read");
-		}
-	}
 	stage = "menu";
 	spmi_init(dtb);
 	con_clear(0xff10101aU);
