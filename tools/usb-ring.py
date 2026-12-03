@@ -87,13 +87,16 @@ def simple(command, timeout=2.0):
         s.close()
 
 
-CHUNK = 1200
+CHUNK = int(os.environ.get("RING_CHUNK", "1200"))
 # Datagrams in flight before asking how far the kernel got. Sending a whole
 # file unpaced loses nearly all of it: measured 2026-11-19, an 11.5 MB dylib
 # arrived 0 of 11539920 bytes on all three attempts, while a 66 KB program went
 # through, because the kernel counts only the contiguous prefix and the phone
-# drops what arrives ahead of a hole.
-WINDOW = 24
+# drops what arrives ahead of a hole. The window is a burst size, and a link
+# whose receive path is slow stalls at one window: measured 2026-12-03, 28 KB
+# (24 datagrams) stopped and a smaller burst went through, so both are
+# overridable for a session (RING_WINDOW=4 tools/usb-ring.py wfile ...).
+WINDOW = int(os.environ.get("RING_WINDOW", "24"))
 
 
 def wfile_attempt(path, data):

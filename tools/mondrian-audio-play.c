@@ -328,6 +328,19 @@ main(int argc, char **argv)
 			continue;
 		}
 		cfstr(ref, text, sizeof(text), 0x08000100);
+		{
+			struct pa na = { 0x6c6e616d /* 'lnam' */, GLOBAL, 0 };
+			const void *nref = NULL;
+			uint32_t nsz = sizeof(nref);
+			char nbuf[64] = "";
+
+			if (get_data(ids[i], &na, 0, NULL, &nsz, &nref) == 0 &&
+			    nref != NULL) {
+				cfstr(nref, nbuf, sizeof(nbuf), 0x08000100);
+			}
+			mondrian_play_log("dev %u name '%s' uid '%s'",
+			    (unsigned)ids[i], nbuf, text);
+		}
 		if (strcmp(text, want) == 0) {
 			speaker = ids[i];
 			speaker_ref = ref;
@@ -432,7 +445,7 @@ main(int argc, char **argv)
 		    get_data(cur, &nameaddr, 0, NULL, &ns, &nameref) == 0 &&
 		    nameref != NULL) {
 			cfstr(nameref, curname, sizeof(curname), 0x08000100);
-			if (strcmp(curname, "Speaker") != 0) {
+			if (strstr(curname, "aggregate") != NULL) {
 				keep = 1;
 				mondrian_play_log("keeping default %u (%s)",
 				    (unsigned)cur, curname);
