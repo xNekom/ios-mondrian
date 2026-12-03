@@ -10,6 +10,23 @@ frequency, so the bit clock ran 39 times too slow (see the traps below and
 `NOTES.md`); with `MONDRIAN_TIMEBASE_HZ` the frame is 3.072 MHz and the start
 succeeds first time.
 
+**The ADSP authenticates and runs (measured 2026-12-03).** With
+`/private/var/vm/adsp.mbn` joined from the phone's own `modem_b` FAT (the
+2026-03-11 build, `tools/adsp-image.py`, 23.6 MB) and the worker on its default
+path - **no `adspbare`, no `adspnoipcc`** - the boot answers
+
+    MONDRIAN ADSP: shmbridge vmid=3 tzperm=6
+    MONDRIAN ADSP: pas auth_and_reset -> rc=0 transport=0 result=0
+    MONDRIAN ADSP: glink done version=1 agreed=1 up=1 rx=373 tx=267 ... spf=2 status=1
+    MONDRIAN ADSP: apm close graph opcode=0x1001004 status=0
+    MONDRIAN ADSP: audio node /dev/mondrian-audio major 19
+
+so the DSP is up and the APM answers; the previous refusals (`0xffcfffb9`,
+`-3145799`) were measured with `adspbare=1 adspnoipcc=1`, which are now
+suspect. The graph ops come and go with the media client (`pid 231 rc 0`), and
+whether the speaker sounds on this path is the next thing to hear; the CPU TDM
+below is the proven one.
+
 The ADSP chain below is built and was proven end to end on 2026-11-27 through
 the DSP as well, but the DSP itself is still refused - `docs/ADSP_BRINGUP.md` -
 so on iOS the DSP-free path is the one that runs. Everything below is how the

@@ -244,11 +244,14 @@ receive-enable skipped, as one boot) still answers
     pas auth_and_reset -> rc=0 transport=-3145799 result=0
     after auth: inbound item 443 missing/0xffffffff
 
-so the receive-enable was not what broke the ladder and the DSP stays
-unavailable on this unit. The difference from 2026-11-27 is the platform's own
-firmware (the ABL, the DEVCFG table and the TZ build), which the AP cannot
-change. Treat audio over the DSP as closed until a donor appears on this
-phone's firmware.
+so the receive-enable was not what broke the ladder. **That conclusion is now
+superseded (measured 2026-12-03):** with the image joined from the phone's own
+`modem_b` FAT and the worker on its default path - no `adspbare`, no
+`adspnoipcc` - the same unit answers `pas auth_and_reset -> rc=0 transport=0`,
+GLINK comes up (`up=1 rx=373 tx=267 spf=2 status=1`), the APM answers its
+graph opcodes with `status=0`, and `/dev/mondrian-audio` is created. The DSP is
+not closed on this firmware; the refusals above were all measured with those
+two flags set, so they are the first thing to re-test one at a time.
 
 Two controls that the research of 2026-12-03 leaves, in order of value:
 
