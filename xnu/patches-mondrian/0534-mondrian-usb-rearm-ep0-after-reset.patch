@@ -1,17 +1,17 @@
-xnu 0534: re-arm ep0 after a bus reset, and trace each SETUP
+xnu 0534: repeat the endpoint setup after a bus reset, and trace SETUP
 
 The gadget works until the host resets the bus, and then stays dead:
 the ring shows `event 0x101` / `bus reset` then `event 0x201` /
-`connected, speed 0` (high speed) in a loop, only three SET_ADDRESS
-in a whole boot, and a replug does not bring it back (measured
-2026-12-03). Two things are missing at `connect done`, where the
-driver reconfigures ep0: a bus reset disables the endpoints, so the
-re-arm is refused with STARTTRANSFER status 1 unless they are given
-their transfer resource and re-enabled first, and it drops the setup
-TRB, so the host next SETUP completes into a branch that does
-nothing. Repeat the probe sequence there, in its order: resource,
-enable, arm. The data endpoints are marked unconfigured on a reset so
-0298 programs them again on the next SET_CONFIGURATION.
+`connected, speed 0` (high speed) over and over, three SET_ADDRESS in a
+whole boot, no SETUP answered after the first reset, and a replug does
+not bring it back (measured 2026-12-03). Arming ep0 alone is not
+enough: STARTTRANSFER is refused with status 1, 143 times in one boot,
+because a reset leaves the endpoint configuration unusable. The
+`connect done` handler therefore repeats the whole sequence the probe
+uses - disable the endpoints, DEPSTARTCFG, SETEPCONFIG at 64 bytes,
+SETTRANSFRESOURCE, enable, arm - which is the only configuration this
+core has been proven to accept. The data endpoints are marked
+unconfigured on a reset so 0298 programs them again.
 
 A setup trace goes in with it: one line per control request, which is
 what showed the refused command and how far enumeration got.
@@ -24,14 +24,14 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  	uint16_t value = (uint16_t)(st[2] | st[3] << 8);
  	uint16_t index = (uint16_t)(st[4] | st[5] << 8);
 +
-+	/* One line per control request: the ring then shows whether the host
-+	 * keeps asking after a reset, and what it asked for last. */
++	/* One line per control request: whether the host still asks after a
++	 * reset, and what it asked for last. */
 +	printf("MONDR USB: setup %02x %02x v=%04x i=%04x\n",
 +	    type, req, value, index);
  	uint16_t length = (uint16_t)(st[6] | st[7] << 8);
  	uint32_t n = 0;
  	bool ok = true;
-@@ -1569,6 +1574,13 @@
+@@ -1569,16 +1574,41 @@
  		uint32_t type = (ev >> 8) & 0xf;
  		if (type == 1) {        /* USB reset */
  			dwc_wr(DCFG, dwc_rd(DCFG) & ~(0x7fu << 3));
@@ -45,20 +45,27 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  			printf("MONDR USB: bus reset\n");
  		} else if (type == 2) { /* connect done */
  			uint32_t speed = dwc_rd(DSTS) & 7;
-@@ -1577,8 +1589,23 @@
- 			    (1u << 8) | (1u << 10) | (0u << 25), 0);
- 			ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
- 			    (1u << 8) | (1u << 10) | (1u << 25), 0);
+-			/* ep0 max packet: 64 at high/full speed (modify action) */
+-			ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
++
 +			/*
-+			 * A bus reset disables the endpoints and drops ep0's
-+			 * queue, so the sequence the probe uses has to be
-+			 * repeated here or the gadget never answers again:
-+			 * a STARTTRANSFER on a disabled endpoint is refused
-+			 * with status 1 (measured 2026-12-03), the host's
-+			 * next SETUP is never fetched, and the bus resets in
-+			 * a loop that a replug does not break either. Order
-+			 * matters and is the probe's: resource, enable, arm.
++			 * A bus reset leaves the endpoint configuration unusable,
++			 * and STARTTRANSFER is then refused with status 1 however
++			 * the endpoint is armed (measured 2026-12-03: 143 refusals
++			 * and three SET_ADDRESS in one boot, then no SETUP ever
++			 * answered and no enumeration, replug included). Repeat
++			 * the whole sequence the probe uses, DEPSTARTCFG included
++			 * and with the endpoints disabled first, then wait for
++			 * SETUP again: the probe is the only configuration this
++			 * core has been proven to accept.
 +			 */
++			dwc_wr(DALEPENA, 0);
++			ud_epcmd(0, DEPCMD_DEPSTARTCFG, 0, 0, 0);
++			ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3),
+ 			    (1u << 8) | (1u << 10) | (0u << 25), 0);
+-			ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
++			ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3),
+ 			    (1u << 8) | (1u << 10) | (1u << 25), 0);
 +			ud_epcmd(0, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0);
 +			ud_epcmd(1, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0);
 +			dwc_wr(DALEPENA, 0x3);
