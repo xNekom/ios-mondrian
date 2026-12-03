@@ -50,7 +50,10 @@ channel ids (`docs/SECURE_WORLD.md`), and reports which one failed:
 | `0x300061` | QHEE's own bridge create failed inside `envAuthReset` |
 
 Every code in that table is QHEE's; `docs/SECURE_WORLD.md` says how the owner
-was established and which codes are the TZ's. Two consequences decide every
+was established and which codes are the TZ's. The numbers are
+`0x300044 + index`, so `0x300047` is "step 3", not "the hash is wrong": an
+unsupported PAS id (PAS2, measured) answers `0x300047` as well, which is the
+strongest single argument that the code is a step name and not a verdict. Two consequences decide every
 experiment. **The map runs before the TZ call**, so `0x300044` means the AP's
 PAS never reached the TZ at all - it is not a partial fix and not a weaker
 refusal. And **a code is a step name, not a verdict**: `0x300045` names the
@@ -132,11 +135,13 @@ From `/sys/firmware/devicetree/base` on the unit, node
 | `qcom,smem-states` | `smp2p-adsp/master-kernel` |
 | interrupts | `wdog`, `fatal`, `handover`, `ready`, `stop-ack`, `shutdown-ack` |
 
-Absences carry as much: there is **no `qcom,rmb`** (no RMB boot handshake), **no
-`firmware-name`**, and **no `qcom,signal-aop`**, so the vendor driver would
-send no QMP `load_state` on this device at all. A port that copies an SM8550
-sequence adds a step this board does not have - harmless, but it explains
-nothing. The SMP2P item pair, the remote pid and the IPCC client are in
+Absences carry as much: there is **no `qcom,rmb`** (no RMB boot handshake),
+**no `firmware-name`**, and **no `qcom,signal-aop`**. The last one is not the
+gate: the vendor driver gets the QMP mailbox from `qcom,qmp` (present), names
+the subsystem `adsp` and sends `{class: image, res: load_state, name: adsp,
+val: on}` before the auth, and its probe fails if that mailbox is missing. The
+port sent it too and it did not move. A port that copies an SM8550 sequence
+adds a step this board does not have - harmless, but it explains nothing. The SMP2P item pair, the remote pid and the IPCC client are in
 `docs/DEVICE_MAP.md`.
 
 Nothing here is readable from the AP: `0x03000000` is the LPASS island, and it
@@ -243,5 +248,23 @@ so the receive-enable was not what broke the ladder and the DSP stays
 unavailable on this unit. The difference from 2026-11-27 is the platform's own
 firmware (the ABL, the DEVCFG table and the TZ build), which the AP cannot
 change. Treat audio over the DSP as closed until a donor appears on this
-phone's firmware; the CPU-clocked frame that remains takes the USB gadget down
-(`docs/MONDIAN_AUDIO.md`).
+phone's firmware.
+
+Two controls that the research of 2026-12-03 leaves, in order of value:
+
+- **The boot path is already excluded.** Every failing boot since 2026-11-30
+  comes from the flashed `boot_b` (`fastboot reboot`), not from
+  `fastboot boot`, and it refuses the same way. The 2026-11-27 success ran the
+  worker after SpringBoard was up (`docs/MONDIAN_PORT.md`); `adspdelay` only
+  moves the worker inside `bsd_init`, so reproducing that ordering is the one
+  path that has not been repeated.
+- **The platform control needs Android.** Booting the stock `boot_a` and
+  reading `dmesg | grep 3000000.remoteproc` (or
+  `/sys/class/remoteproc/*/state`) would say whether this unit's TZ still
+  authenticates PAS1 at all. It also hands Android a `userdata` that is an HFS
+  volume, and a first boot may format it: only run it with the iOS root backed
+  up.
+
+The CPU-clocked frame that remains does **not** take the USB gadget down: that
+was `0480`'s PHY guard (`NOTES.md`), and with `0536` the gadget stays
+enumerated with `adspsoft=1` (measured 2026-12-03).
