@@ -179,6 +179,13 @@ arguments default to the board's (`boards.Board.cmdline`, listed in
 ```sh
 tools/phone-boot.sh                    # phone in fastboot; writes no partition
 tools/flash-root.sh ios16-root.simg    # userdata only; asks first
+# A root flash overwrites the touch firmware: it lives in the 64 blocks in
+# front of the log ring at the end of userdata. Restore it or the panel
+# answers nothing ("bad firmware blob" / "no firmware, no reports" in the
+# ring): tools/flash-touch-firmware.sh goodix_firmware_m11a.bin, run from a
+# recovery with adb, and push the blob rather than piping it (a `dd` fed by
+# `adb shell ... < file` arrived corrupted; `adb push` + a device-side `dd`
+# verified by md5 does not).
 fastboot getvar current-slot           # must be b
 fastboot flash boot_b shim/out/shim-boot.img
 # No recovery boots here: `fastboot boot` refuses the OrangeFox images and
