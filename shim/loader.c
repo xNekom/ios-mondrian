@@ -685,22 +685,26 @@ const char *loader_boot(uintptr_t dtb)
  * unchanged.
  */
 struct rec_desc {
-	char magic[8];		/* "RECIMG01" */
-	uint32_t version;	/* 1 */
+	char magic[8];		/* "RECIMG02" */
+	uint32_t version;	/* 2 */
 	uint32_t hdr_bytes;	/* sizeof(struct rec_desc) */
-	uint64_t kernel_off, kernel_size, ramdisk_off, ramdisk_size;
+	uint64_t kernel_off;	/* LZ4 frame of the Image */
+	uint64_t kernel_comp;	/* its size */
+	uint64_t kernel_raw;	/* the Image size it unpacks to */
+	uint64_t ramdisk_off;	/* vendor + recovery initrd, raw */
+	uint64_t ramdisk_size;
 };
-_Static_assert(sizeof(struct rec_desc) == 48, "recovery descriptor layout");
+_Static_assert(sizeof(struct rec_desc) == 56, "recovery descriptor layout");
 
 static int
 rec_ok(const struct rec_desc *r)
 {
-	static const char want[] = "RECIMG01";
+	static const char want[] = "RECIMG02";
 
 	for (int i = 0; i < 8; i++)
 		if (r->magic[i] != want[i])
 			return 0;
-	return r->version == 1 && r->hdr_bytes == sizeof(*r);
+	return r->version == 2 && r->hdr_bytes == sizeof(*r);
 }
 
 /* FDT cells are big endian. */
@@ -779,7 +783,14 @@ linux_jump(uintptr_t entry, uintptr_t dtb)
 const char *
 loader_boot_recovery(uintptr_t dtb)
 {
-	uintptr_t ird_start, ird_end, args;
+	/*
+	 * The top of the window holds what the kernel runs from: the Image
+	 * (unpacked from the LZ4 frame the payload carries) and the initrd
+	 * (vendor_boot's ramdisk followed by the recovery's, composed by the
+	 * host). 112 MiB covers a 45 MiB Image and a 61 MiB initrd.
+	 */
+	const uint64_t vres = 112ULL << 20;
+	uintptr_t ird_start, ird_end, args, rdest;
 	uint32_t ird_slen, ird_elen, alen;
 	uint64_t image_size = 0, sctlr, el;
 
@@ -790,12 +801,6 @@ loader_boot_recovery(uintptr_t dtb)
 	const uint8_t *b = (const uint8_t *)&_end[0];
 	uint64_t raw = blob_u64(b + BLOB_RAW);
 	uint64_t comp = blob_u64(b + BLOB_COMP);
-	/*
-	 * The top of the window holds the initrd: vendor_boot's ramdisk
-	 * first, then the recovery ramdisk (later cpio entries win, so the
-	 * recovery has to come last). The container unpacks below them.
-	 */
-	const uint64_t vres = 64ULL << 20;
 	uint64_t scratch = (win_base + win_size - vres - raw) & ~0x1FFFFFULL;
 
 	if (raw > win_size || scratch < win_base)
@@ -814,50 +819,48 @@ loader_boot_recovery(uintptr_t dtb)
 	const struct rec_desc *r = (const struct rec_desc *)(p->segs + p->nsegs);
 	if (!rec_ok(r))
 		return "no recovery section in the payload";
-	if (r->kernel_off + r->kernel_size > raw ||
+	if (r->kernel_off + r->kernel_comp > raw ||
 	    r->ramdisk_off + r->ramdisk_size > raw)
 		return "the recovery section is cut short";
-	uintptr_t kpa = scratch + r->kernel_off;
-	uintptr_t rpa = scratch + r->ramdisk_off;
 
-	const volatile uint8_t *k = (const volatile uint8_t *)kpa;
+	uintptr_t kdst = (uintptr_t)((win_base + win_size - vres) & ~0x1FFFFFULL);
+	long kn = lz4_decompress_frame(
+	    (const uint8_t *)(scratch + r->kernel_off), (size_t)r->kernel_comp,
+	    (uint8_t *)kdst, (size_t)r->kernel_raw);
+	if (kn < 0 || (uint64_t)kn != r->kernel_raw)
+		return "cannot unpack the recovery kernel";
+	con_hex64("RECKRN", kdst);
+	con_hex64("REKSZ", r->kernel_raw);
+
+	const volatile uint8_t *k = (const volatile uint8_t *)kdst;
 
 	for (int i = 0; i < 8; i++)
 		image_size |= (uint64_t)k[0x10 + i] << (8 * i);
 	if (k[0x38] != 'A' || k[0x39] != 'R' || k[0x3a] != 'M' ||
 	    k[0x3b] != 0x64)
 		return "the recovery blob has no arm64 Image magic";
-	if (!image_size || (kpa & 0x1FFFFFULL))
+	if (!image_size)
+		return "the Image header has no image_size";
+	if ((kdst & 0x1FFFFFULL) || image_size > vres)
 		return "the Image is not where the protocol wants it";
-	if (rpa < kpa + image_size)
-		return "the ramdisk lands inside the kernel image";
 
-	/*
-	 * The initrd: vendor_boot's ramdisk (read early, in shim.c) followed by
-	 * the recovery ramdisk, because the last cpio /init wins. When the early
-	 * read failed the recovery alone is used, which is what upstream showed
-	 * dying in its init.
-	 */
-	{
-		extern uint64_t shim_vendor_pa, shim_vendor_bytes;
-		uintptr_t vbase = (uintptr_t)((win_base + win_size - vres) & ~0xFFFULL);
-		uint64_t vbytes = 0;
-		uintptr_t idst;
+	rdest = kdst + ((r->kernel_raw + 0x1FFFFFULL) & ~0x1FFFFFULL);
+	if (rdest + r->ramdisk_size > win_base + win_size)
+		return "the initrd does not fit the reserve";
+	memmove((void *)rdest, (const void *)(scratch + r->ramdisk_off),
+	    (size_t)r->ramdisk_size);
+	con_hex64("RECINI", rdest);
+	con_hex64("INITRD", r->ramdisk_size);
 
-		if (shim_vendor_bytes != 0 && shim_vendor_pa >= win_base &&
-		    shim_vendor_pa + shim_vendor_bytes + r->ramdisk_size <=
-		    win_base + win_size) {
-			vbase = (uintptr_t)shim_vendor_pa;
-			vbytes = shim_vendor_bytes;
-		}
-		idst = vbase + vbytes;
-		memmove((void *)idst, (const void *)rpa, r->ramdisk_size);
-		con_hex64("VNDRAM", vbytes);
-		con_hex64("INITRD", (uint64_t)vbytes + r->ramdisk_size);
-		put_be64((volatile uint8_t *)ird_start, vbase);
-		put_be64((volatile uint8_t *)ird_end,
-		    (uint64_t)idst + r->ramdisk_size);
-	}
+	if (!fdt_node_prop(dtb, "/chosen", "linux,initrd-start",
+	    &ird_start, &ird_slen) || ird_slen < 8 ||
+	    !fdt_node_prop(dtb, "/chosen", "linux,initrd-end",
+	    &ird_end, &ird_elen) || ird_elen < 8 ||
+	    !fdt_node_prop(dtb, "/chosen", "bootargs", &args, &alen))
+		return "the FDT has no /chosen initrd or bootargs";
+
+	put_be64((volatile uint8_t *)ird_start, rdest);
+	put_be64((volatile uint8_t *)ird_end, rdest + r->ramdisk_size);
 	fix_bootargs((uint8_t *)args, alen);
 	con_str("CMDLINE", (const char *)args);
 
@@ -869,6 +872,6 @@ loader_boot_recovery(uintptr_t dtb)
 		return "the MMU or the D-cache is on";
 
 	con_str("LINUX", "jumping to the recovery");
-	linux_jump(kpa, dtb);
+	linux_jump(kdst, dtb);
 	return "the recovery kernel returned";
 }

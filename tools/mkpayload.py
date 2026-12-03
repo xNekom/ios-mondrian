@@ -50,7 +50,7 @@ SEG_TABLE = CMDLINE + BOOT_LINE_LENGTH	# 0x448
 # container, with their offsets in a 48-byte descriptor ("RECIMG01") right
 # behind the segment table. The XNU payload in front is unchanged, so a
 # shim without recovery support boots this container unchanged.
-REC_MAGIC = b'RECIMG01'
+REC_MAGIC = b'RECIMG02'
 REC_ALIGN = 0x200000
 BOOT_MAGIC = b'ANDROID!'
 
@@ -84,7 +84,12 @@ def parse_recovery(path):
     if text_offset != 0:
         sys.exit(f'mkpayload: the Image wants text_offset 0x{text_offset:x}; '
                  'this packer only places a text_offset-0 Image')
-    return dict(kernel=kernel, ramdisk=img[roff:roff + ramdisk_size],
+    import subprocess
+
+    comp = subprocess.run(['lz4', '-c', '-12'], input=kernel,
+                          stdout=subprocess.PIPE, check=True).stdout
+    return dict(kernel=kernel, kernel_comp=comp,
+                ramdisk=img[roff:roff + ramdisk_size],
                 kernel_size=kernel_size, ramdisk_size=ramdisk_size,
                 image_size=image_size, flags=flags)
 
@@ -244,14 +249,14 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board=None,
         # aligned scratch, so kernel_off carries the alignment.
         kernel_off = (len(out) + REC_ALIGN - 1) & ~(REC_ALIGN - 1)
         out += b'\0' * (kernel_off - len(out))
-        out += rec['kernel']
-        span = max(rec['kernel_size'], rec['image_size'])
-        ramdisk_off = kernel_off + ((span + PAGE - 1) & ~(PAGE - 1))
+        out += rec['kernel_comp']
+        ramdisk_off = (len(out) + 0xFFF) & ~0xFFF
         out += b'\0' * (ramdisk_off - len(out))
         out += rec['ramdisk']
-        struct.pack_into('<8sII4Q', out, SEG_TABLE + 32 * len(pieces),
-                         REC_MAGIC, 1, 48, kernel_off, rec['kernel_size'],
-                         ramdisk_off, rec['ramdisk_size'])
+        # kernel_off, kernel_comp, kernel_raw, ramdisk_off, ramdisk_size
+        struct.pack_into('<8sII5Q', out, SEG_TABLE + 32 * len(pieces),
+                         REC_MAGIC, 2, 56, kernel_off, len(rec['kernel_comp']),
+                         rec['kernel_size'], ramdisk_off, rec['ramdisk_size'])
 
     struct.pack_into('<8sII', out, 0, board.payload_magic if board else b'SWEETXNU',
                      1, len(pieces))
@@ -263,8 +268,9 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board=None,
         struct.pack_into('<4Q', out, SEG_TABLE + 32 * i, *t)
     info = dict(cputype=hex(m['cputype']), cpusub=m['cpusub'], fixups=nfix, virt_base=hex(virt_base),
                 entry=hex(m['entry']), kernel_end=hex(kernel_end), ramdisk=ramdisk, size=len(out),
-                recovery=(hex(kernel_off), hex(rec['kernel_size']),
-                          hex(ramdisk_off), hex(rec['ramdisk_size'])) if rec else None,
+                recovery=(hex(kernel_off), hex(len(rec['kernel_comp'])),
+                          hex(rec['kernel_size']), hex(ramdisk_off),
+                          hex(rec['ramdisk_size'])) if rec else None,
                 segs=[(s['name'], hex(s['vmaddr']), hex(s['vmsize'])) for s in segs])
     return bytes(out), info
 
