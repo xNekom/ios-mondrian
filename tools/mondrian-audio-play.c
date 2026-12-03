@@ -58,6 +58,7 @@ typedef void (*aq_cb)(void *user, void *aq, void *buf);
 #define GLOBAL FOURCC('g', 'l', 'o', 'b')
 #define DEVICES FOURCC('d', 'e', 'v', '#')
 #define DEFAULT_OUT FOURCC('d', 'O', 'u', 't')
+#define DEFAULT_SYS_OUT FOURCC('s', 'O', 'u', 't')
 #define UIDPROP FOURCC('u', 'i', 'd', ' ')
 #define STREAMS FOURCC('s', 't', 'm', '#')
 #define ALIVE FOURCC('l', 'i', 'v', 'n')
@@ -369,6 +370,28 @@ main(int argc, char **argv)
 		return 1;
 	}
 	(void)cfmk;
+	/*
+	 * The system-sound output. A ringtone, a keyboard click and the other
+	 * UI sounds are "system sounds": Apple plays them on the device's own
+	 * speaker port and they do not follow kAudioHardwarePropertyDefault-
+	 * OutputDevice, which is why setting 'dOut' did nothing ('sOut' is the
+	 * selector that names the device they use). Read it, point it at our
+	 * Speaker, read it back and play one, so the ring says whether that
+	 * path reaches the plug-in at all.
+	 */
+	{
+		struct pa sys_out = { DEFAULT_SYS_OUT, GLOBAL, 0 };
+		AudioObjectID before = 0, after = 0;
+		uint32_t bs = sizeof(before), as2 = sizeof(after);
+		OSStatus g1 = get_data(SYS, &sys_out, 0, NULL, &bs, &before);
+		OSStatus st = set_data(SYS, &sys_out, 0, NULL, sizeof(speaker),
+		    &speaker);
+
+		(void)get_data(SYS, &sys_out, 0, NULL, &as2, &after);
+		mondrian_play_log("sOut before %d id %u, set %u -> %d, after id %u",
+		    (int)g1, (unsigned)before, (unsigned)speaker, (int)st,
+		    (unsigned)after);
+	}
 	/*
 	 * The stream/layout reads below are diagnostics, and on 2026-12-02 the
 	 * client died inside one of them (SIGSEGV, Foundation, right after the
