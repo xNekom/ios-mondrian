@@ -1,0 +1,65 @@
+xnu 0536: the phy guard mistook a valid value for an unclocked bus
+
+0480 skipped eusb2_init() when EUSB2_HS_PHY_COMMON0 read 0x09090909,
+taking it for an unclocked block. It is not: the register file is byte
+wide and 0x09 is the power-on value of PHY_ENABLE|RETENABLEN replicated
+across the read, the same way a working boot reads 0x5c as 0x90909090.
+Every cold boot therefore left the PHY at its power-on defaults: APB
+closed, FSEL_SEL unset and the 38.4 MHz divider while the reference is
+19.2 MHz. The pull-up still told the host there was a device, and the
+high-speed path never came up: 30 resets and zero SETUPs in one boot,
+against 46 SETUPs on the 2026-11-17 ring where the init ran.
+
+Only a floating bus (0xffffffff) is skipped now, which is the one state
+where a write hangs the AHB (measured 2026-11-26).
+
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -3732,19 +3732,27 @@
+ 		 */
+ 		if (phy != 0) {
+ 			/*
+-			 * The block answers 0x09090909 until APB access is opened;
+-			 * a write there on a cold boot hangs the AHB (measured
+-			 * 2026-11-26, the boot probe block stopped at this call
+-			 * and no kernel command thread was ever created). Read
+-			 * first and skip the writes when the PHY is unclocked --
+-			 * ABL has already initialized it in the fastboot case.
++			 * 0x09090909 is not an unclocked bus: this register file
++			 * is byte wide, and 0x09 is the power-on value of
++			 * PHY_ENABLE|RETENABLEN replicated across the read. A
++			 * working boot reads 0x5c as 0x90909090 and 0x60 as
++			 * 0x01010101 for the same reason. Only a floating bus
++			 * (0xffffffff) is unusable, and on that one the writes
++			 * must be skipped: a write there hangs the AHB (measured
++			 * 2026-11-26). 0480 skipped the init on 0x09090909 too,
++			 * which left every cold boot with the PHY at its power-on
++			 * defaults: APB closed, FSEL unset and the 38.4 MHz divider
++			 * while the reference is 19.2 MHz. The pull-up still showed
++			 * the host a connect, and nothing else did (measured
++			 * 2026-12-03: 30 resets and zero SETUPs, against 46 SETUPs
++			 * and a working gadget on the boot where the init ran).
+ 			 */
+ 			uint32_t common0 = usb_rd(phy, EUSB2_HS_PHY_COMMON0);
+ 
+ 			printf("MONDR USB: eusb2 init probe 0x%08x%s\n", common0,
+-			    (common0 == 0x09090909u || common0 == 0xffffffffu) ?
+-			    " (unclocked, writes skipped)" : "");
+-			if (common0 != 0x09090909u && common0 != 0xffffffffu) {
++			    common0 == 0xffffffffu ?
++			    " (no bus, writes skipped)" : "");
++			if (common0 != 0xffffffffu) {
+ 				eusb2_init(phy, 0);
+ 			}
+ 			printf("MONDR USB: eusb2 after init 0x54 0x%08x 0x5c 0x%08x 0x60 0x%08x\n",
+@@ -3793,8 +3801,7 @@
+ 			printf("MONDR USB: QUSB2PHY_PRIM_BCR 0x%08x after release\n",
+ 			    usb_rd(qb, 0));
+ 		}
+-		if (usb_rd(phy, EUSB2_HS_PHY_COMMON0) != 0x09090909u &&
+-		    usb_rd(phy, EUSB2_HS_PHY_COMMON0) != 0xffffffffu) {
++		if (usb_rd(phy, EUSB2_HS_PHY_COMMON0) != 0xffffffffu) {
+ 			eusb2_init(phy, 0);
+ 		}
+ 		printf("MONDR USB: eusb2 after init 0x54 0x%08x 0x5c 0x%08x 0x60 0x%08x 0xb8 0x%08x\n",
