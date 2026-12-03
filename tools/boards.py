@@ -388,13 +388,13 @@ MONDRIAN = Board(
              # is what makes CoreAudio set the Speaker default and start a
              # queue, which is the step between "the HAL writes frames" and "a
              # system client plays" (docs/MONDIAN_AUDIO.md).
-             'mondrianaudio=1 '
+             'mondrianaudio=0 '
              # The ADSP start is also what creates /dev/mondrian-audio
              # (0509 calls mondrian_audio_dev_init() from
              # mondrian_adsp_start()); without it the plug-in answers
              # "No such file or directory" and drops every frame. Needs
              # /private/var/vm/adsp.mbn on the root (docs/MONDIAN_AUDIO.md).
-             'mondrianadsp=1 '
+             'mondrianadsp=0 '
              # bluetoothd only evaluates a serial transport when it has a local
              # Bluetooth address, and the address comes from the preference it
              # reads only when this token is in kern.bootargs: without it the

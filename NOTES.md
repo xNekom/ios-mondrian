@@ -53,7 +53,13 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   Windows' USB selective suspend off, `mondrianaudio=0`, `mondrianadsp=0` and a
   fresh `backup/ios-root.simg` all leave the same loop, and the ring shows
   `STARTTRANSFER` refused with status 1 (143 times in one boot) with three
-  `SET_ADDRESS` and no SETUP answered after the first reset.
+  `SET_ADDRESS` and no SETUP answered after the first reset. The rails are
+  **required**: with `usbrails=0` the host sees no device at all. The live tree
+  says what is still missing: `eusb2_repeater@4f` (i2c@994000) has
+  `reset-gpio` on **PM8350C gpio7** and a `qcom,param-override-seq`
+  (`50=06 00=07 63=08 03=0a`), and the driver drives neither, which is why the
+  part never answers on its bus and the high-speed data path never comes up
+  while the pull-up still shows a connect.
 - **Clock and zone.** The PMK8350 RTC (SPMI PPID `0x61`) belongs to another
   processor (owner 4), so a write is refused: `mondriantime=<seconds>` seeds the
   date and `rtc set SECONDS` moves the clock (`0315`); the hook repoints
