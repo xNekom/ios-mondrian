@@ -326,6 +326,17 @@ leaves the UFS warm. With `SMALL_SHIM=1` the kernel arms the timer itself
 build also needs `SHIM_NO_UFS`. IRQ lines and no `MONDRIAN EARLY` means the
 shim, not the kernel.
 
+**A UFS call without the probe writes to a made-up address.** `board_ufs()`
+sets `ufs_base` from the live tree's `qcom,ufshc` `reg`, but the node sits on a
+1/1 bus and `fdt_node_regs()` reads the root's 2/2: the base becomes the address
+cell in the high half and the size in the low half (`0x01b8400000003000`, shown
+as `UFS at=00003000`). A `ufs_base == 0` guard misses it because the value is
+not zero; the first `scsi()` store then faults with `ESR 0x96000040` (address
+size fault, `DFSC 0`, MMU on with a 36-bit VA) at `FAR` equal to that base plus
+`0x58`. So `SMALL_SHIM` must never call `ufs_read()`/`ufs_part()`/`ufs_set_base()`
+with a `reg` it has not verified, and the recovery chainload takes the vendor
+ramdisk from `/chosen` instead of the disk.
+
 **fastboot serves 768 MiB per download and cannot split a raw image.** A bigger
 raw file is resparsed and fails to read back; flash sparse (`tools/mk-simg.py`).
 

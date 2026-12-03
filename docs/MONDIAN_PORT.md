@@ -91,22 +91,35 @@ recovery from `recovery_b`'s ramdisk and `boot_b`'s kernel, which is XNU, so the
 reset boots iOS again (measured 2026-12-03). Land in the recovery only after the
 stock `boot.img` is in `boot_b`, which is the same trade as above.
 
-**The chainload reaches Linux but its init needs the vendor ramdisk
-(measured 2026-12-03, branch `feat/recovery-chainload`).** The shim carries a
-recovery Image and an initrd in its payload (`mkpayload.py --recovery`, the
-`RECIMG02` descriptor), publishes `linux,initrd-start/end` in the live
-`/chosen`, fixes `bootargs` and jumps to the Image; the screen shows
-`LINUX jumping to the recovery` and the kernel runs. Its `init` then dies: the
-recovery kernel needs the `vendor_boot` ramdisk (UFS, display and panel
-modules), which ABL concatenates in front of the recovery's own cpio. Two
-things block giving it to the shim: the UFS probe of the full shim faults at
-its milestone 5 (`STAGE ufs`, so only the `SMALL_SHIM` builds boot), and the
-payload is unpacked inside the window `board_memory()`/`window_above_own_image()`
-choose, which the DT describes as six `memory` regions; a 78.9 MB container
-works and a 101 MB one writes outside it (`ELR 0xA0000458`, `FAR` with bit 56
-set). The next measurement is the `WIN`/`WSZ` pair the shim prints, then widen
-that window (or prune the initrd by about 20 MB: the vendor ramdisk is 22.6 MB
-of 353 modules, the OrangeFox one 37.4 MB) so kernel + initrd + XNU fit.
+**The chainload from the shim (measured 2026-12-03, branch
+`feat/recovery-chainload`).** The shim carries a recovery Image (LZ4) and the
+recovery's own cpio in its payload (`mkpayload.py --recovery`, the `RECIMG02`
+descriptor); `loader_boot_recovery()` unpacks both below the payload, publishes
+`linux,initrd-start/end` in the live `/chosen`, fixes `bootargs` and jumps to
+the Image. Hold volume-up while the shim starts and it takes this path
+(`recovery_requested()`, one SPMI read confirmed for 150 ms); without it the
+payload boots iOS as usual.
+
+The vendor ramdisk that the recovery kernel needs (UFS, display and panel
+modules) is neither carried nor read from UFS: ABL has already loaded it and
+points `/chosen` at it, so the loader copies that range in front of the
+recovery cpio - the initrd ABL composes for a real recovery boot, where the last
+cpio's `/init` is the one that runs. That keeps the payload at the size that
+boots iOS (kernel + recovery cpio, 78.9 MB). Carrying the vendor ramdisk too
+reached 102 MB and did not boot, but the cause was the UFS call below, not the
+size; a payload that boots iOS is the only one this path may be built from.
+
+**Never call the UFS helpers outside the full build (measured 2026-12-03).**
+`board_ufs()` seeds `ufs_base` from the live tree's `qcom,ufshc` node, and that
+parse is wrong: the node sits on a 1/1 bus while `fdt_node_regs()` reads the
+root's 2/2, so the base becomes one 64-bit value holding the address cell in its
+high half and the size in its low half (`0x01b8400000003000`, which the screen
+prints as `UFS at=00003000`). The first `ufs_read()` then sends a SCSI command
+there and dies in `scsi()` with `ESR 0x96000040` (address size fault, `DFSC 0`,
+MMU on with a 36-bit VA) at `FAR 0x01b8400000003058`. A `ufs_base == 0` guard
+does not catch it, because the value is not zero. The same misparse is the
+milestone-5 fault of the full `test_ufs()`; read the parent's `#address-cells`
+and `#size-cells` before trusting any `reg` that is not the root's.
 
 **The recovery partition's own kernel is never used (measured 2026-12-03).**
 `fastboot reboot recovery` boots `boot_b`'s kernel with `recovery_b`'s ramdisk:

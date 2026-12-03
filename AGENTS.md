@@ -139,6 +139,11 @@ below must hold even when a skill is not loaded.
 The `.md` files are for the next developer, not for the session that wrote
 them. A fact that only mattered while debugging is not documentation.
 
+- **A discovery is documented in the same turn that measures it.** A boot, panic,
+  register dump or file inspection goes into `NOTES.md` (hardware facts and
+  traps) or the work list before the next experiment runs, and a conclusion it
+  disproves is deleted in that edit rather than left for the next reader to
+  trust. A fix that depends on the fact lands with it.
 - **Edit in place, never append.** `NOTES.md` has no changelog: rewrite its
   state section when the state changes, and delete what it replaces. A new
   dated entry is only justified if the date itself carries meaning (a policy
