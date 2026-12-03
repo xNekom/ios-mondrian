@@ -62,6 +62,27 @@ mask; `0173` arms `CNTV_TVAL` before clearing IMASK for the clean shim.
 
 The raw area is a 4 KiB header plus a 4 MiB ring at the end of `userdata`.
 Root ADB in recovery reads its final 1,025 blocks; `fastboot fetch` is absent.
+
+**Boot the recovery first (measured 2026-12-03).** The OrangeFox image for
+this phone is a kernel-less ramdisk (`ANDROID!`, header v4, `kernel_size = 0`,
+ramdisk 37 MiB), so the bootloader cannot boot it alone: `fastboot boot`
+refuses it with `Bad Buffer Size` and `fastboot reboot recovery` with the shim
+in `boot_b` boots iOS instead. The recipe that works:
+
+```sh
+# 1. the kernel comes from an Android boot image in boot_b
+fastboot flash boot_b "boot.img"                 # the stock one (192 MiB)
+fastboot flash recovery_b OrangeFox-mondrian.img  # the 100 MiB kernel-less image
+fastboot reboot recovery                          # OrangeFox, with adb
+# 2. read the ring from the recovery (below), then put the port back
+fastboot flash boot_b shim/out/shim-boot.img
+```
+
+`adb reboot bootloader` from the recovery returns to fastboot for the restore.
+The same image also works in `boot_b` combined with the stock kernel
+(`repack: stock kernel + OrangeFox ramdisk, 82 MiB`), but the phone answers
+fastboot instead, so the recovery-partition route above is the one to use.
+
 Before reading, verify `userdata` is absent from `/proc/mounts` so recovery
 cannot write or repair it:
 

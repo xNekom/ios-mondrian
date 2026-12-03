@@ -111,8 +111,10 @@ below must hold even when a skill is not loaded.
   `raw.githubusercontent.com` rate-limits (429), so
   `cdn.jsdelivr.net/gh/<owner>/<repo>@<sha>/<path>` serves the same file. Blobs
   and configs come from the stock ROM (`tools/super-extract.py`), not from the
-  phone. **A recovery is not an option here** (measured twice): `fastboot boot`
-  refuses our OrangeFox images with `Bad Buffer Size`.
+  phone. **`fastboot boot` refuses our OrangeFox images** (measured twice,
+  `Bad Buffer Size`); the recovery still boots through its own partition when
+  `boot_b` holds an Android boot image, which is the documented route for
+  reading the ring (`docs/MONDIAN_PORT.md`, "Exporting the full console ring").
 - **Instrument before you poke.** One dump that answers the whole question -
   full view depth, `userInteractionEnabled`/`hidden`/`alpha` per view,
   `-[UIApplication sendEvent:]` for where a touch lands - settles in one boot

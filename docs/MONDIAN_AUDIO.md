@@ -500,6 +500,21 @@ status 1, so the ADSP audio framework is ready. The first three queries
 return a basic result with status 1 before the fourth succeeds; the probe
 must retry, and the worker allows eight.
 
+**The DSP never authenticates (measured 2026-12-03, read from the recovery
+ring).** The worker maps the 25 carveout chunks, copies all 24 firmware
+segments (`seg 1`..`seg 24`), votes the rails, gets `qmp load_state adsp
+len=0x64` and `mem_setup` accepted, and then stops at:
+
+    pas auth_and_reset arg0=0x1 ... -> rc=0 transport=-3145799 result=0
+    after auth: inbound item 443 missing/0xffffffff
+
+`0xFFD00039` is the transport status of the auth request and the SMP2P item
+never carries READY/HANDOVER, so the DSP never runs: the ring holds no `gpr`
+or `spf` line at all, `adsp_apm_probe()` is never reached, `adsp_pcm_va` stays
+0 and `/dev/mondrian-audio` writes fall back to the CPU-clocked frame (the path
+that takes the USB gadget down). The graph, the SMMU map and the TDM sink are
+not in question until this auth passes.
+
 ## The APM speaker graph
 
 Patch 0503 ports the donor's AudioReach builders (`ShengAudioReach.c`,
