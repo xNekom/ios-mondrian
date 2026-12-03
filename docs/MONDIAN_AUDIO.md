@@ -34,11 +34,31 @@ flash the patched cache and the bundle are gone, and both are needed:
 it). With both in place the HAL loads, opens `/dev/mondrian-audio` and a client
 initializes a sink, and the ADSP authenticates - yet playing a ringtone adds
 **no line at all** to the ring: no `apm start`, no graph, no `amp start`. So the
-playback does not route to this device. Two consequences: the missing piece is
-the route (`kAudioHardwarePropertyDefaultOutputDevice` / the device list, see
-"the gate is the kind-1 filter" below), and the AW88261 is only ever powered by
-`mondrian_audio_amp_start()`, which today is called from the `adspsoft` block
-only - a DSP graph that plays would still need that amp start.
+playback does not route to this device.
+
+What the route actually needs was researched on 2026-12-03 and changes the
+next step. **A ringtone is a "system sound", and Apple plays those on the
+device's own speaker port, not through `kAudioHardwarePropertyDefaultOutput-
+Device`** (`AudioServicesPlaySystemSound`: "played locally on the device
+speakers; it does not use audio routing"). On iOS that port belongs to
+**VirtualAudio**, which this root has parked in
+`/Library/Audio/Plug-Ins/HAL.disabled`, and the client cannot move it back
+(`rename -> -1 errno 13`: the root is read-only for userland). So the route is
+VirtualAudio, not another plug-in property, and VAD then needs two more things
+this port does not have: a 44.1 kHz stream (a RingtonePreview runs at 44100 and
+a 48 kHz-only device is dropped) and the "HAL Speaker Protection" metadata its
+`'crnp'` route-configuration handler gates on (the `0x18ac64` family in this
+build's cache, the same class of site as the kind-1 filter `dsc-patch.py`
+patches).
+
+**The amplifier is never started on the DSP path.** `0506` already calls
+`mondrian_audio_amp_start()` after the two `GRAPH_START`s, and a boot with
+`mondrianaudioprobe=2` now proves the call runs and **fails**:
+`aw88261 pair did not start (5)` (EIO), the pair answering that there is no
+TDM clock to lock to because the probe's graph closes. The order is not
+negotiable (vendor `aw882xx_device_start`, donor hakios: frame first, then
+amp), so the amp has to be started where a graph that owns the TDM sink is
+still running, or on the first `mas_dev_write()` after one is.
 
 The ADSP chain below is built and was proven end to end on 2026-11-27 through
 the DSP, and the DSP now authenticates again (`docs/ADSP_BRINGUP.md`); what is
