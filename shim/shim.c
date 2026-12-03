@@ -7,7 +7,6 @@
  * Any unexpected exception paints a blue panic screen.
  */
 #include <stdint.h>
-#include <stddef.h>
 #include "board.h"
 #include "console.h"
 #include "fdt.h"
@@ -17,9 +16,6 @@
 #include "pac.h"
 #include "spmi.h"
 #include "ufs.h"
-
-/* libc.c: no header carries them, and an implicit declaration is a bug. */
-int memcmp(const void *a, const void *b, size_t n);
 
 #define IMEM_RESTART_REASON	0x146aa65cUL	/* qcom,msm-imem restart_reason@65c */
 #define RESTART_BOOTLOADER	0x77665500U
@@ -736,28 +732,6 @@ uint64_t shim_start_ticks;
  * press that chose the boot mode (or a bounce) cannot redirect a boot
  * the user is no longer steering.
  */
-/*
- * True when the command line the bootloader wrote asks for recovery. ABL
- * composes a recovery boot (fastboot reboot recovery, the BCB, the power
- * menu) with androidboot.force_normal_boot=0, the same signal Android's init
- * reads; a normal boot carries 1 or nothing. Checking it here means that
- * command lands in OrangeFox directly, without the menu and without a key
- * held at the right moment.
- */
-static int recovery_forced(uintptr_t dtb)
-{
-	uintptr_t d;
-	uint32_t l;
-	static const char key[] = "androidboot.force_normal_boot=0";
-
-	if (!dtb || !fdt_node_prop(dtb, "/chosen", "bootargs", &d, &l))
-		return 0;
-	for (uint32_t i = 0; i + sizeof(key) - 1 <= l; i++)
-		if (memcmp((const void *)(d + i), key, sizeof(key) - 1) == 0)
-			return 1;
-	return 0;
-}
-
 static int recovery_requested(void)
 {
 	if (!spmi_ready() || !spmi_volup_held())
@@ -878,29 +852,26 @@ void shim_main(uint64_t dtb)
 	 * boot, so this cannot strand the phone.
 	 */
 	/*
-	 * The bootloader's own choice wins and skips the menu: `fastboot reboot
-	 * recovery` lands in OrangeFox at once. Otherwise the menu runs, iOS is
-	 * the default and the countdown hands it the screen if nobody touches a
-	 * key, volume-up at power-on preselects the recovery, volume moves and
-	 * power confirms. A refused recovery (a payload built without one)
-	 * prints its reason and falls through to iOS below.
+	 * The menu runs on every start: iOS is the default and the countdown
+	 * hands it the screen if nobody touches a key, volume-up at power-on
+	 * preselects the recovery, volume moves and power confirms. A refused
+	 * recovery (a payload built without one) prints its reason and falls
+	 * through to iOS below.
+	 *
+	 * The bootloader's own recovery request is ignored on purpose: a BCB left
+	 * at `boot-recovery` (a recovery that rebooted itself, a crash) makes ABL
+	 * ask for recovery on every start, and following it turned a stale flag
+	 * into a boot loop that only the hardware keys broke (measured
+	 * 2026-12-03).
 	 */
-	if (recovery_forced(dtb)) {
+	con_clear(0xff10101aU);
+	con_skip();
+	if (menu_show(dtb, recovery_requested() ? 1 : 0) == 1) {
 		stage = "recovery";
-		const char *rec = loader_boot_recovery(dtb, 1);
+		const char *rec = loader_boot_recovery(dtb);
 
 		con_str("RECOVERY", rec);
 		con_skip();
-	} else {
-		con_clear(0xff10101aU);
-		con_skip();
-		if (menu_show(dtb, recovery_requested() ? 1 : 0) == 1) {
-			stage = "recovery";
-			const char *rec = loader_boot_recovery(dtb, 0);
-
-			con_str("RECOVERY", rec);
-			con_skip();
-		}
 	}
 
 	const char *why = loader_boot(dtb);

@@ -876,17 +876,8 @@ range_in_mem(uint64_t a, uint64_t n)
  * cut from ABL's initrd, force_normal_boot is forced to 0 and the block is
  * placed at the end again, over a recomputed checksum.
  */
-/*
- * `use_abl` is set when the bootloader itself started this boot in recovery
- * mode (`fastboot reboot recovery`, the BCB, the power menu). Its initrd then
- * already is the composition its own kernel would get - vendor ramdisk, the
- * boot image's, the recovery's and the bootconfig trailer - so it is published
- * as it is. The composition below is for the menu path, where this image
- * declares no ramdisk and ABL therefore leaves only the vendor ramdisk in
- * /chosen.
- */
 const char *
-loader_boot_recovery(uintptr_t dtb, int use_abl)
+loader_boot_recovery(uintptr_t dtb)
 {
 	const uint64_t kres = 64ULL << 20;	/* room for the arm64 Image */
 	uintptr_t args, ird_start, ird_end;
@@ -987,33 +978,20 @@ loader_boot_recovery(uintptr_t dtb, int use_abl)
 	}
 	con_hex64("BCSZ", bc_len);
 
-	/*
-	 * A boot the bootloader started in recovery mode arrives with the whole
-	 * initrd already composed. Appending a second copy of the recovery
-	 * there doubled it and the boot never reached userland (measured
-	 * 2026-12-03), so that case publishes what the bootloader built.
-	 */
-	int abl_whole = use_abl && abl_sz >= (40ULL << 20);
-
 	/* The initrd: ABL's vendor ramdisk, the recovery cpio, the bootconfig. */
-	uint64_t total = abl_whole ? abl_sz : vendor_sz + r->ramdisk_size + bc_len;
+	uint64_t total = vendor_sz + r->ramdisk_size + bc_len;
 	if (total == 0 || total > (128ULL << 20))
 		return "the initrd is not a sane size";
 	uint64_t idst =
 	    (kdst - ((total + 0x1FFFFFULL) & ~0x1FFFFFULL)) & ~0x1FFFFFULL;
 	if (idst < win_base)
 		return "the initrd does not fit the window";
-	if (abl_whole)
-		memmove((void *)(uintptr_t)idst, (const void *)(uintptr_t)abl_lo,
-		    (size_t)abl_sz);
-	else if (vendor_sz)
+	if (vendor_sz)
 		memmove((void *)(uintptr_t)idst, (const void *)(uintptr_t)abl_lo,
 		    (size_t)vendor_sz);
-	if (!abl_whole)
-		memmove((void *)(uintptr_t)(idst + vendor_sz),
-		    (const void *)(scratch + r->ramdisk_off),
-		    (size_t)r->ramdisk_size);
-	if (bc_len && !abl_whole) {
+	memmove((void *)(uintptr_t)(idst + vendor_sz),
+	    (const void *)(scratch + r->ramdisk_off), (size_t)r->ramdisk_size);
+	if (bc_len) {
 		uint8_t *bc = (uint8_t *)(uintptr_t)(idst + vendor_sz +
 		    r->ramdisk_size);
 		static const char key[] = "androidboot.force_normal_boot=";
@@ -1035,8 +1013,6 @@ loader_boot_recovery(uintptr_t dtb, int use_abl)
 	}
 	con_hex64("RECINI", idst);
 	con_hex64("INITRD", total);
-	con_str("RECABL", abl_whole ? "the bootloader's, used as it is" :
-	    "composed here");
 
 	if (!fdt_node_prop(dtb, "/chosen", "linux,initrd-start",
 	    &ird_start, &ird_slen) || ird_slen < 8 ||

@@ -13,7 +13,7 @@ const char *loader_boot(uintptr_t dtb);
  * Returns only on refusal, with the reason: a successful call jumps to
  * Linux and never comes back.
  */
-const char *loader_boot_recovery(uintptr_t dtb, int use_abl);
+const char *loader_boot_recovery(uintptr_t dtb);
 
 
 /* The window of RAM the kernel gets: base and size, 0 if not set. */
