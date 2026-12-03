@@ -28,6 +28,15 @@ void spmi_init(uintptr_t fdt);
 #define SPMI_KEY_VOLUP		0x4	/* GPIO6 pulled low (its level fell) */
 int spmi_poll(unsigned char *pon, unsigned char *gpio, int *page);
 
+/*
+ * 1 while volume up is held *now* (PM8350 GPIO6 pulled LOW, level bit 0).
+ * A level read, not an edge: a key held since power-on never produces
+ * the rising edge spmi_poll() reports, because spmi_init() primes its
+ * previous state with the level it finds.
+ */
+int spmi_volup_held(void);
+
+
 /* 1 when the init found and gated the regions */
 int spmi_ready(void);
 

@@ -402,3 +402,21 @@ spmi_poll(unsigned char *pon, unsigned char *gpio, int *page)
 	*gpio = gpio_prev;
 	return rc;
 }
+
+/*
+ * The level of volume up, for "the key is held at power-on": the pin is
+ * pulled up and the key pulls it LOW, so bit 0 of the gpio status page
+ * reads 0 while it is held. This is the same EXT_READL of REG_RT_STATUS
+ * that spmi_init() already performs on every boot.
+ */
+int
+spmi_volup_held(void)
+{
+	unsigned char g = 0xff;
+
+	if (!spmi_ready())
+		return 0;
+	if (!sp_read(ap_gpio, REG_RT_STATUS, &g))
+		return 0;
+	return (g & GPIO_LEVEL) == 0;
+}

@@ -8,6 +8,14 @@
  * only knows what the image was built for. */
 const char *loader_boot(uintptr_t dtb);
 
+/*
+ * Boot the recovery Image the payload may carry (Vol+ held at power-on).
+ * Returns only on refusal, with the reason: a successful call jumps to
+ * Linux and never comes back.
+ */
+const char *loader_boot_recovery(uintptr_t dtb);
+
+
 /* The window of RAM the kernel gets: base and size, 0 if not set. */
 void loader_set_window(uint64_t base, uint64_t size);
 

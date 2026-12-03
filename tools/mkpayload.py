@@ -45,6 +45,49 @@ USERLAND_BOOTARGS = 607
 CMDLINE = 0x48
 SEG_TABLE = CMDLINE + BOOT_LINE_LENGTH	# 0x448
 
+# The recovery rider: --recovery BOOTIMG appends the kernel Image and the
+# ramdisk cpio of an Android boot image (v3/v4, pagesize 4096) to the
+# container, with their offsets in a 48-byte descriptor ("RECIMG01") right
+# behind the segment table. The XNU payload in front is unchanged, so a
+# shim without recovery support boots this container unchanged.
+REC_MAGIC = b'RECIMG01'
+REC_ALIGN = 0x200000
+BOOT_MAGIC = b'ANDROID!'
+
+
+def parse_recovery(path):
+    """Extract (kernel Image, ramdisk cpio) from an Android boot image."""
+    img = open(path, 'rb').read()
+    if len(img) < 52 or img[:8] != BOOT_MAGIC:
+        sys.exit(f'mkpayload: {path} is not an Android boot image')
+    kernel_size, ramdisk_size = struct.unpack_from('<II', img, 8)
+    header_version, = struct.unpack_from('<I', img, 40)
+    if header_version not in (3, 4):
+        sys.exit(f'mkpayload: boot image header v{header_version}; this '
+                 'packer reads v3/v4 (pagesize 4096)')
+    if kernel_size == 0:
+        sys.exit('mkpayload: this boot image has no kernel (the OrangeFox '
+                 'release image is ramdisk-only): pass the repack that '
+                 'carries the stock kernel plus the OrangeFox ramdisk')
+    page = 4096
+    koff = page
+    roff = page + ((kernel_size + page - 1) & ~(page - 1))
+    if roff + ramdisk_size > len(img):
+        sys.exit('mkpayload: the recovery boot image is truncated')
+    kernel = img[koff:koff + kernel_size]
+    if kernel[0x38:0x3c] != b'ARM\x64':
+        sys.exit('mkpayload: the kernel does not carry the arm64 Image '
+                 'magic ("ARM\\x64" at byte 0x38)')
+    text_offset, image_size, flags = struct.unpack_from('<QQQ', kernel, 8)
+    if image_size == 0:
+        sys.exit('mkpayload: the Image header has no image_size')
+    if text_offset != 0:
+        sys.exit(f'mkpayload: the Image wants text_offset 0x{text_offset:x}; '
+                 'this packer only places a text_offset-0 Image')
+    return dict(kernel=kernel, ramdisk=img[roff:roff + ramdisk_size],
+                kernel_size=kernel_size, ramdisk_size=ramdisk_size,
+                image_size=image_size, flags=flags)
+
 
 def parse_macho(buf):
     magic, cputype, cpusub, ftype, ncmds, sizeofcmds, flags, _ = struct.unpack_from('<8I', buf, 0)
@@ -148,7 +191,8 @@ def adt_dram(adt_blob):
             struct.unpack('<Q', chosen.prop('dram-size'))[0])
 
 
-def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board=None):
+def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board=None,
+          recovery_path=None):
     buf = bytearray(open(kernel_path, 'rb').read())
     m = parse_macho(buf)
     nfix = apply_chained_fixups(buf, m)
@@ -178,7 +222,11 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board=None):
         adt_blob = add_ramdisk_to_adt(adt_blob, rd_pa, rd_size)
         ramdisk = (hex(rd_pa), hex(rd_size))
 
-    hdr_size = SEG_TABLE + 32 * len(pieces)
+    rec = parse_recovery(recovery_path) if recovery_path else None
+    # The descriptor sits behind the segment table, before the segment
+    # data, so the shim finds it at 0x448 + 32*nsegs and no existing
+    # reader ever looks at it.
+    hdr_size = SEG_TABLE + 32 * len(pieces) + (48 if rec else 0)
     out = bytearray(hdr_size)
     seg_table = []
     for vmaddr, vmsize, data in pieces:
@@ -190,6 +238,21 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board=None):
     out += adt_blob
     out += b'\0' * (-len(out) & 0xf)
 
+    if rec:
+        # 2 MiB aligned: the Image must land text_offset bytes from a
+        # 2 MiB base, and the shim unpacks the container at a 2 MiB
+        # aligned scratch, so kernel_off carries the alignment.
+        kernel_off = (len(out) + REC_ALIGN - 1) & ~(REC_ALIGN - 1)
+        out += b'\0' * (kernel_off - len(out))
+        out += rec['kernel']
+        span = max(rec['kernel_size'], rec['image_size'])
+        ramdisk_off = kernel_off + ((span + PAGE - 1) & ~(PAGE - 1))
+        out += b'\0' * (ramdisk_off - len(out))
+        out += rec['ramdisk']
+        struct.pack_into('<8sII4Q', out, SEG_TABLE + 32 * len(pieces),
+                         REC_MAGIC, 1, 48, kernel_off, rec['kernel_size'],
+                         ramdisk_off, rec['ramdisk_size'])
+
     struct.pack_into('<8sII', out, 0, board.payload_magic if board else b'SWEETXNU',
                      1, len(pieces))
     struct.pack_into('<7Q', out, 0x10, virt_base, m['entry'], adt_off, len(adt_blob), kernel_end,
@@ -200,6 +263,8 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board=None):
         struct.pack_into('<4Q', out, SEG_TABLE + 32 * i, *t)
     info = dict(cputype=hex(m['cputype']), cpusub=m['cpusub'], fixups=nfix, virt_base=hex(virt_base),
                 entry=hex(m['entry']), kernel_end=hex(kernel_end), ramdisk=ramdisk, size=len(out),
+                recovery=(hex(kernel_off), hex(rec['kernel_size']),
+                          hex(ramdisk_off), hex(rec['ramdisk_size'])) if rec else None,
                 segs=[(s['name'], hex(s['vmaddr']), hex(s['vmsize'])) for s in segs])
     return bytes(out), info
 
@@ -210,6 +275,9 @@ if __name__ == '__main__':
     ap.add_argument('--board', default='sweet', help='sweet | mondrian')
     ap.add_argument('--cmdline', help='kernel boot arguments (default: the board\'s)')
     ap.add_argument('--ramdisk', help='root image for md0 (boot with rd=md0)')
+    ap.add_argument('--recovery', help='Android boot image (v3/v4) whose kernel '
+                    'Image and ramdisk ride in the payload: Vol+ at power-on '
+                    'makes the shim boot it instead of XNU')
     ap.add_argument('--facts', help='shim dtb dump to take the memory map from')
     ap.add_argument('--allow-provisional', action='store_true',
                     help='build even if the board still has guessed values')
@@ -239,7 +307,7 @@ if __name__ == '__main__':
                  f'{USERLAND_BOOTARGS} fails with ENOMEM and watchdogd aborts on every '
                  f'launch. Pass --allow-long-cmdline only for a kernel-side flag that '
                  f'has to be there.')
-    blob, info = build(a.kernel, a.adt, cmdline, a.ramdisk, board)
+    blob, info = build(a.kernel, a.adt, cmdline, a.ramdisk, board, a.recovery)
     open(a.out, 'wb').write(blob)
     for k, v in info.items():
         if k != 'segs':

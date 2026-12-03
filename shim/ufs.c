@@ -248,6 +248,104 @@ static uint32_t le32(const uint8_t *p)
 	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+/*
+ * The chainloader reads vendor_boot from the disk while the MMU is still off,
+ * one 4 KiB block at a time (the probe's own transfer buffer is that size).
+ */
+int
+ufs_read(uint32_t lba, uint32_t bytes, void *dst)
+{
+	uint8_t *p = dst;
+
+	if (ufs_base == 0)
+		return 0;
+	while (bytes) {
+		if (!read_blocks(lba, 1, p))
+			return 0;
+		lba++;
+		p += BLOCK;
+		bytes -= bytes > BLOCK ? BLOCK : bytes;
+	}
+	return 1;
+}
+
+int
+ufs_vendor_ramdisk(uintptr_t dst, uint32_t max, uint64_t *got)
+{
+	uint32_t vlba = 0, vblocks = 0;
+	uint8_t hdr[4096];
+	uint32_t ver, page, vrs;
+
+	*got = 0;
+	if (ufs_base == 0)
+		return 0;
+	if (!ufs_part("vendor_boot_b", &vlba, &vblocks) &&
+	    !ufs_part("vendor_boot_a", &vlba, &vblocks))
+		return 0;
+	if (vlba < 1 || vblocks < 128)
+		return 0;
+	if (!ufs_read(vlba, sizeof hdr, hdr))
+		return 0;
+	if (hdr[0] != 'V' || hdr[1] != 'N' || hdr[2] != 'D' || hdr[3] != 'R' ||
+	    hdr[4] != 'B' || hdr[5] != 'O' || hdr[6] != 'O' || hdr[7] != 'T')
+		return 0;
+	ver = le32(hdr + 8);
+	page = le32(hdr + 12);
+	vrs = le32(hdr + 24);
+	if (ver < 3 || page != 4096 || vrs == 0 || vrs > max)
+		return 0;
+	if (!ufs_read(vlba + 1, vrs, (void *)dst))
+		return 0;
+	*got = vrs;
+	return 1;
+}
+
+/* A GPT entry's name is 36 UTF-16LE units at +56; every name here is ASCII. */
+static int
+part_name_is(const uint8_t *e, const char *name)
+{
+	const uint8_t *n = e + 56;
+	unsigned i;
+
+	for (i = 0; name[i]; i++) {
+		if (i >= 36 || n[2 * i] != (uint8_t)name[i] || n[2 * i + 1] != 0)
+			return 0;
+	}
+	return i < 36 && (n[2 * i] != 0 || n[2 * i + 1] != 0);
+}
+
+int
+ufs_part(const char *name, uint32_t *lba, uint32_t *blocks)
+{
+	static uint8_t entries[128 * 128];
+	uint32_t nent, esz, elba, i;
+
+	if (!read_blocks(0, 2, data))
+		return 0;
+	const uint8_t *gpt = data + BLOCK;
+
+	if (gpt[0] != 'E' || gpt[1] != 'F' || gpt[2] != 'I')
+		return 0;
+	elba = le32(gpt + 72);
+	nent = le32(gpt + 80);
+	esz = le32(gpt + 84);
+	if (esz < 128 || esz > 256 || nent == 0 || nent > 128)
+		return 0;
+	if (!ufs_read(elba, nent * esz, entries))
+		return 0;
+	for (i = 0; i < nent; i++) {
+		const uint8_t *e = entries + i * esz;
+
+		if (!part_name_is(e, name))
+			continue;
+		*lba = (uint32_t)le64(e + 32);
+		*blocks = (uint32_t)le64(e + 40);
+		return 1;
+	}
+	return 0;
+}
+
+
 /* bsd/kern/mondrian_amfi.c and bsd/net print these on every denied call. */
 static int
 log_prefix(const char *l, const char *p)

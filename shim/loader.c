@@ -675,3 +675,200 @@ const char *loader_boot(uintptr_t dtb)
 	((xnu_entry_t)entry_pa)(ba_pa);
 	return "xnu returned";
 }
+
+/* ---- the recovery image: a Linux arm64 Image the payload carries ----
+ *
+ * mkpayload.py --recovery appends the kernel Image and the ramdisk cpio at
+ * the end of this container and a 48-byte descriptor ("RECIMG01") right
+ * behind the segment table. The payload in front is byte-for-byte what an
+ * image without the rider builds, so an old shim boots this container
+ * unchanged.
+ */
+struct rec_desc {
+	char magic[8];		/* "RECIMG01" */
+	uint32_t version;	/* 1 */
+	uint32_t hdr_bytes;	/* sizeof(struct rec_desc) */
+	uint64_t kernel_off, kernel_size, ramdisk_off, ramdisk_size;
+};
+_Static_assert(sizeof(struct rec_desc) == 48, "recovery descriptor layout");
+
+static int
+rec_ok(const struct rec_desc *r)
+{
+	static const char want[] = "RECIMG01";
+
+	for (int i = 0; i < 8; i++)
+		if (r->magic[i] != want[i])
+			return 0;
+	return r->version == 1 && r->hdr_bytes == sizeof(*r);
+}
+
+/* FDT cells are big endian. */
+static void
+put_be64(volatile uint8_t *p, uint64_t v)
+{
+	for (int i = 0; i < 8; i++)
+		p[i] = (uint8_t)(v >> (56 - 8 * i));
+}
+
+/*
+ * ABL's own line, edited in place: the androidboot.* it carries is the
+ * environment the stock recovery boots with, so it is kept. What must go is
+ * skip_initramfs, which would make the kernel drop the initrd this path just
+ * published; a console is appended only when ABL left none.
+ */
+static void
+fix_bootargs(uint8_t *s, uint32_t len)
+{
+	static const char skip[] = "skip_initramfs";
+	static const char con[] = "console=ttyMSM0,115200n8";
+	uint32_t n = 0;
+
+	while (n < len && s[n])
+		n++;
+	if (n + 1 > len)
+		return;
+	for (uint32_t i = 0; i + sizeof(skip) - 1 <= n; ) {
+		uint32_t l = sizeof(skip) - 1;
+
+		if ((i == 0 || s[i - 1] == ' ') &&
+		    (i + l == n || s[i + l] == ' ') &&
+		    memcmp(s + i, skip, l) == 0) {
+			uint32_t after = i + l;
+
+			if (after < n && s[after] == ' ')
+				after++;
+			memmove(s + i, s + after, n - after);
+			n -= after - i;
+			s[n] = 0;
+		} else {
+			i++;
+		}
+	}
+	if (n + 1 + sizeof(con) > len)
+		return;
+	for (uint32_t i = 0; i + 8 <= n; i++)
+		if (memcmp(s + i, "console=", 8) == 0)
+			return;
+	s[n++] = ' ';
+	memcpy(s + n, con, sizeof(con));
+}
+
+/*
+ * The state Linux asks for (Documentation/arch/arm64/booting.rst): DAIF
+ * masked, x0 = the device tree, x1..x3 = 0, MMU and D-cache off.
+ */
+static void __attribute__((noreturn))
+linux_jump(uintptr_t entry, uintptr_t dtb)
+{
+	__asm__ volatile(
+		"msr daifset, #0xf\n"
+		"mov x0, %0\n"
+		"mov x1, xzr\n"
+		"mov x2, xzr\n"
+		"mov x3, xzr\n"
+		"dsb sy\n"
+		"ic iallu\n"
+		"dsb sy\n"
+		"isb\n"
+		"br %1\n"
+		: : "r"(dtb), "r"(entry) : "memory");
+	__builtin_unreachable();
+}
+
+const char *
+loader_boot_recovery(uintptr_t dtb)
+{
+	uintptr_t ird_start, ird_end, args;
+	uint32_t ird_slen, ird_elen, alen;
+	uint64_t image_size = 0, sctlr, el;
+
+	if (!win_size)
+		return "no window";
+	if (!blob_ok((const uint8_t *)&_end[0]))
+		return "no payload blob";
+	const uint8_t *b = (const uint8_t *)&_end[0];
+	uint64_t raw = blob_u64(b + BLOB_RAW);
+	uint64_t comp = blob_u64(b + BLOB_COMP);
+	/*
+	 * The top of the window holds the initrd: vendor_boot's ramdisk
+	 * first, then the recovery ramdisk (later cpio entries win, so the
+	 * recovery has to come last). The container unpacks below them.
+	 */
+	const uint64_t vres = 64ULL << 20;
+	uint64_t scratch = (win_base + win_size - vres - raw) & ~0x1FFFFFULL;
+
+	if (raw > win_size || scratch < win_base)
+		return "the payload does not fit the window";
+	con_hex64("BRAW", raw);
+	con_hex64("BDST", scratch);
+	long n = lz4_decompress_frame(b + BLOB_DATA, comp,
+	    (uint8_t *)(uintptr_t)scratch, raw);
+	if (n < 0 || (uint64_t)n != raw)
+		return "cannot unpack the payload";
+
+	const struct payload *p = (const struct payload *)scratch;
+	if (!magic_ok(p->magic) || p->version != 1 ||
+	    p->nsegs == 0 || p->nsegs > 64)
+		return "unpacked container is not a payload";
+	const struct rec_desc *r = (const struct rec_desc *)(p->segs + p->nsegs);
+	if (!rec_ok(r))
+		return "no recovery section in the payload";
+	if (r->kernel_off + r->kernel_size > raw ||
+	    r->ramdisk_off + r->ramdisk_size > raw)
+		return "the recovery section is cut short";
+	uintptr_t kpa = scratch + r->kernel_off;
+	uintptr_t rpa = scratch + r->ramdisk_off;
+
+	const volatile uint8_t *k = (const volatile uint8_t *)kpa;
+
+	for (int i = 0; i < 8; i++)
+		image_size |= (uint64_t)k[0x10 + i] << (8 * i);
+	if (k[0x38] != 'A' || k[0x39] != 'R' || k[0x3a] != 'M' ||
+	    k[0x3b] != 0x64)
+		return "the recovery blob has no arm64 Image magic";
+	if (!image_size || (kpa & 0x1FFFFFULL))
+		return "the Image is not where the protocol wants it";
+	if (rpa < kpa + image_size)
+		return "the ramdisk lands inside the kernel image";
+
+	/*
+	 * The initrd: vendor_boot's ramdisk (read early, in shim.c) followed by
+	 * the recovery ramdisk, because the last cpio /init wins. When the early
+	 * read failed the recovery alone is used, which is what upstream showed
+	 * dying in its init.
+	 */
+	{
+		extern uint64_t shim_vendor_pa, shim_vendor_bytes;
+		uintptr_t vbase = (uintptr_t)((win_base + win_size - vres) & ~0xFFFULL);
+		uint64_t vbytes = 0;
+		uintptr_t idst;
+
+		if (shim_vendor_bytes != 0 && shim_vendor_pa >= win_base &&
+		    shim_vendor_pa + shim_vendor_bytes + r->ramdisk_size <=
+		    win_base + win_size) {
+			vbase = (uintptr_t)shim_vendor_pa;
+			vbytes = shim_vendor_bytes;
+		}
+		idst = vbase + vbytes;
+		memmove((void *)idst, (const void *)rpa, r->ramdisk_size);
+		con_hex64("VNDRAM", vbytes);
+		con_hex64("INITRD", (uint64_t)vbytes + r->ramdisk_size);
+		put_be64((volatile uint8_t *)ird_start, vbase);
+		put_be64((volatile uint8_t *)ird_end,
+		    (uint64_t)idst + r->ramdisk_size);
+	}
+	fix_bootargs((uint8_t *)args, alen);
+	con_str("CMDLINE", (const char *)args);
+
+	__asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+	__asm__ volatile("mrs %0, currentel" : "=r"(el));
+	con_hex2("LINUX", "sctlr=", (uint32_t)sctlr, "el=",
+	    (uint32_t)(el >> 2));
+	if (sctlr & 5)
+		return "the MMU or the D-cache is on";
+
+	con_str("LINUX", "jumping to the recovery");
+	linux_jump(kpa, dtb);
+	return "the recovery kernel returned";
+}
