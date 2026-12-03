@@ -50,7 +50,15 @@ push=$image
 case "$(command -v adb)" in
 *.exe) push=$(wslpath -w "$image") ;;
 esac
-adb push "$push" /data/local/tmp/touch-fw.bin >/dev/null
+if ! adb push "$push" /data/local/tmp/touch-fw.bin >/dev/null 2>&1; then
+	# The resolved `adb` may be the other one (a Windows adb resolves `adb`
+	# to a path without `.exe`), so try the other spelling of the same file.
+	case "$push" in
+	/*) push=$(wslpath -w "$image") ;;
+	*) push=$image ;;
+	esac
+	adb push "$push" /data/local/tmp/touch-fw.bin >/dev/null
+fi
 adb shell "dd if=/data/local/tmp/touch-fw.bin of=$dev bs=4096 seek=$seek conv=notrunc 2>&1 | tail -1"
 blocks=$(( (bytes + 4095) / 4096 ))
 want=$(md5sum "$image" | cut -d' ' -f1)
