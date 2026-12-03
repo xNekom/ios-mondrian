@@ -425,15 +425,19 @@ C audio-session entry points before opening the queue and both answered 0
 queue's sample rate at the device's 48 kHz; `aq_start` still answered `-66680`.
 So a client cannot be fixed from its own side by activating a session.
 
-**VirtualAudio cannot be restored from userland (measured 2026-12-02).** The
-root tweaks parked it at `/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin`
-(its `Info.plist` still reads `bplist00`), and the HAL only scans
-`/Library/Audio/Plug-Ins/HAL`. A `rename()` of the bundle from a process the
-hook spawns answers `-1` with `errno 13` (EACCES), and the mediaserverd dylib
-gets no fresh exec to try it from there. Restoring it needs a root-level
-filesystem operation: either a `rename`/`mkdir` command on the control channel
-(a kernel patch) or a host that can write the HFS root. Until then the routing
-layer stays out and no iOS client can start the plug-in device.
+**VirtualAudio cannot be restored from userland; a root daemon can
+(measured 2026-12-02/03).** The root tweaks parked it at
+`/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin` (its `Info.plist`
+still reads `bplist00`), and the HAL only scans `/Library/Audio/Plug-Ins/HAL`.
+A `rename()` from a process the hook spawns answers `-1` with `errno 13`
+(EACCES), because those processes run as mobile. `0532` injects
+`/private/var/vm/mondrian-vad.dylib` at exec into the daemon named by
+`mondrianvad=<name>` (default `powerd`), whose constructor does the rename; the
+dylib is built by `tools/build-mondrian-vad-restore.sh` and carries no libc
+calls beyond `rename`, so it fits the control channel. Measured 2026-12-03 with
+`mondrianvad=powerd`: the path answers `bplist00` from the first seconds of the
+boot, the client's own rename then fails `errno 2` (nothing left to move) and
+CoreAudio lists **10 devices** instead of 5.
 
 **An aggregate lives only while its creator does (measured 2026-12-02).** With
 the aggregate spawned by the UI hook's watcher (`posix_spawn` from
