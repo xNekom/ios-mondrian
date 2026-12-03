@@ -83,6 +83,7 @@
 enum {
 	OBJECT_PLUGIN = 1,
 	OBJECT_SPEAKER, OBJECT_SPEAKER_OUTPUT, OBJECT_SPEAKER_INPUT,
+	OBJECT_PUFFIN, OBJECT_PUFFIN_OUTPUT,
 	OBJECT_HAWKING, OBJECT_HAWKING_INPUT,
 	OBJECT_ACTUATOR, OBJECT_ACTUATOR_OUTPUT,
 	OBJECT_CODEC, OBJECT_CODEC_INPUT,
@@ -119,6 +120,15 @@ static struct device devices[] = {
 	 */
 	{ .object = OBJECT_SPEAKER, .uid = CFSTR("Speaker"), .output = OBJECT_SPEAKER_OUTPUT, .input = OBJECT_SPEAKER_INPUT,
 	  .output_channels = MONDRIAN_AUDIO_CHANNELS, .input_channels = 2 },
+	/*
+	 * The Apple-silicon speaker family. VirtualAudio's device factory knows
+	 * this UID, publishes the `pspk` port and makes it master of the default
+	 * virtual device, which is what routes the system's audio to the stream;
+	 * `Speaker` alone is "Unhandled" and leaves the route on Null_Device.
+	 * Both outputs feed the same ring and the same /dev node.
+	 */
+	{ .object = OBJECT_PUFFIN, .uid = CFSTR("PuffinOutput"), .output = OBJECT_PUFFIN_OUTPUT,
+	  .output_channels = MONDRIAN_AUDIO_CHANNELS },
 	{ .object = OBJECT_HAWKING, .uid = CFSTR("Hawking"), .input = OBJECT_HAWKING_INPUT, .input_channels = 1 },
 	{ .object = OBJECT_ACTUATOR, .uid = CFSTR("Actuator"), .output = OBJECT_ACTUATOR_OUTPUT, .output_channels = 1 },
 	{ .object = OBJECT_CODEC, .uid = CFSTR("Codec"), .input = OBJECT_CODEC_INPUT, .input_channels = 1 },
@@ -1186,7 +1196,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 	if (d->running++ == 0) {
 		hal_note("start io %u", (unsigned)object);
 		__atomic_store_n(&d->anchor, mach_absolute_time(), __ATOMIC_RELEASE);
-		if (d->object == OBJECT_SPEAKER && !writer_on) {
+		if ((d->object == OBJECT_SPEAKER || d->object == OBJECT_PUFFIN) && !writer_on) {
 			/* no writer runs: nobody else touches the ring or the counters now */
 			ring_head = ring_tail = 0;
 			__atomic_store_n(&frames_in, 0, __ATOMIC_RELAXED);
@@ -1316,7 +1326,8 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 	if (operation == kAudioServerPlugInIOOperationReadInput) {
 		/* every input is silent: Speaker sense, Hawking, Codec (no microphone driver) */
 		memset(buffer, 0, (size_t)frames * 2 * (stream == d->input ? d->input_channels : 1));
-	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_SPEAKER_OUTPUT) {
+	} else if (operation == kAudioServerPlugInIOOperationWriteMix &&
+	    (stream == OBJECT_SPEAKER_OUTPUT || stream == OBJECT_PUFFIN_OUTPUT)) {
 		static unsigned writes;
 
 		if (writes++ < 3) {

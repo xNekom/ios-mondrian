@@ -292,6 +292,7 @@ main(int argc, char **argv)
 	AudioObjectID *ids;
 	AudioObjectID speaker = 0;
 	const void *speaker_ref = NULL;
+	int vad_found = 0;
 	/*
 	 * aggq: the queue's device is an aggregate over Speaker, not the plug-in
 	 * device. A queue refuses the plug-in device here (kAudioQueueErr_
@@ -319,31 +320,45 @@ main(int argc, char **argv)
 		mondrian_play_log("device %u from the command line",
 		    (unsigned)speaker);
 	}
-	for (i = 0; speaker == 0 && i < n; i++) {
+	for (i = 0; i < n; i++) {
 		const void *ref = NULL;
 		uint32_t us = sizeof(ref);
 		char text[64] = { 0 };
+		struct pa na = { 0x6c6e616d /* 'lnam' */, GLOBAL, 0 };
+		struct pa ca = { 0x636c6173 /* 'clas' */, GLOBAL, 0 };
+		const void *nref = NULL;
+		uint32_t nsz = sizeof(nref), csz = 4;
+		char nbuf[64] = "";
+		uint32_t cls = 0;
 
-		if (get_data(ids[i], &uidp, 0, NULL, &us, &ref) != 0 || ref == NULL) {
-			continue;
+		if (get_data(ids[i], &na, 0, NULL, &nsz, &nref) == 0 &&
+		    nref != NULL) {
+			cfstr(nref, nbuf, sizeof(nbuf), 0x08000100);
 		}
-		cfstr(ref, text, sizeof(text), 0x08000100);
-		{
-			struct pa na = { 0x6c6e616d /* 'lnam' */, GLOBAL, 0 };
-			const void *nref = NULL;
-			uint32_t nsz = sizeof(nref);
-			char nbuf[64] = "";
-
-			if (get_data(ids[i], &na, 0, NULL, &nsz, &nref) == 0 &&
-			    nref != NULL) {
-				cfstr(nref, nbuf, sizeof(nbuf), 0x08000100);
-			}
-			mondrian_play_log("dev %u name '%s' uid '%s'",
-			    (unsigned)ids[i], nbuf, text);
+		(void)get_data(ids[i], &ca, 0, NULL, &csz, &cls);
+		if (get_data(ids[i], &uidp, 0, NULL, &us, &ref) == 0 && ref != NULL) {
+			cfstr(ref, text, sizeof(text), 0x08000100);
 		}
-		if (strcmp(text, want) == 0) {
+		mondrian_play_log("dev %u class '%c%c%c%c' name '%s' uid '%s'",
+		    (unsigned)ids[i], (int)(cls >> 24 & 0xff),
+		    (int)(cls >> 16 & 0xff), (int)(cls >> 8 & 0xff),
+		    (int)(cls & 0xff), nbuf, text);
+		if (speaker == 0 && text[0] != 0 && strcmp(text, want) == 0) {
 			speaker = ids[i];
 			speaker_ref = ref;
+		}
+		/*
+		 * VirtualAudio is the route iOS uses: it publishes aggregate
+		 * devices over the ports it knows, and the default virtual device
+		 * is what a client plays to. When it is present it wins over the
+		 * plug-in's own device, which has no I/O context of its own.
+		 */
+		if (strncmp(text, "VAD [vdef]", 10) == 0 && !vad_found) {
+			vad_found = 1;
+			speaker = ids[i];
+			speaker_ref = ref;
+			mondrian_play_log("using the VAD default aggregate %u",
+			    (unsigned)speaker);
 		}
 	}
 	printf("MONDRIAN PLAY: %u devices, %s=%u\n", n, want,
@@ -452,6 +467,10 @@ main(int argc, char **argv)
 			}
 		}
 		if (keep) {
+			goto default_done;
+		}
+		if (vad_found) {
+			mondrian_play_log("VirtualAudio owns the default; left as is");
 			goto default_done;
 		}
 		mondrian_play_log("step: set default output");

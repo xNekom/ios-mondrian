@@ -123,19 +123,31 @@ def wfile_attempt(path, data):
                 s.sendto(b"RLW1" + struct.pack("<I", offset) + body, PHONE)
                 offset += len(body)
             # The write happens when the last byte lands; wstat says whether
-            # the kernel got there, and how much of the prefix it holds.
+            # the kernel got there, and how much of the prefix it holds. Ask on
+            # the data socket: the kernel answers the sender of the datagram,
+            # and a fresh socket per poll loses that answer on a busy link
+            # (measured 2026-12-03: uploads stopped a whole window in while the
+            # file itself was never written).
             moved = False
             for _ in range(50):
-                reply = simple("wstat", 1.0)
-                if reply is not None:
-                    parts = reply.decode(errors="replace").split()
-                    if len(parts) >= 2 and parts[0] == "wstat":
+                s.sendto(b"wstat", PHONE)
+                s.settimeout(0.5)
+                try:
+                    reply, _ = s.recvfrom(512)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                parts = reply.decode(errors="replace").split()
+                if len(parts) >= 2 and parts[0] == "wstat":
+                    try:
                         now = int(parts[1])
-                        if now > got:
-                            got = now
-                            moved = True
-                            break
-                time.sleep(0.03)
+                    except ValueError:
+                        continue
+                    if now > got:
+                        got = now
+                        moved = True
+                        break
             stalls = 0 if moved else stalls + 1
             if stalls >= 40:            # ten seconds with no byte: give up
                 break
