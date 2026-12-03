@@ -98,7 +98,11 @@ descriptor); `loader_boot_recovery()` unpacks both below the payload, publishes
 `linux,initrd-start/end` in the live `/chosen`, fixes `bootargs` and jumps to
 the Image. Hold volume-up while the shim starts and it takes this path
 (`recovery_requested()`, one SPMI read confirmed for 150 ms); without it the
-payload boots iOS as usual.
+payload boots iOS as usual. It reaches OrangeFox (measured 2026-12-03), which is
+the recovery without the stock `boot.img` in `boot_b` and without touching
+`recovery_b`. The USB gadget is the open end: the UI comes up but the phone did
+not enumerate on the host, so the ring pull below still needs either a replug or
+the `androidboot.*` the recovery's USB stack looks for.
 
 The vendor ramdisk that the recovery kernel needs (UFS, display and panel
 modules) is neither carried nor read from UFS: ABL has already loaded it and
