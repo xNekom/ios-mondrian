@@ -91,6 +91,23 @@ recovery from `recovery_b`'s ramdisk and `boot_b`'s kernel, which is XNU, so the
 reset boots iOS again (measured 2026-12-03). Land in the recovery only after the
 stock `boot.img` is in `boot_b`, which is the same trade as above.
 
+**The chainload reaches Linux but its init needs the vendor ramdisk
+(measured 2026-12-03, branch `feat/recovery-chainload`).** The shim carries a
+recovery Image and an initrd in its payload (`mkpayload.py --recovery`, the
+`RECIMG02` descriptor), publishes `linux,initrd-start/end` in the live
+`/chosen`, fixes `bootargs` and jumps to the Image; the screen shows
+`LINUX jumping to the recovery` and the kernel runs. Its `init` then dies: the
+recovery kernel needs the `vendor_boot` ramdisk (UFS, display and panel
+modules), which ABL concatenates in front of the recovery's own cpio. Two
+things block giving it to the shim: the UFS probe of the full shim faults at
+its milestone 5 (`STAGE ufs`, so only the `SMALL_SHIM` builds boot), and the
+payload is unpacked inside the window `board_memory()`/`window_above_own_image()`
+choose, which the DT describes as six `memory` regions; a 78.9 MB container
+works and a 101 MB one writes outside it (`ELR 0xA0000458`, `FAR` with bit 56
+set). The next measurement is the `WIN`/`WSZ` pair the shim prints, then widen
+that window (or prune the initrd by about 20 MB: the vendor ramdisk is 22.6 MB
+of 353 modules, the OrangeFox one 37.4 MB) so kernel + initrd + XNU fit.
+
 **The recovery partition's own kernel is never used (measured 2026-12-03).**
 `fastboot reboot recovery` boots `boot_b`'s kernel with `recovery_b`'s ramdisk:
 a self-contained image in `recovery_b` (stock kernel + OrangeFox ramdisk, 82 MiB,

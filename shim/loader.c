@@ -780,19 +780,44 @@ linux_jump(uintptr_t entry, uintptr_t dtb)
 	__builtin_unreachable();
 }
 
+/*
+ * True when [a, a + n) is inside one of the memory regions the device tree
+ * describes. Used before trusting a pointer the firmware wrote.
+ */
+static int
+range_in_mem(uint64_t a, uint64_t n)
+{
+	if (n == 0 || a + n < a)
+		return 0;
+	for (int i = 0; i < n_mem_regs; i++) {
+		uint64_t rb = mem_regs[i * 2], rs = mem_regs[i * 2 + 1];
+
+		if (a >= rb && a + n <= rb + rs)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * The recovery Image and its initrd live below the unpacked payload, each
+ * one clear of the other, so the payload stays at the top of the window
+ * exactly where loader_boot() puts it: a container that boots iOS boots
+ * here too, whatever its size.
+ *
+ * The vendor ramdisk is not carried in the payload: ABL has already loaded
+ * vendor_boot's ramdisk and written its range into /chosen, which is the
+ * same copy it hands a real recovery kernel. Copying it in front of the
+ * recovery cpio recreates the initrd ABL composes for a recovery boot (the
+ * last cpio wins, so the recovery's own /init is the one that runs).
+ */
 const char *
 loader_boot_recovery(uintptr_t dtb)
 {
-	/*
-	 * The top of the window holds what the kernel runs from: the Image
-	 * (unpacked from the LZ4 frame the payload carries) and the initrd
-	 * (vendor_boot's ramdisk followed by the recovery's, composed by the
-	 * host). 112 MiB covers a 45 MiB Image and a 61 MiB initrd.
-	 */
-	const uint64_t vres = 112ULL << 20;
-	uintptr_t ird_start, ird_end, args, rdest;
-	uint32_t ird_slen, ird_elen, alen;
-	uint64_t image_size = 0, sctlr, el;
+	const uint64_t kres = 64ULL << 20;	/* room for the arm64 Image */
+	uintptr_t args, ird_start, ird_end;
+	uint32_t alen, ird_slen, ird_elen;
+	uint64_t abl_lo = 0, abl_hi = 0, abl_sz = 0, image_size = 0;
+	uint64_t sctlr, el;
 
 	if (!win_size)
 		return "no window";
@@ -801,10 +826,27 @@ loader_boot_recovery(uintptr_t dtb)
 	const uint8_t *b = (const uint8_t *)&_end[0];
 	uint64_t raw = blob_u64(b + BLOB_RAW);
 	uint64_t comp = blob_u64(b + BLOB_COMP);
-	uint64_t scratch = (win_base + win_size - vres - raw) & ~0x1FFFFFULL;
+	uint64_t win_end = win_base + win_size;
+	uint64_t scratch = (win_end - raw) & ~0xFFFULL;
 
 	if (raw > win_size || scratch < win_base)
 		return "the payload does not fit the window";
+
+	/*
+	 * ABL's initrd, read before /chosen is rewritten. Only the range that
+	 * the device tree calls memory is trusted: a stale or empty pair is
+	 * no initrd, not a pointer to copy from.
+	 */
+	if (fdt_chosen_u64(dtb, "linux,initrd-start", &abl_lo) &&
+	    fdt_chosen_u64(dtb, "linux,initrd-end", &abl_hi) &&
+	    abl_hi > abl_lo && abl_hi - abl_lo <= (64ULL << 20) &&
+	    range_in_mem(abl_lo, abl_hi - abl_lo))
+		abl_sz = abl_hi - abl_lo;
+	else
+		abl_lo = abl_hi = 0;
+	con_hex64("ABLINI", abl_lo);
+	con_hex64("ABLSZ", abl_sz);
+
 	con_hex64("BRAW", raw);
 	con_hex64("BDST", scratch);
 	long n = lz4_decompress_frame(b + BLOB_DATA, comp,
@@ -822,35 +864,46 @@ loader_boot_recovery(uintptr_t dtb)
 	if (r->kernel_off + r->kernel_comp > raw ||
 	    r->ramdisk_off + r->ramdisk_size > raw)
 		return "the recovery section is cut short";
+	if (r->kernel_raw == 0 || r->kernel_raw > kres)
+		return "the recovery Image does not fit the reserve";
 
-	uintptr_t kdst = (uintptr_t)((win_base + win_size - vres) & ~0x1FFFFFULL);
+	/* The Image goes below the payload, so unpacking cannot eat its input. */
+	uintptr_t kdst = (uintptr_t)((scratch - kres) & ~0x1FFFFFULL);
+	if (kdst < win_base)
+		return "the window is too small for the recovery";
 	long kn = lz4_decompress_frame(
 	    (const uint8_t *)(scratch + r->kernel_off), (size_t)r->kernel_comp,
 	    (uint8_t *)kdst, (size_t)r->kernel_raw);
 	if (kn < 0 || (uint64_t)kn != r->kernel_raw)
 		return "cannot unpack the recovery kernel";
-	con_hex64("RECKRN", kdst);
-	con_hex64("REKSZ", r->kernel_raw);
 
 	const volatile uint8_t *k = (const volatile uint8_t *)kdst;
-
 	for (int i = 0; i < 8; i++)
 		image_size |= (uint64_t)k[0x10 + i] << (8 * i);
 	if (k[0x38] != 'A' || k[0x39] != 'R' || k[0x3a] != 'M' ||
 	    k[0x3b] != 0x64)
 		return "the recovery blob has no arm64 Image magic";
-	if (!image_size)
-		return "the Image header has no image_size";
-	if ((kdst & 0x1FFFFFULL) || image_size > vres)
-		return "the Image is not where the protocol wants it";
+	if (!image_size || image_size > r->kernel_raw ||
+	    kdst + image_size > scratch)
+		return "the Image header does not fit its reserve";
+	con_hex64("RECKRN", kdst);
+	con_hex64("REKSZ", image_size);
 
-	rdest = kdst + ((r->kernel_raw + 0x1FFFFFULL) & ~0x1FFFFFULL);
-	if (rdest + r->ramdisk_size > win_base + win_size)
-		return "the initrd does not fit the reserve";
-	memmove((void *)rdest, (const void *)(scratch + r->ramdisk_off),
-	    (size_t)r->ramdisk_size);
-	con_hex64("RECINI", rdest);
-	con_hex64("INITRD", r->ramdisk_size);
+	/* The initrd: ABL's vendor ramdisk, then the recovery cpio. */
+	uint64_t total = abl_sz + r->ramdisk_size;
+	if (total == 0 || total > (128ULL << 20))
+		return "the initrd is not a sane size";
+	uint64_t idst =
+	    (kdst - ((total + 0x1FFFFFULL) & ~0x1FFFFFULL)) & ~0x1FFFFFULL;
+	if (idst < win_base)
+		return "the initrd does not fit the window";
+	if (abl_sz)
+		memmove((void *)(uintptr_t)idst, (const void *)(uintptr_t)abl_lo,
+		    (size_t)abl_sz);
+	memmove((void *)(uintptr_t)(idst + abl_sz),
+	    (const void *)(scratch + r->ramdisk_off), (size_t)r->ramdisk_size);
+	con_hex64("RECINI", idst);
+	con_hex64("INITRD", total);
 
 	if (!fdt_node_prop(dtb, "/chosen", "linux,initrd-start",
 	    &ird_start, &ird_slen) || ird_slen < 8 ||
@@ -859,15 +912,14 @@ loader_boot_recovery(uintptr_t dtb)
 	    !fdt_node_prop(dtb, "/chosen", "bootargs", &args, &alen))
 		return "the FDT has no /chosen initrd or bootargs";
 
-	put_be64((volatile uint8_t *)ird_start, rdest);
-	put_be64((volatile uint8_t *)ird_end, rdest + r->ramdisk_size);
+	put_be64((volatile uint8_t *)ird_start, idst);
+	put_be64((volatile uint8_t *)ird_end, idst + total);
 	fix_bootargs((uint8_t *)args, alen);
 	con_str("CMDLINE", (const char *)args);
 
 	__asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
 	__asm__ volatile("mrs %0, currentel" : "=r"(el));
-	con_hex2("LINUX", "sctlr=", (uint32_t)sctlr, "el=",
-	    (uint32_t)(el >> 2));
+	con_hex2("LINUX", "sctlr=", (uint32_t)sctlr, "el=", (uint32_t)(el >> 2));
 	if (sctlr & 5)
 		return "the MMU or the D-cache is on";
 
