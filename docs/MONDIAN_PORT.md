@@ -87,10 +87,18 @@ fastboot instead, so the recovery-partition route above is the one to use.
 writes the BCB `boot-recovery`, sets reason 1 and resets; a Power + volume-up
 chord held for two seconds calls it, and so does the ring's `recovery` command.
 It cannot land while the shim is in `boot_b`: the bootloader composes the
-recovery from `recovery_b`'s kernel-less ramdisk and `boot_b`'s kernel, which is
-XNU, so the reset boots iOS again (measured 2026-12-03). Land in the recovery
-only after the stock `boot.img` is in `boot_b`, which is the same trade as
-above.
+recovery from `recovery_b`'s ramdisk and `boot_b`'s kernel, which is XNU, so the
+reset boots iOS again (measured 2026-12-03). Land in the recovery only after the
+stock `boot.img` is in `boot_b`, which is the same trade as above.
+
+**The recovery partition's own kernel is never used (measured 2026-12-03).**
+`fastboot reboot recovery` boots `boot_b`'s kernel with `recovery_b`'s ramdisk:
+a self-contained image in `recovery_b` (stock kernel + OrangeFox ramdisk, 82 MiB,
+signature zeroed) returns to fastboot, and so does the shim itself in that
+partition, so the bootloader reads no kernel from `recovery_b` at all. Both
+slots now hold the pair the recipe needs (`boot_b` shim, `recovery_b` the
+kernel-less OrangeFox); a recovery from the port needs an Android kernel in
+`boot_b`, a chainload from the shim, or the port moved off `boot_b`.
 
 Before reading, verify `userdata` is absent from `/proc/mounts` so recovery
 cannot write or repair it:
