@@ -83,6 +83,15 @@ The same image also works in `boot_b` combined with the stock kernel
 (`repack: stock kernel + OrangeFox ramdisk, 82 MiB`), but the phone answers
 fastboot instead, so the recovery-partition route above is the one to use.
 
+**Asking for the recovery from the port (0533).** `mondrian_reboot_to_recovery()`
+writes the BCB `boot-recovery`, sets reason 1 and resets; a Power + volume-up
+chord held for two seconds calls it, and so does the ring's `recovery` command.
+It cannot land while the shim is in `boot_b`: the bootloader composes the
+recovery from `recovery_b`'s kernel-less ramdisk and `boot_b`'s kernel, which is
+XNU, so the reset boots iOS again (measured 2026-12-03). Land in the recovery
+only after the stock `boot.img` is in `boot_b`, which is the same trade as
+above.
+
 Before reading, verify `userdata` is absent from `/proc/mounts` so recovery
 cannot write or repair it:
 

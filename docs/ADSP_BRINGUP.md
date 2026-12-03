@@ -231,12 +231,17 @@ No SM8475 port reports working audio; the survey behind that sentence is in
 
 ## What to try next
 
-The AP-side variables are measured out, so the next boot is the one sequence
-that already worked: `adspbare=1 adspnoipcc=1` - the 2026-11-27 path with the
-IPCC receive-enable skipped (TODO: not yet run as one boot). If it
-authenticates, that receive-enable is what broke the ladder afterwards, and
-`adsprails`, `adspqmp` and `adspshutdown` add the other steps back one at a time
-to prove it. If it still answers `0x300047`, the difference from 2026-11-27 is
-the DSP's state at the time of the call - that boot pushed `adsp.mbn` over the
-ring after the root was up - and the next question is what the AP does between
-`bsd_init` and that moment, not another flag.
+The AP-side variables are measured out. **The one open sequence was run on
+2026-12-03**: `adspbare=1 adspnoipcc=1` (the 2026-11-27 path with the IPCC
+receive-enable skipped, as one boot) still answers
+
+    pas auth_and_reset arg0=0x1 arg1=0x0 arg2=0x0 info=0x1
+    pas auth_and_reset -> rc=0 transport=-3145799 result=0
+    after auth: inbound item 443 missing/0xffffffff
+
+so the receive-enable was not what broke the ladder and the DSP stays
+unavailable on this unit. The difference from 2026-11-27 is the platform's own
+firmware (the ABL, the DEVCFG table and the TZ build), which the AP cannot
+change. Treat audio over the DSP as closed until a donor appears on this
+phone's firmware; the CPU-clocked frame that remains takes the USB gadget down
+(`docs/MONDIAN_AUDIO.md`).
