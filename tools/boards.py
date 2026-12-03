@@ -381,7 +381,7 @@ MONDRIAN = Board(
              # added per experiment, not carried here: with it the line is
              # 608 bytes and the kernel refuses every reader.
              'mondrian_ui_hook=3334 mondrian_gpu_hook=1 mondriankeepawake=1 '
-             'mondrianunlock=1 '
+             'mondrianunlock=1 mondrianautolock=86400 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected
              # dylib leaves the hook inert (measured 2026-12-02), and the client
@@ -412,7 +412,7 @@ MONDRIAN = Board(
              # logd is a buffer registration, 11601 is the synchronous push
              # that blocks a writer. Resolved by name so the traced pid does
              # not depend on the boot.
-             'msgtracename=logd '
+             ''
              # Measured against Android's own kernel (an OrangeFox boot, the
              # vendor drivers): the pack is 4.42 V full (`voltage_max`), and at
              # 3.701 V the gauge says 18 % -- with the old 4.15/3.80 table the
