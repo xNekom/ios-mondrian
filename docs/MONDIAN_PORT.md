@@ -86,19 +86,21 @@ fastboot instead, so the recovery-partition route above is the one to use.
 **Asking for the recovery from the port (0533).** `mondrian_reboot_to_recovery()`
 writes the BCB `boot-recovery`, sets reason 1 and resets; a Power + volume-up
 chord held for two seconds calls it, and so does the ring's `recovery` command.
-It cannot land while the shim is in `boot_b`: the bootloader composes the
-recovery from `recovery_b`'s ramdisk and `boot_b`'s kernel, which is XNU, so the
-reset boots iOS again (measured 2026-12-03). Land in the recovery only after the
-stock `boot.img` is in `boot_b`, which is the same trade as above.
+That BCB now lands: the bootloader boots `boot_b` with
+`androidboot.force_normal_boot=0`, the shim reads that key from
+`/chosen/bootargs` (`recovery_forced()`) and chainloads OrangeFox directly,
+without the menu (measured 2026-12-03). `fastboot reboot recovery` is the same
+path and the quickest way in from a host. `recovery_b` stays untouched and the
+port keeps `boot_b`.
 
 **The chainload from the shim (measured 2026-12-03, branch
 `feat/recovery-chainload`).** The shim carries a recovery Image (LZ4) and the
 recovery's own cpio in its payload (`mkpayload.py --recovery`, the `RECIMG02`
 descriptor); `loader_boot_recovery()` unpacks both below the payload, publishes
 `linux,initrd-start/end` in the live `/chosen`, fixes `bootargs` and jumps to
-the Image. Hold volume-up while the shim starts and it takes this path
-(`recovery_requested()`, one SPMI read confirmed for 150 ms); without it the
-payload boots iOS as usual. OrangeFox comes up this way with the port still in
+the Image. Volume-up at power-on, the shim menu, or the bootloader's
+`force_normal_boot=0` take this path; without any of them the payload boots iOS
+as usual. OrangeFox comes up this way with the port still in
 `boot_b` and `recovery_b` untouched, and it reports the battery level once
 `androidboot.hardware=qcom` reaches init: that key selects
 `/vendor/etc/init/hw/init.qcom.rc`, without which no vendor service starts (no
