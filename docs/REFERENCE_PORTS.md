@@ -184,6 +184,30 @@ The files worth reading for that question, with the licence each carries:
   for slow multitasking; `ios-guacamole` shows `locationd` and `wland` polling
   as two avoidable full-core loops.
 
+## Booting a second OS or a recovery
+
+No donor chainloads a second kernel with a composed initrd, so the recovery
+from the shim (`docs/MONDIAN_PORT.md`) has no reference implementation to
+follow. What does exist:
+
+- **`UniXNU/scripts/unixnu/vendor_boot.py`** (BSD-2-Clause-Patent) models
+  `vendor_boot` v4 the way the bootloader does: it keeps the header, the dtb,
+  the ramdisk table (including `VENDOR_RAMDISK_TYPE_RECOVERY`), the bootconfig
+  and vbmeta, and replaces only the vendor ramdisk. It is the model to follow
+  when a ramdisk has to change without losing the bootconfig trailer.
+- **`UniXNURamDiskDxe.c`** (BSD-2) publishes ABL's `/chosen` initrd as a block
+  device - the same range our loader already copies, with the parsing and
+  verification ours lacks.
+- **HakiOS** (`hakios-uefi/u-boot/files/board/hakios.env`) and **munch**
+  (`GPLDrivers/Drivers/BootSlotDxe/BootSlotDxe.c`) show the working menu in
+  practice: entries are "boot this OS", "boot the other slot" and "reset", and
+  the other OS is booted by ABL, never chainloaded. Renegade's LinuxLoader for
+  the Odin 2 also lists `recovery` as a target, but it replaces ABL, so the
+  boot image's own ramdisk is already loaded.
+- **slop** (`unixnu-negroni/package/linux-ref/kexec-ref.cpp`, MIT) kexecs a
+  Linux Image from a running Linux session; it does not apply to a bare-metal
+  shim.
+
 ## Licence rules
 
 - MIT and BSD code can be reused with its notice and attribution.
