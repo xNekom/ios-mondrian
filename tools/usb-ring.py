@@ -573,7 +573,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command",
-                        choices=("dump", "prev", "wfile", "pos", "reboot", "hardreset", "respring", "poweroff", "mem", "tap", "swipe",
+                        choices=("dump", "prev", "wfile", "pos", "reboot", "hardreset", "recovery", "respring", "poweroff", "mem", "tap", "swipe",
                                  "key", "screen", "bl", "dcs", "rd", "rr", "ww", "sr", "sw", "si", "sf", "smw", "sa", "sav", "keys", "bcb", "blob", "rtc",
                                  "execdeny", "gpukeep", "gpustat", "gpuperf", "temp", "tsens",
                                  "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw", "spmimap",
@@ -806,6 +806,12 @@ def main():
         # waits (the BCB is normally already written by then).
         simple("hardreset", 5.0)
         print("hardreset sent")
+        return 0
+    if args.command == "recovery":
+        # xnu 0533: the same reset, with the BCB and the reason asking for the
+        # recovery partition. The reply may not arrive: the phone is resetting.
+        simple("recovery", 5.0)
+        print("recovery sent")
         return 0
     if args.command == "respring":
         return respring()
