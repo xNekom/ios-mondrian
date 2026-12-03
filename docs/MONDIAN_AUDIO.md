@@ -402,6 +402,14 @@ created). Carry `mondrianadsp=1` with `mondrianaudio=1` in
 `tools/boards.py`; `/private/var/vm/adsp.mbn` must be on the root (the first
 bytes are `7f 45 4c 46`).
 
+**The frame needs the audio probe, not just the ADSP (measured 2026-12-03).**
+`mondrian_audio_soft_start()` answers `2` (ENOENT) until the probe has mapped
+the pads and brought the AW88261 pair up, and the probe only runs with
+`mondrianaudioprobe=2` in the boot line. Without it the soft-TDM thread never
+exists: the HAL writes into the node, `tdm pcm` shows `in` frozen with `out 0`
+and `drop` growing, and `tdm tone on` answers but stays silent. The audio probe
+takes seconds at boot (bit-banged I2C), so the frame starts late.
+
 **What a sessionless client can and cannot do (measured 2026-12-02, both args
 in the line).** With the node up, `tools/mondrian-audio-play.c` set the default
 output to `Speaker` (`default set=0 read=41`), created the queue and enqueued
