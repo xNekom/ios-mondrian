@@ -1,0 +1,52 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index b1a5a6c..2bb3138 100755
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6082,6 +6082,38 @@ mondrian_exec_draws_pictures(struct image_params *imgp)
+ 	    mondrian_path_has(path, length, "/WebKit.framework/"));
+ }
+ 
++/*
++ * xnu 0532: the HAL scans /Library/Audio/Plug-Ins/HAL for its routing layer,
++ * and the root tweaks parked Apple's VirtualAudio.plugin in HAL.disabled
++ * because a boot without /dev/mondrian-audio (the ADSP creates it, xnu 0509)
++ * made it kill mediaserverd. Put it back from a root daemon:
++ * `mondrianvad=<name>` names the process (default powerd) and the dylib it
++ * loads does one rename. A process the UI hook spawns runs as mobile and gets
++ * EACCES (measured 2026-12-02).
++ */
++static bool
++mondrian_vad_env(struct image_params *imgp, char *env, size_t size)
++{
++	char target[32] = "powerd";
++	const char library[] = "DYLD_INSERT_LIBRARIES=/private/var/vm/mondrian-vad.dylib";
++	const char *name;
++
++	if (!PE_parse_boot_argn("mondrianvad", target, sizeof(target)) ||
++	    imgp->ip_ndp == NULL) {
++		return false;
++	}
++	name = imgp->ip_ndp->ni_cnd.cn_nameptr;
++	if (name == NULL || sizeof(library) > size) {
++		return false;
++	}
++	if (imgp->ip_ndp->ni_cnd.cn_namelen != strlen(target) ||
++	    strncmp(name, target, strlen(target)) != 0) {
++		return false;
++	}
++	strlcpy(env, library, size);
++	return true;
++}
++
+ static bool
+ mondrian_ui_hook_env(struct image_params *imgp, char *env, size_t size)
+ {
+@@ -6547,6 +6579,8 @@ exec_extract_strings(struct image_params *imgp)
+ 		} else if (mondrian_msg_guard_env(imgp, inject_env, sizeof(inject_env)) ||
+ 	    mondrian_bt_env(imgp, inject_env, sizeof(inject_env))) {
+ 			injected = "bluetooth transport";
++		} else if (mondrian_vad_env(imgp, inject_env, sizeof(inject_env))) {
++			injected = "VirtualAudio restore";
+ 		} else if (mondrian_safari_env(imgp, inject_env, sizeof(inject_env))) {
+ 			injected = "safari dom flag";
+ 		} else if (mondrian_securityd_env(imgp, inject_env, sizeof(inject_env))) {
