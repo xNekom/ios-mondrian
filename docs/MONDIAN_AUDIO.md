@@ -439,6 +439,17 @@ calls beyond `rename`, so it fits the control channel. Measured 2026-12-03 with
 boot, the client's own rename then fails `errno 2` (nothing left to move) and
 CoreAudio lists **10 devices** instead of 5.
 
+**Measured 2026-12-03, with VirtualAudio live and the HAL publishing
+PuffinOutput:** CoreAudio lists 11 devices, including `PuffinOutput` (the UID
+VAD's factory knows), `VirtualAudioDevice_Default`, `VirtualAudioDevice_Actuator`
+and three `VAD Aggregate Device`s (`VAD [vdef] AggDev 1` is the default virtual
+device). A queue still answers `-66680` whether it targets `Speaker` or the VAD
+aggregate, and `AudioServicesPlaySystemSound` still writes nothing: with the
+soft frame started (`tdm tone on`, "the 1 kHz square is on") `tdm pcm` reads
+`in 4096 out 0 drop <growing>`, so the frames the node receives are dropped
+rather than consumed. The route is complete in principle (VAD -> PuffinOutput
+-> /dev/mondrian-audio) and the remaining gap is the node's PCM consumer.
+
 **An aggregate lives only while its creator does (measured 2026-12-02).** With
 the aggregate spawned by the UI hook's watcher (`posix_spawn` from
 SpringBoard), the process disappears with a SpringBoard restart and the device
