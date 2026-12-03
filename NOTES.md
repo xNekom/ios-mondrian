@@ -43,6 +43,13 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   repeater's rails; it answers nothing on i2c5 even when powered, and
   `mondrianusbfallback=N` returns to fastboot. This core has one RX FIFO per
   OUT endpoint; depth 0 NAKs every packet (`GRXFIFOSIZ`, `DEPCFG`).
+  **A bus reset leaves the gadget dead until a reboot** (measured 2026-12-03:
+  `event 0x101` / `bus reset` and `event 0x201` / `connected, speed 0` in a
+  loop, and replugging does not bring it back). The reset aborts the control
+  transfer in flight and `SETEPCONFIG` drops ep0's queue, so the host's next
+  SETUP completed into a branch that did nothing; `0534` waits for SETUP again
+  right after `connect done` reconfigures ep0, which is the only point where
+  the TRB survives.
 - **Clock and zone.** The PMK8350 RTC (SPMI PPID `0x61`) belongs to another
   processor (owner 4), so a write is refused: `mondriantime=<seconds>` seeds the
   date and `rtc set SECONDS` moves the clock (`0315`); the hook repoints
