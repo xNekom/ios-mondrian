@@ -851,12 +851,23 @@ void shim_main(uint64_t dtb)
 	 * refusal prints its reason and falls through to the payload
 	 * boot, so this cannot strand the phone.
 	 */
+	/*
+	 * Volume-up opens the menu with the recovery already selected: the
+	 * countdown then starts it, volume-down switches back to iOS and
+	 * power confirms either. Without the key the payload boots iOS with
+	 * no delay, which is what every normal boot wants. A refused
+	 * recovery (a payload without one) falls through to iOS below.
+	 */
 	if (recovery_requested()) {
-		stage = "recovery";
-		const char *rec = loader_boot_recovery(dtb);
-
-		con_str("RECOVERY", rec);
+		con_clear(0xff10101aU);
 		con_skip();
+		if (menu_show(dtb, 1) == 1) {
+			stage = "recovery";
+			const char *rec = loader_boot_recovery(dtb);
+
+			con_str("RECOVERY", rec);
+			con_skip();
+		}
 	}
 
 	const char *why = loader_boot(dtb);

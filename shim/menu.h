@@ -13,14 +13,15 @@
 /* The countdown, in seconds. */
 #define MENU_SECONDS	5
 
-/* The pick the countdown falls back to: 0 = iOS, 1 = Android. */
+/* The pick the countdown falls back to: 0 = iOS, 1 = the recovery. */
 #define MENU_DEFAULT	0
 
 /*
- * Draw the selector, poll the keys and run the countdown; the return
- * value is the index of the choice. Without a framebuffer (con_enable()
- * not called, or a board the tree did not give us the splash of) it
- * draws nothing and returns the default at once, so the boot behind it
- * is unchanged.
+ * Draw the selector, poll the keys and run the countdown; the return value is
+ * the index of the choice (0 = iOS, 1 = the recovery). `sel` is the choice the
+ * countdown falls back to, which is how "volume-up held" opens the menu with
+ * the recovery already selected. Without a framebuffer (con_enable() not
+ * called, or a board the tree did not give us the splash of) it draws nothing
+ * and returns `sel` at once, so the boot behind it is unchanged.
  */
-int menu_show(uintptr_t fdt);
+int menu_show(uintptr_t fdt, int sel);

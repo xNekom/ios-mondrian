@@ -274,10 +274,10 @@ static void
 m_screen(int sel)
 {
 	static const char title[] = BOARD_NAME " boot menu";
-	static const char items[][8] = { "iOS", "Android" };
+	static const char items[][8] = { "iOS", "Recovery" };
 	static const char notes[][48] = {
 		"the root image lives in userdata",
-		"not wired yet (v2: misc write)",
+		"OrangeFox, carried by the payload",
 	};
 
 	m_rect(0, 0, FB_W, FB_H, M_BG);
@@ -366,16 +366,17 @@ m_keys_line(unsigned char pon, unsigned char gpio, int ready,
 }
 
 int
-menu_show(uintptr_t fdt)
+menu_show(uintptr_t fdt, int sel)
 {
-	static const char leaving[] = "LEAVES IT AS IT IS: starting iOS";
-	static const char cd_head[] = "starting iOS in ";
-	char cd_line[20];
-	int sel = MENU_DEFAULT;
+	static const char leaving[][40] = {
+		"starting iOS",
+		"starting OrangeFox",
+	};
+	char cd_line[32];
 	int cd_y = 2700;
 	int ready;
 	unsigned char pon = 0, gpio = 0;
-	int page = 0, shown = -1, elapsed = 0, user_active = 0;
+	int page = 0, shown = -1, shown_sel = -1, elapsed = 0;
 	uint32_t poll_us = 0, draw_us = 0;
 
 	if (!con_fb)
@@ -404,19 +405,17 @@ menu_show(uintptr_t fdt)
 	m_keys_line(pon, gpio, ready, 0, 0);
 
 	/*
-	 * The countdown, polled at 50 ms. Any key press STOPS it: the menu
-	 * then waits for the power key to start the selected system. The
-	 * keys are the HackiOS map: KPDPWR (PON bit 7) confirms, RESIN
-	 * (bit 6, volume down) and the gpio level going low (volume up)
-	 * move the selection. A press is an edge, so it reports once.
+	 * The countdown, polled at 50 ms. Volume moves the selection and gives
+	 * the new pick the whole countdown again; power starts it at once. The
+	 * keys are the HackiOS map: KPDPWR (PON bit 7) confirms, RESIN (bit 6,
+	 * volume down) and the gpio level going low (volume up) move the
+	 * selection. A press is an edge, so it reports once.
 	 */
 	for (;;) {
 		m_wait_ms(5);
-		if (!user_active) {
-			elapsed += 5;
-			if (elapsed >= MENU_SECONDS * 1000)
-				break;
-		}
+		elapsed += 5;
+		if (elapsed >= MENU_SECONDS * 1000)
+			break;
 
 		if (ready) {
 			unsigned char p = 0, g = 0;
@@ -428,14 +427,18 @@ menu_show(uintptr_t fdt)
 			if (e & SPMI_KEY_POWER) {
 				m_rect(0, cd_y, FB_W, 16 * M_SCALE_CD,
 				    M_BG);
-				m_center(cd_y, leaving, M_SCALE_CD, M_WHITE);
+				m_center(cd_y, leaving[sel], M_SCALE_CD,
+				    M_WHITE);
 				return sel;
 			}
 			if (e & (SPMI_KEY_VOLUP | SPMI_KEY_VOLDOWN)) {
 				int old = sel;
 
-				user_active = 1;
 				sel = 1 - sel;
+				/* the pick that was just made gets the
+				 * whole countdown again */
+				elapsed = 0;
+				shown = -1;
 				/* two borders, not the whole screen: the
 				 * change lands at once, without a flash */
 				uint64_t t2 = m_ticks();
@@ -452,30 +455,25 @@ menu_show(uintptr_t fdt)
 			}
 		}
 
-		if (user_active) {
-			/* the countdown is stopped: ask for the confirm */
-			if (shown != -2) {
-				shown = -2;
-				m_rect(0, cd_y, FB_W, 16 * M_SCALE_CD,
-				    M_BG);
-				m_center(cd_y, "press power to start",
-				    M_SCALE_CD, M_WHITE);
-			}
-		} else {
+		{
 			int left = MENU_SECONDS - elapsed / 1000;
 
 			if (left < 0)
 				left = 0;
-			if (left != shown) {
-				char *cp = cd_line;
-				const char *q = cd_head;
+			if (left != shown || sel != shown_sel) {
+				int o = 0;
 
 				shown = left;
-				while (*q)
-					*cp++ = *q++;
-				*cp++ = (char)('0' + (left > 9 ? 9 : left));
-				*cp++ = 's';
-				*cp = 0;
+				shown_sel = sel;
+				for (int k = 0; k < 12 && leaving[sel][k]; k++)
+					cd_line[o++] = leaving[sel][k];
+				cd_line[o++] = ' ';
+				cd_line[o++] = 'i';
+				cd_line[o++] = 'n';
+				cd_line[o++] = ' ';
+				cd_line[o++] = (char)('0' + (left > 9 ? 9 : left));
+				cd_line[o++] = 's';
+				cd_line[o] = 0;
 				m_rect(0, cd_y, FB_W, 16 * M_SCALE_CD,
 				    M_BG);
 				m_center(cd_y, cd_line, M_SCALE_CD, M_WHITE);
@@ -483,7 +481,7 @@ menu_show(uintptr_t fdt)
 		}
 	}
 	m_rect(0, cd_y, FB_W, 16 * M_SCALE_CD, M_BG);
-	m_center(cd_y, leaving, M_SCALE_CD, M_WHITE);
+	m_center(cd_y, leaving[sel], M_SCALE_CD, M_WHITE);
 
 	return sel;
 }
