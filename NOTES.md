@@ -68,6 +68,12 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   it the device stays on the bus (measured 2026-12-03, `1209:0001` present on
   the host for minutes, no reset), which is the first boot since `0480` that
   the gadget survives.
+- **A `wfile` is not durable until it is read back.** The channel answered
+  "23630248 of 23630248 bytes delivered" for `adsp.mbn` and the file was gone
+  after the next reset (`still waiting (last read=-2)`), while a 68 KB binary
+  written the same way survived. Verify with `usb-ring.py rf PATH 0 4` (the
+  first four bytes: `ELF` for the firmware, the Mach-O magic for a binary)
+  before rebooting, or the boot silently loses a 23 MB upload.
 - **Clock and zone.** The PMK8350 RTC (SPMI PPID `0x61`) belongs to another
   processor (owner 4), so a write is refused: `mondriantime=<seconds>` seeds the
   date and `rtc set SECONDS` moves the clock (`0315`); the hook repoints
