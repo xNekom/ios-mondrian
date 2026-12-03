@@ -433,6 +433,17 @@ C audio-session entry points before opening the queue and both answered 0
 queue's sample rate at the device's 48 kHz; `aq_start` still answered `-66680`.
 So a client cannot be fixed from its own side by activating a session.
 
+**VirtualAudio active makes the USB gadget flap (measured 2026-12-03).** With
+`VirtualAudio.plugin` in `/Library/Audio/Plug-Ins/HAL` the phone's CDC device
+disconnects and reconnects continuously in iOS (Windows plays the USB sound
+over and over, the device appears for less than a second, and no ring answer
+survives), while fastboot on the same cable is stable. Deleting
+`VirtualAudio.plugin/Info.plist` and `VirtualAudio.plugin/VirtualAudio` makes
+the link steady again: five consecutive `pos` reads, the ring advancing, no
+reconnect. So the routing layer is parked for a reason beyond the old crash,
+and `0532` must not be used until the flap is understood; the port runs with
+VAD off.
+
 **VirtualAudio cannot be restored from userland; a root daemon can
 (measured 2026-12-02/03).** The root tweaks parked it at
 `/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin` (its `Info.plist`
