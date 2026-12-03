@@ -49,7 +49,11 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   transfer in flight and `SETEPCONFIG` drops ep0's queue, so the host's next
   SETUP completed into a branch that did nothing; `0534` waits for SETUP again
   right after `connect done` reconfigures ep0, which is the only point where
-  the TRB survives.
+  the TRB survives. It is **not** the host, the audio path or the root:
+  Windows' USB selective suspend off, `mondrianaudio=0`, `mondrianadsp=0` and a
+  fresh `backup/ios-root.simg` all leave the same loop, and the ring shows
+  `STARTTRANSFER` refused with status 1 (143 times in one boot) with three
+  `SET_ADDRESS` and no SETUP answered after the first reset.
 - **Clock and zone.** The PMK8350 RTC (SPMI PPID `0x61`) belongs to another
   processor (owner 4), so a write is refused: `mondriantime=<seconds>` seeds the
   date and `rtc set SECONDS` moves the clock (`0315`); the hook repoints
