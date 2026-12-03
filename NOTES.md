@@ -64,7 +64,10 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   the init the PHY keeps its power-on defaults (APB closed, `FSEL_SEL` unset,
   the 38.4 MHz divider against a 19.2 MHz reference), so the pull-up still shows
   a connect while the high-speed path never comes up. `0536` skips only a
-  floating bus (`0xffffffff`), the one state where a write hangs the AHB.
+  floating bus (`0xffffffff`), the one state where a write hangs the AHB. With
+  it the device stays on the bus (measured 2026-12-03, `1209:0001` present on
+  the host for minutes, no reset), which is the first boot since `0480` that
+  the gadget survives.
 - **Clock and zone.** The PMK8350 RTC (SPMI PPID `0x61`) belongs to another
   processor (owner 4), so a write is refused: `mondriantime=<seconds>` seeds the
   date and `rtc set SECONDS` moves the clock (`0315`); the hook repoints

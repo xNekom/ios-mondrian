@@ -458,17 +458,19 @@ calls beyond `rename`, so it fits the control channel. Measured 2026-12-03 with
 boot, the client's own rename then fails `errno 2` (nothing left to move) and
 CoreAudio lists **10 devices** instead of 5.
 
-**The CPU-clocked TDM frame breaks the USB gadget (measured 2026-12-03).** A
-boot with `adspsoft=1` (which is what actually starts the frame: the probe alone
-does not) never enumerates: Windows sees the CDC device flap and no ring answer
-survives. `audio_soft_wait_half()` in `mondrian_audio_probe.c` is a busy-wait on
-`cntvct_el0` at the bit clock (about 12 M iterations/s per active bit), so the
-frame thread keeps a core and starves the gadget's workloop. The same flapping
-appeared with `VirtualAudio` loaded (mediaserverd in a crash loop), so the
-common cause is load: anything that keeps the kernel busy at this rate takes the
-USB down with it. Until the frame comes from a hardware clock (or yields and
-runs at a low priority on its own core), audio and a stable USB cannot run
-together on this port.
+**The CPU-clocked TDM frame breaks the USB gadget (measured 2026-12-03, with a
+confound).** A boot with `adspsoft=1` (which is what actually starts the frame:
+the probe alone does not) never enumerated: Windows saw the CDC device flap and
+no ring answer survived. `audio_soft_wait_half()` in
+`mondrian_audio_probe.c` is a busy-wait on `cntvct_el0` at the bit clock (about
+12 M iterations/s per active bit), so the frame thread keeps a core and starves
+the gadget's workloop. The same flapping appeared with `VirtualAudio` loaded
+(mediaserverd in a crash loop), so the common cause looked like load. **That
+conclusion is confounded**: the same flap happened with audio, the ADSP and the
+whole root off, and its real cause was `0480`'s PHY guard skipping
+`eusb2_init()` on every cold boot (`NOTES.md`, "USB, both directions"; `0536`
+fixes it). Re-measure with `adspsoft=1` on a kernel that carries `0536` before
+trusting the load theory.
 
 **Measured 2026-12-03, with VirtualAudio live and the HAL publishing
 PuffinOutput:** CoreAudio lists 11 devices, including `PuffinOutput` (the UID
