@@ -1,0 +1,66 @@
+xnu 0535: a switch for the repeater rail votes
+
+0313 votes the eUSB2 repeater rails on before the controller reset, and
+its measurement of a working cold boot happened while those votes were
+silently dropped by the RPMh TCS bug 0529 fixed. With the votes now
+applied the link reports connect and then resets without ever serving a
+SETUP (measured 2026-12-03), so the applied vote is the one thing that
+changed under a working link. `usbrails=0` skips the on and off votes and
+restores the old behaviour, which is one boot away from saying whether the
+rails are the link friend or its enemy.
+
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -3493,6 +3493,22 @@
+ 	return 1;
+ }
+ 
++/*
++ * The repeater's two rails are voted through RPMh before the controller reset.
++ * 0313 measured a cold boot enumerating while those votes were silently
++ * dropped (the TCS bug 0529 fixed), so the applied vote is the one thing that
++ * changed underneath a working link: `usbrails=0` restores the old behaviour
++ * and says which of the two is the link's friend.
++ */
++static int
++usb_rails_enabled(void)
++{
++	uint32_t on = 1;
++
++	(void)PE_parse_boot_argn("usbrails", &on, sizeof(on));
++	return on != 0;
++}
++
+ static int
+ bb_ping(uint32_t addr)
+ {
+@@ -3609,9 +3625,12 @@
+ 		 */
+ 		int waited = 0;
+ 
+-		printf("MONDR USB: repeater silent, voting its rails on\n");
+-		(void)mondrian_rpmh_rail("smpb10", 1800, 1);
+-		(void)mondrian_rpmh_rail("ldob2", 3072, 1);
++		printf("MONDR USB: repeater silent, %s its rails on\n",
++		    usb_rails_enabled() ? "voting" : "NOT voting");
++		if (usb_rails_enabled()) {
++			(void)mondrian_rpmh_rail("smpb10", 1800, 1);
++			(void)mondrian_rpmh_rail("ldob2", 3072, 1);
++		}
+ 		while (waited < 2000) {
+ 			delay(20000);
+ 			waited += 20;
+@@ -3945,8 +3964,10 @@
+ 			/* PHY_ENABLE|RETENABLEN off */
+ 			eusb2_mask(phy, EUSB2_HS_PHY_COMMON0, 0x9u, 0);
+ 		}
+-		(void)mondrian_rpmh_rail("smpb10", 1800, 0);
+-		(void)mondrian_rpmh_rail("ldob2", 3072, 0);
++		if (usb_rails_enabled()) {
++			(void)mondrian_rpmh_rail("smpb10", 1800, 0);
++			(void)mondrian_rpmh_rail("ldob2", 3072, 0);
++		}
+ 		delay(20000);
+ 		printf("MONDR USB: port powered down before reset (phy %s)\n",
+ 		    phy != 0 ? "disabled" : "unmapped");
