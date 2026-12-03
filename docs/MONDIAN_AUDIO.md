@@ -526,6 +526,17 @@ board's battery rail, so no regulator vote can change them.
 
 ## The playback path
 
+**The node feeds the DSP only when its graph exists (code + measurement
+2026-12-03).** `mas_dev_write()` in `mondrian_adsp.c` writes the HAL's frames
+into `adsp_pcm_va` when that buffer is non-zero, and otherwise hands them to the
+CPU-clocked soft TDM. `adsp_pcm_va` is allocated by `adsp_apm_probe()`, which
+runs only when the GPR query brings the SPF to `SpfReady`. So a boot where the
+DSP's audio framework never answers falls back to the busy-wait frame - the path
+that takes the USB gadget down. `SpfReady` is the single gate between "iOS
+writes PCM into the node" and "the DSP drives the TDM pins and the pair plays";
+the donors (pipa/apollo `sweet_sound.c`, marble) do exactly this with ASM, ADM
+and AFE and never clock the bus from the CPU.
+
 Patch 0504 adds the playback stream subgraph (`0x4001`: shared-memory
 endpoint, PCM decoder, converter, linked to the device graph's `0x6051`), the
 PCM and shared-memory media formats, the native map, the buffer write and the
