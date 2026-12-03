@@ -98,11 +98,35 @@ descriptor); `loader_boot_recovery()` unpacks both below the payload, publishes
 `linux,initrd-start/end` in the live `/chosen`, fixes `bootargs` and jumps to
 the Image. Hold volume-up while the shim starts and it takes this path
 (`recovery_requested()`, one SPMI read confirmed for 150 ms); without it the
-payload boots iOS as usual. It reaches OrangeFox (measured 2026-12-03), which is
-the recovery without the stock `boot.img` in `boot_b` and without touching
-`recovery_b`. The USB gadget is the open end: the UI comes up but the phone did
-not enumerate on the host, so the ring pull below still needs either a replug or
-the `androidboot.*` the recovery's USB stack looks for.
+payload boots iOS as usual. OrangeFox comes up this way with the port still in
+`boot_b` and `recovery_b` untouched, and it reports the battery level once
+`androidboot.hardware=qcom` reaches init: that key selects
+`/vendor/etc/init/hw/init.qcom.rc`, without which no vendor service starts (no
+charger, no module load, no USB). The touch screen and the USB gadget are still
+missing; `androidboot.usbcontroller=a600000.dwc3` is the key adbd waits for.
+
+`androidboot.*` normally travels in the bootconfig section ABL appends to the
+end of its initrd, and Linux only looks for it there: appending the recovery
+cpio after it leaves the trailer in the middle and every key is dropped
+(measured 2026-12-03). The loader cuts the trailer out, forces
+`force_normal_boot=0`, puts it back last over a recomputed checksum, and appends
+the two keys the recovery cannot live without (`hardware`, `usbcontroller`) to
+the kernel command line in place of tokens that only matter to a normal boot.
+`hardware=qcom` is what makes init include `/vendor/etc/init/hw/init.qcom.rc`:
+without it there is no battery reading, `usbcontroller=a600000.dwc3` is what
+brings adbd up, and with both the chainloaded recovery behaves like the one the
+documented recipe boots.
+
+Two measurements around it. **Holding volume-up at power-on with the stock
+`boot.img` in `boot_b` boots OrangeFox directly and quickly** - that is ABL
+reading the key, not this path, and it is the cheap escape (`fastboot flash
+boot_b boot.img` + the key). **The touch screen does not work in OrangeFox in
+either route** (measured 2026-12-03, same `goodix_cfg_group_m11a.bin` `-2` and
+the same `goodix_core: disagrees about version of symbol
+register_xiaomi_touch_client`), so it is an OrangeFox/vendor-module problem:
+`firmware_class.path` is empty in recovery, and the vendor partition's
+`goodix_core.ko` (the ROM the phone still carries) does not match the kernel in
+the `boot.img` we flash. Not a defect of the chainload.
 
 The vendor ramdisk that the recovery kernel needs (UFS, display and panel
 modules) is neither carried nor read from UFS: ABL has already loaded it and
