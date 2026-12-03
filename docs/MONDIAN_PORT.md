@@ -107,11 +107,19 @@ the `androidboot.*` the recovery's USB stack looks for.
 The vendor ramdisk that the recovery kernel needs (UFS, display and panel
 modules) is neither carried nor read from UFS: ABL has already loaded it and
 points `/chosen` at it, so the loader copies that range in front of the
-recovery cpio - the initrd ABL composes for a real recovery boot, where the last
-cpio's `/init` is the one that runs. That keeps the payload at the size that
-boots iOS (kernel + recovery cpio, 78.9 MB). Carrying the vendor ramdisk too
-reached 102 MB and did not boot, but the cause was the UFS call below, not the
-size; a payload that boots iOS is the only one this path may be built from.
+recovery cpio - the initrd ABL composes for a real recovery boot. That keeps
+the payload at the size that boots iOS (kernel + recovery cpio, 78.9 MB).
+
+ABL composes **three** ramdisks, in this order: `vendor_boot`'s, the boot
+image's own 2.6 MB GKI first-stage init (`/init`, `first_stage_ramdisk/`, no
+modules) and the recovery's. The shim gets only the first from `/chosen`,
+because its own image declares no ramdisk, and a recovery booted without the
+first-stage init comes up with no touch and no battery reading (measured
+2026-12-03) while the UI looks fine. So the payload carries the stock boot
+ramdisk in front of OrangeFox's cpio and the loader prepends ABL's vendor
+ramdisk to that, which is ABL's order. Carrying the vendor ramdisk too reached
+102 MB and did not boot, but the cause was the UFS call below, not the size; a
+payload that boots iOS is the only one this path may be built from.
 
 **Never call the UFS helpers outside the full build (measured 2026-12-03).**
 `board_ufs()` seeds `ufs_base` from the live tree's `qcom,ufshc` node, and that
