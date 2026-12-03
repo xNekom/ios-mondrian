@@ -27,10 +27,24 @@ suspect. The graph ops come and go with the media client (`pid 231 rc 0`), and
 whether the speaker sounds on this path is the next thing to hear; the CPU TDM
 below is the proven one.
 
+**The ringtone never reaches the HAL (measured 2026-12-03).** After a root
+flash the patched cache and the bundle are gone, and both are needed:
+`tools/dsc-patch.py` applied to the image, `tools/install-mondrian-hal.sh` for
+`AppleAOPAudioPlugin.driver` (the stock root brings `VirtualAudio` back; delete
+it). With both in place the HAL loads, opens `/dev/mondrian-audio` and a client
+initializes a sink, and the ADSP authenticates - yet playing a ringtone adds
+**no line at all** to the ring: no `apm start`, no graph, no `amp start`. So the
+playback does not route to this device. Two consequences: the missing piece is
+the route (`kAudioHardwarePropertyDefaultOutputDevice` / the device list, see
+"the gate is the kind-1 filter" below), and the AW88261 is only ever powered by
+`mondrian_audio_amp_start()`, which today is called from the `adspsoft` block
+only - a DSP graph that plays would still need that amp start.
+
 The ADSP chain below is built and was proven end to end on 2026-11-27 through
-the DSP as well, but the DSP itself is still refused - `docs/ADSP_BRINGUP.md` -
-so on iOS the DSP-free path is the one that runs. Everything below is how the
-path is built, what each stage needs and which measurements it answers to.
+the DSP, and the DSP now authenticates again (`docs/ADSP_BRINGUP.md`); what is
+missing for a sound on iOS is the route from CoreAudio to this device, and the
+amp start once a graph plays. Everything below is how the path is built, what
+each stage needs and which measurements it answers to.
 
 The ADSP chain is implemented (`mondrianadsp=1`): the worker reads the joined
 `/private/var/vm/adsp.mbn` (`tools/adsp-image.py` joins the stock `adsp.mdt`
