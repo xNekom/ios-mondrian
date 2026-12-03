@@ -54,12 +54,17 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   fresh `backup/ios-root.simg` all leave the same loop, and the ring shows
   `STARTTRANSFER` refused with status 1 (143 times in one boot) with three
   `SET_ADDRESS` and no SETUP answered after the first reset. The rails are
-  **required**: with `usbrails=0` the host sees no device at all. The live tree
-  says what is still missing: `eusb2_repeater@4f` (i2c@994000) has
-  `reset-gpio` on **PM8350C gpio7** and a `qcom,param-override-seq`
-  (`50=06 00=07 63=08 03=0a`), and the driver drives neither, which is why the
-  part never answers on its bus and the high-speed data path never comes up
-  while the pull-up still shows a connect.
+  **required**: with `usbrails=0` the host sees no device at all. The repeater
+  is a red herring: the boot that enumerates also logs `i2c5 addr 0x4f no ack`,
+  so it never answers and the gadget still runs. The bug is `0480`'s guard,
+  which read `EUSB2_HS_PHY_COMMON0 == 0x09090909` as an unclocked bus and
+  skipped `eusb2_init()` on every cold boot. That value is not noise: the
+  register file is byte wide and `0x09` is `PHY_ENABLE|RETENABLEN` replicated
+  across the read, the way a working boot reads `0x5c` as `0x90909090`. Without
+  the init the PHY keeps its power-on defaults (APB closed, `FSEL_SEL` unset,
+  the 38.4 MHz divider against a 19.2 MHz reference), so the pull-up still shows
+  a connect while the high-speed path never comes up. `0536` skips only a
+  floating bus (`0xffffffff`), the one state where a write hangs the AHB.
 - **Clock and zone.** The PMK8350 RTC (SPMI PPID `0x61`) belongs to another
   processor (owner 4), so a write is refused: `mondriantime=<seconds>` seeds the
   date and `rtc set SECONDS` moves the clock (`0315`); the hook repoints
