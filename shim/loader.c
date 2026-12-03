@@ -15,6 +15,11 @@
 #include "lz4.h"
 #include "mmu.h"
 
+/* libc.c: no header carries them, and an implicit declaration is a bug. */
+void *memmove(void *dst, const void *src, size_t n);
+void *memcpy(void *dst, const void *src, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
+
 #define BOOT_LINE_LENGTH	1024
 #define PAGE_16K		0x4000UL
 
@@ -716,28 +721,20 @@ put_be64(volatile uint8_t *p, uint64_t v)
 }
 
 /*
- * ABL's own line, edited in place: the androidboot.* it carries is the
- * environment the stock recovery boots with, so it is kept. What must go is
- * skip_initramfs, which would make the kernel drop the initrd this path just
- * published; a console is appended only when ABL left none.
+ * Remove one whole " tok" from the command line, in place, and return the new
+ * length. Used to make room for the androidboot.* keys below.
  */
-static void
-fix_bootargs(uint8_t *s, uint32_t len)
+static uint32_t
+drop_token(uint8_t *s, uint32_t n, const char *tok)
 {
-	static const char skip[] = "skip_initramfs";
-	static const char con[] = "console=ttyMSM0,115200n8";
-	uint32_t n = 0;
+	uint32_t l = 0;
 
-	while (n < len && s[n])
-		n++;
-	if (n + 1 > len)
-		return;
-	for (uint32_t i = 0; i + sizeof(skip) - 1 <= n; ) {
-		uint32_t l = sizeof(skip) - 1;
-
+	while (tok[l])
+		l++;
+	for (uint32_t i = 0; i + l <= n; i++) {
 		if ((i == 0 || s[i - 1] == ' ') &&
 		    (i + l == n || s[i + l] == ' ') &&
-		    memcmp(s + i, skip, l) == 0) {
+		    memcmp(s + i, tok, l) == 0) {
 			uint32_t after = i + l;
 
 			if (after < n && s[after] == ' ')
@@ -745,17 +742,67 @@ fix_bootargs(uint8_t *s, uint32_t len)
 			memmove(s + i, s + after, n - after);
 			n -= after - i;
 			s[n] = 0;
-		} else {
-			i++;
+			return n;
 		}
 	}
-	if (n + 1 + sizeof(con) > len)
+	return n;
+}
+
+/*
+ * ABL's own line, edited in place. skip_initramfs would make the kernel drop
+ * the initrd this path publishes, and the androidboot.* keys are what init
+ * turns into ro.boot.*: `hardware` selects /vendor/etc/init/hw/init.qcom.rc
+ * (the modules, the charger and the USB gadget), `usbcontroller` names the
+ * dwc3 node adbd needs, `slot_suffix` is what fs_mgr appends to every
+ * partition it mounts, and `force_normal_boot=0` is recovery mode. The
+ * bootconfig section that normally carries them cannot be relied on (the shim
+ * image declares no ramdisk), so they are appended here and the tokens that
+ * only matter to a normal boot make room. The slot is always _b: the shim only
+ * ever boots from boot_b.
+ */
+static void
+fix_bootargs(uint8_t *s, uint32_t len)
+{
+	/* No pointer tables: an array of pointers is an absolute relocation, and
+	 * this image is linked at 0 and runs wherever ABL puts it. */
+	static const char drop_all[] =
+	    "skip_initramfs\0"
+	    "disable_dma32=on\0"	/* the line carries it twice */
+	    "mtdoops.fingerprint=24.0-20261018-NIGHTLY-mondrian\0"
+	    "log_buf_len=256K\0"
+	    "mtdoops.record_size=2097152\0";
+	static const char add_all[] =
+	    "androidboot.hardware=qcom\0"
+	    "androidboot.usbcontroller=a600000.dwc3\0"
+	    "androidboot.slot_suffix=_b\0"
+	    "androidboot.force_normal_boot=0\0";
+	uint32_t n = 0;
+
+	while (n < len && s[n])
+		n++;
+	if (n + 1 > len)
 		return;
-	for (uint32_t i = 0; i + 8 <= n; i++)
-		if (memcmp(s + i, "console=", 8) == 0)
-			return;
-	s[n++] = ' ';
-	memcpy(s + n, con, sizeof(con));
+	for (uint32_t i = 0; i < sizeof(drop_all) - 1; ) {
+		uint32_t l = 0;
+
+		while (drop_all[i + l])
+			l++;
+		n = drop_token(s, n, drop_all + i);
+		i += l + 1;
+	}
+	for (uint32_t i = 0; i < sizeof(add_all) - 1; ) {
+		uint32_t l = 0;
+
+		while (add_all[i + l])
+			l++;
+		if (n + 2 + l <= len) {
+			s[n++] = ' ';
+			memcpy(s + n, add_all + i, l);
+			n += l;
+		}
+		i += l + 1;
+	}
+	s[n] = 0;
 }
 
 /*
@@ -784,6 +831,17 @@ linux_jump(uintptr_t entry, uintptr_t dtb)
  * True when [a, a + n) is inside one of the memory regions the device tree
  * describes. Used before trusting a pointer the firmware wrote.
  */
+/* The bootconfig trailer's checksum: a 32-bit sum of the parameter bytes. */
+static uint32_t
+bc_checksum(const uint8_t *p, uint32_t n)
+{
+	uint32_t sum = 0;
+
+	for (uint32_t i = 0; i < n; i++)
+		sum += p[i];
+	return sum;
+}
+
 static int
 range_in_mem(uint64_t a, uint64_t n)
 {
@@ -809,9 +867,26 @@ range_in_mem(uint64_t a, uint64_t n)
  * same copy it hands a real recovery kernel. Copying it in front of the
  * recovery cpio recreates the initrd ABL composes for a recovery boot (the
  * last cpio wins, so the recovery's own /init is the one that runs).
+ *
+ * ABL also appends the bootconfig ("#BOOTCONFIG\n" trailer) to the end of
+ * its initrd, and Linux only looks for it there. Appending the recovery cpio
+ * after it leaves the trailer in the middle and the kernel drops every
+ * androidboot.* key (slot_suffix, hwid, force_normal_boot), which is what
+ * leaves a recovery with no /vendor - no touch, no battery. So the trailer is
+ * cut from ABL's initrd, force_normal_boot is forced to 0 and the block is
+ * placed at the end again, over a recomputed checksum.
+ */
+/*
+ * `use_abl` is set when the bootloader itself started this boot in recovery
+ * mode (`fastboot reboot recovery`, the BCB, the power menu). Its initrd then
+ * already is the composition its own kernel would get - vendor ramdisk, the
+ * boot image's, the recovery's and the bootconfig trailer - so it is published
+ * as it is. The composition below is for the menu path, where this image
+ * declares no ramdisk and ABL therefore leaves only the vendor ramdisk in
+ * /chosen.
  */
 const char *
-loader_boot_recovery(uintptr_t dtb)
+loader_boot_recovery(uintptr_t dtb, int use_abl)
 {
 	const uint64_t kres = 64ULL << 20;	/* room for the arm64 Image */
 	uintptr_t args, ird_start, ird_end;
@@ -889,21 +964,79 @@ loader_boot_recovery(uintptr_t dtb)
 	con_hex64("RECKRN", kdst);
 	con_hex64("REKSZ", image_size);
 
-	/* The initrd: ABL's vendor ramdisk, then the recovery cpio. */
-	uint64_t total = abl_sz + r->ramdisk_size;
+	/*
+	 * ABL's bootconfig trailer: [#BOOTCONFIG\n][checksum][size][params],
+	 * read backwards from the end of its initrd. It is not part of the
+	 * ramdisk and it has to end up last.
+	 */
+	uint64_t bc_off = 0, bc_len = 0, vendor_sz = abl_sz;
+
+	if (abl_sz >= 32) {
+		const uint8_t *e = (const uint8_t *)(uintptr_t)abl_hi;
+
+		if (memcmp(e - 12, "#BOOTCONFIG\n", 12) == 0) {
+			uint32_t sz = (uint32_t)e[-20] | ((uint32_t)e[-19] << 8) |
+			    ((uint32_t)e[-18] << 16) | ((uint32_t)e[-17] << 24);
+
+			if (sz && (uint64_t)sz + 20 <= abl_sz) {
+				bc_off = abl_hi - (sz + 20);
+				bc_len = (uint64_t)sz + 20;
+				vendor_sz = bc_off - abl_lo;
+			}
+		}
+	}
+	con_hex64("BCSZ", bc_len);
+
+	/*
+	 * A boot the bootloader started in recovery mode arrives with the whole
+	 * initrd already composed. Appending a second copy of the recovery
+	 * there doubled it and the boot never reached userland (measured
+	 * 2026-12-03), so that case publishes what the bootloader built.
+	 */
+	int abl_whole = use_abl && abl_sz >= (40ULL << 20);
+
+	/* The initrd: ABL's vendor ramdisk, the recovery cpio, the bootconfig. */
+	uint64_t total = abl_whole ? abl_sz : vendor_sz + r->ramdisk_size + bc_len;
 	if (total == 0 || total > (128ULL << 20))
 		return "the initrd is not a sane size";
 	uint64_t idst =
 	    (kdst - ((total + 0x1FFFFFULL) & ~0x1FFFFFULL)) & ~0x1FFFFFULL;
 	if (idst < win_base)
 		return "the initrd does not fit the window";
-	if (abl_sz)
+	if (abl_whole)
 		memmove((void *)(uintptr_t)idst, (const void *)(uintptr_t)abl_lo,
 		    (size_t)abl_sz);
-	memmove((void *)(uintptr_t)(idst + abl_sz),
-	    (const void *)(scratch + r->ramdisk_off), (size_t)r->ramdisk_size);
+	else if (vendor_sz)
+		memmove((void *)(uintptr_t)idst, (const void *)(uintptr_t)abl_lo,
+		    (size_t)vendor_sz);
+	if (!abl_whole)
+		memmove((void *)(uintptr_t)(idst + vendor_sz),
+		    (const void *)(scratch + r->ramdisk_off),
+		    (size_t)r->ramdisk_size);
+	if (bc_len && !abl_whole) {
+		uint8_t *bc = (uint8_t *)(uintptr_t)(idst + vendor_sz +
+		    r->ramdisk_size);
+		static const char key[] = "androidboot.force_normal_boot=";
+		uint32_t params = (uint32_t)bc_len - 20;
+
+		memmove(bc, (const void *)(uintptr_t)bc_off, (size_t)bc_len);
+		for (uint32_t i = 0; i + sizeof(key) < params; i++) {
+			if (memcmp(bc + i, key, sizeof(key) - 1))
+				continue;
+			bc[i + sizeof(key) - 1] = '0';
+			con_str("BOOTCFG", "force_normal_boot=0");
+			break;
+		}
+		uint32_t sum = bc_checksum(bc, params);
+		bc[params] = (uint8_t)sum;
+		bc[params + 1] = (uint8_t)(sum >> 8);
+		bc[params + 2] = (uint8_t)(sum >> 16);
+		bc[params + 3] = (uint8_t)(sum >> 24);
+	}
 	con_hex64("RECINI", idst);
 	con_hex64("INITRD", total);
+	con_str("RECABL", abl_whole ? "the bootloader's, used as it is" :
+	    "composed here");
 
 	if (!fdt_node_prop(dtb, "/chosen", "linux,initrd-start",
 	    &ird_start, &ird_slen) || ird_slen < 8 ||

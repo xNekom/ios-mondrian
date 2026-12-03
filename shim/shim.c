@@ -887,7 +887,7 @@ void shim_main(uint64_t dtb)
 	 */
 	if (recovery_forced(dtb)) {
 		stage = "recovery";
-		const char *rec = loader_boot_recovery(dtb);
+		const char *rec = loader_boot_recovery(dtb, 1);
 
 		con_str("RECOVERY", rec);
 		con_skip();
@@ -896,7 +896,7 @@ void shim_main(uint64_t dtb)
 		con_skip();
 		if (menu_show(dtb, recovery_requested() ? 1 : 0) == 1) {
 			stage = "recovery";
-			const char *rec = loader_boot_recovery(dtb);
+			const char *rec = loader_boot_recovery(dtb, 0);
 
 			con_str("RECOVERY", rec);
 			con_skip();
