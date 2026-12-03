@@ -16,7 +16,10 @@ cfg=${2:-$(dirname "$blob")/goodix_cfg_group_m11a.bin}
 [ -f "$cfg" ] || { echo "error: $cfg not found" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
-image=$(mktemp /tmp/touch-blob.XXXXXX)
+# The blob is built inside the repository: a Windows adb called from WSL only
+# sees C:\ paths, and /tmp is a WSL path it cannot open.
+image=$here/../out/touch-blob.bin
+mkdir -p "$here/../out"
 "$here/mk-touch-blob.py" "$blob" "$cfg" "$image"
 
 bytes=$(wc -c < "$image" | tr -d ' ')
@@ -38,8 +41,24 @@ echo "userdata is $((sectors / 8)) blocks; writing $bytes bytes at block $seek"
 tmp=$(mktemp /tmp/touch-fw.XXXXXX)
 cp "$image" "$tmp"
 rm -f "$image"
-adb push "$tmp" /tmp/touch-fw.bin >/dev/null
-rm -f "$tmp"
-adb shell "dd if=/tmp/touch-fw.bin of=$dev bs=4096 seek=$seek conv=fsync 2>&1 | tail -1"
-adb shell 'rm -f /tmp/touch-fw.bin'
+# adb push takes a path in the adb's own world: a Windows adb (the WSL setup)
+# needs C:\..., a native one takes the path as it is. Piping the blob into
+# `adb shell dd` instead is not an option: it arrived corrupted (measured
+# 2026-12-03, the readback checksum differed), which is why the push plus a
+# device-side dd and a readback are the sequence here.
+push=$image
+case "$(command -v adb)" in
+*.exe) push=$(wslpath -w "$image") ;;
+esac
+adb push "$push" /data/local/tmp/touch-fw.bin >/dev/null
+adb shell "dd if=/data/local/tmp/touch-fw.bin of=$dev bs=4096 seek=$seek conv=notrunc 2>&1 | tail -1"
+blocks=$(( (bytes + 4095) / 4096 ))
+want=$(md5sum "$image" | cut -d' ' -f1)
+got=$(adb shell "dd if=$dev bs=4096 skip=$seek count=$blocks 2>/dev/null | head -c $bytes | md5sum" | tr -d '\r' | cut -d' ' -f1)
+adb shell 'rm -f /data/local/tmp/touch-fw.bin'
+if [ "$want" != "$got" ]; then
+	echo "error: readback differs (wrote $want, read $got)" >&2
+	exit 1
+fi
+echo "verified $bytes bytes at block $seek ($want)"
 echo "done; boot the kernel and look for 'MONDRIAN TOUCH: firmware' in the log"
