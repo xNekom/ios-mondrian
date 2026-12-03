@@ -1,0 +1,69 @@
+xnu 0534: re-arm ep0 after a bus reset, and trace each SETUP
+
+The gadget works until the host resets the bus, and then stays dead:
+the ring shows `event 0x101` / `bus reset` then `event 0x201` /
+`connected, speed 0` (high speed) over and over, with no enumeration
+after the first, and a replug does not bring it back (measured
+2026-12-03). A reset that arrives mid-transfer leaves
+`ud.state` on a data or status stage and the setup TRB is gone, so
+the host next SETUP completes into a branch that does nothing:
+SETEPCONFIG has already dropped the endpoint queue, so the fix has to
+wait for SETUP again right there and not at reset time. The data
+endpoints are marked unconfigured as well, which is what makes 0298
+program them again on the next SET_CONFIGURATION.
+
+A setup trace goes in with it: one line per control request, so the
+next ring says whether the host still asks, and what it asks last.
+
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -669,6 +669,11 @@
+ 	uint8_t type = st[0], req = st[1];
+ 	uint16_t value = (uint16_t)(st[2] | st[3] << 8);
+ 	uint16_t index = (uint16_t)(st[4] | st[5] << 8);
++
++	/* One line per control request: the ring then shows whether the host
++	 * keeps asking after a reset, and what it asked for last. */
++	printf("MONDR USB: setup %02x %02x v=%04x i=%04x\n",
++	    type, req, value, index);
+ 	uint16_t length = (uint16_t)(st[6] | st[7] << 8);
+ 	uint32_t n = 0;
+ 	bool ok = true;
+@@ -1569,6 +1574,13 @@
+ 		uint32_t type = (ev >> 8) & 0xf;
+ 		if (type == 1) {        /* USB reset */
+ 			dwc_wr(DCFG, dwc_rd(DCFG) & ~(0x7fu << 3));
++			/*
++			 * The reset aborts the control transfer in flight, so
++			 * the data endpoints must be programmed again before
++			 * they move a packet (0298 does that on the next
++			 * SET_CONFIGURATION).
++			 */
++			ud.configured = false;
+ 			printf("MONDR USB: bus reset\n");
+ 		} else if (type == 2) { /* connect done */
+ 			uint32_t speed = dwc_rd(DSTS) & 7;
+@@ -1577,8 +1589,22 @@
+ 			    (1u << 8) | (1u << 10) | (0u << 25), 0);
+ 			ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
+ 			    (1u << 8) | (1u << 10) | (1u << 25), 0);
++			/*
++			 * SETEPCONFIG drops whatever ep0 had queued, and a
++			 * reset that arrived mid-transfer left the state
++			 * machine on a data or status stage. Wait for SETUP
++			 * again here, after the endpoints are configured: a
++			 * setup TRB queued at reset time would be discarded,
++			 * and the host's next SETUP would complete into a
++			 * branch that does nothing. That is what made the
++			 * gadget stay dead until a reboot, replug included
++			 * (measured 2026-12-03: event 0x101 / bus reset,
++			 * 0x201 / connected, no enumeration after it).
++			 */
++			ud_start_setup();
+ 			printf("MONDR USB: connected, speed %u\n", speed);
+ 		} else if (type == 0) {
++			ud.configured = false;
+ 			printf("MONDR USB: disconnect\n");
+ 		}
+ 		return;
