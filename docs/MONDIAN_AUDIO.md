@@ -115,14 +115,16 @@ SpringBoard stuck at "lock step stuck"). The arg is out of `tools/boards.py`.
 PRM for clock `0x204` at the frame's bit clock (`48000 x 4 x 32` = 6.144 MHz)
 before `GRAPH_PREPARE`, mux the four pads to mi2s2 function 1, keep the graph up
 and re-queue the PCM ring instead of the beep pass. The ring answers
-`apm prm clock timeout` (no reply to the packet, so the wire format is not what
-the waipio PRM expects) and then `apm start graph opcode=0x1001002 status=1`:
-without the vote the graph will not start, the pair never gets a hardware clock
-and nothing renders. The next step is the PRM packet, not the graph: compare
-`ar_prm_clock()` against a capture of the vendor's own request (the donor's
-`ShengAudioReach.c` header values are `0x30c`/`0x307`, while marble's call site
-passes `0x204`, so both the id and the body order need the vendor's bytes).
-The CPU frame stays the default until then.
+`apm prm clock timeout` (no reply at all) and then
+`apm start graph opcode=0x1001002 status=1`: the failed vote itself leaves the
+graph unable to start. Every other boot - including the ones that kept the
+graph with `adspkeepgraph=1` and no vote - reports `status=0` twice, so the
+graph configuration is not the problem and the PRM packet is. Mainline's
+`q6prm.c` confirms the body we send (`PARAM_ID_RSC_AUDIO_HW_CLK 0x0800102c`,
+`num_clk_id`, id, freq, attr, root) but sends it with the **PRM service's**
+source port (`gdev->svc.id`), not the APM one, so the missing piece is a GPR
+client registered for the PRM service rather than a different payload. The CPU
+frame stays the default until then.
 
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
