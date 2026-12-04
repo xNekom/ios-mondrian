@@ -110,6 +110,20 @@ missing.
 hangs the boot: backboardd never starts (`backboardd(-1)`, 72 processes,
 SpringBoard stuck at "lock step stuck"). The arg is out of `tools/boards.py`.
 
+**The DSP frame needs the PRM clock vote, and our request goes unanswered
+(measured 2026-12-04).** `0542` gives the DSP path the donor's order: ask the
+PRM for clock `0x204` at the frame's bit clock (`48000 x 4 x 32` = 6.144 MHz)
+before `GRAPH_PREPARE`, mux the four pads to mi2s2 function 1, keep the graph up
+and re-queue the PCM ring instead of the beep pass. The ring answers
+`apm prm clock timeout` (no reply to the packet, so the wire format is not what
+the waipio PRM expects) and then `apm start graph opcode=0x1001002 status=1`:
+without the vote the graph will not start, the pair never gets a hardware clock
+and nothing renders. The next step is the PRM packet, not the graph: compare
+`ar_prm_clock()` against a capture of the vendor's own request (the donor's
+`ShengAudioReach.c` header values are `0x30c`/`0x307`, while marble's call site
+passes `0x204`, so both the id and the body order need the vendor's bytes).
+The CPU frame stays the default until then.
+
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
 id was not in the published list. `AudioQueueNewOutput` then succeeded and
