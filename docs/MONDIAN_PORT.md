@@ -371,31 +371,26 @@ colour, but the render server gets zero pixel data. `assetsd`,
 and a 128x128 HEVC Main sample reports its resolution; V19 still returns raw 0
 with `LAST`/`data=0`, so the raw port's second `SETTINGS_CHANGE` is next.
 
-The ADSP graph ran through PAS1 on 2026-11-27 (`mondrianadsp=1`): both
-subgraphs started and PCM ring slots completed through apps-SMMU SID 0x1801.
-`0506` unmutes the pair and `0507` drives the TDM sink (`0x0700100E`) from
-shared memory: a four-slot frame makes it **play a 1 kHz tone audibly** (two
-slots drive nothing). `0510` fixes the SMMU driver to remap the PCM buffer when
-a client re-runs the worker.
+The ADSP authenticates and the graph plays (2026-12-04): the phone's own
+`adsp.mbn` reaches PAS1 `rc=0`, the APM answers, and `adspkeepgraph=1` starts
+the device graph with the stock ACF's four-slot TDM4S frame (4x32, slots 0/1,
+SD1). The AW88261 pair locks (`0x0011` then `0x0311`) and the HAL's frames reach
+the speaker; `0561`-`0563` restore the endpoint, keep the ACF's interface
+registers and restart the pair on the first write (`docs/MONDIAN_AUDIO.md`). The
+PRM clock vote is refused with this frame and is not needed. The 2026-11-27
+boot used the same frame; a December detour through a two-slot I2S endpoint
+answered `apm speaker config` status=3.
 
-**The DSP-free path plays (2026-12-02).** The CPU clocks the TDM line and drives
-the AW88261 pair directly, and the pair plays a 1 kHz tone on the speaker; the
-gate was `ml_get_timebase()` used as a frequency, which made the bit clock 39
-times too slow (patch `0528`, `docs/MONDIAN_AUDIO.md`). The DSP itself is still
-refused, so the graph below does not run on iOS; the ADSP bring-up remains open
-as the route to the graph, the DSP's audio processing and anything that needs
-the island.
+The CPU-clocked frame remains the fallback: `adspnograph=1 adspsoft=1
+adspsoftpcm=1` keeps the node and the GLINK up without the graph, and it played
+a 1 kHz tone from 2026-12-02.
 
-**The ADSP bring-up is the open work item.** Every boot since 2026-11-27 fails
-`PAS_AUTH_AND_RESET` with `0x300047`, and that code is the hypervisor's, not
-the TZ's, so the graph above the DSP cannot run on iOS. The measured
-eliminations - the id, four firmware builds, the hashes, the timing, the
-placement, the call convention, the rails, the AOP `load_state` and the
-shared-memory bridge - are in `docs/ADSP_BRINGUP.md`, together with the
-hypervisor's proxy that answers the call (`docs/SECURE_WORLD.md`) and the
-sequence that reproduces 2026-11-27
-(`adspbare=1 adspnoipcc=1`). Do not add another flag to the PAS ladder before
-that boot: the AP side is measured out.
+**The route to iOS system sounds is the open item.** The HAL, the node and the
+DSP are measured; a client must hold the aggregate that iOS uses as `'dOut'`
+and `'sOut'`. The current root lacks the client the hook spawns
+(`mondrian-audio-play`, errno 2), and that tool's AudioQueue is refused on the
+raw plug-in device; install `mondrian-audio-aggregate` and start it in `hold`
+mode (`docs/MONDIAN_AUDIO.md`).
 
 **The iOS side writes into the node through an aggregate device.** The HAL
 plug-in loads and opens `/dev/mondrian-audio` (`audio node opened`,

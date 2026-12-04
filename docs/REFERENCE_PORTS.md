@@ -114,14 +114,22 @@ The files worth reading for that question, with the licence each carries:
   the speaker path silent data awaiting listening. Measured on mondrian
   2026-11-27: PAS1 `init_image`, `mem_setup` and `auth_and_reset` returned 0 and
   the ADSP reported READY | HANDOVER without the donor's QMP load-state or
-  `lcx`/`lmx` votes; every boot since fails that call, and the PAS half is in
-  `docs/ADSP_BRINGUP.md`. GLINK then comes up on `adsp_apps` and the APM answers
-  the SPF probe with status 1. `akshaynexus/iOSPlus10` is
+  `lcx`/`lmx` votes. The 2026-12-03 boot with the phone's own `adsp.mbn` on the
+  default path authenticates again (`rc=0`, GLINK and APM up); the refusals in
+  between were measured with `adspbare=1 adspnoipcc=1`, which are now suspect.
+  The PAS half is in `docs/ADSP_BRINGUP.md`. GLINK then comes up on `adsp_apps`
+  and the APM answers the SPF probe with status 1. `akshaynexus/iOSPlus10` is
   not a WCD938x donor: its own `docs/audio-plan.md` calls the codec "nothing,
   weeks", its amp is a TFA9874 and its audio never played. For the AW88261,
   take the protocol facts from mainline `aw88261.c` (GPL, facts only) and the
   stock vendor `aw882xx` driver; the ACF profile is mandatory and the live DT
-  has no `firmware-name`. The HAL side has a working reference:
+  has no `firmware-name`. **Read 2026-12-04:** every AudioReach donor that plays
+  frames the speaker endpoint as four 32-bit TDM slots (marble, zizhan) or two
+  32-bit MI2S slots (asteroids, because its TFA9873 takes two), keeps the
+  amplifier's stock interface registers, starts the amps only after
+  `GRAPH_START`, and does not need the PRM clock vote on this board. That is
+  `0561`-`0563`; the two-slot `PARAM_I2S_INTF` frame is refused with status=3.
+  The HAL side has a working reference:
   `oosexgang/hakios-xnu-kernel`'s `userland/src/audio_plugin.c` is a virtual
   `AudioServerPlugIn` (MIT) that presents Speaker, Actuator and Codec, and
   `open-mapple/mapple_userland/audio` installs it beside `VirtualAudio.plugin`

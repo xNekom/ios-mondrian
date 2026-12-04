@@ -86,14 +86,16 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   (120 Hz); CoreAnimation composites through Mesa/freedreno FD725 on the Adreno
   730 (home 81-87 fps, scroll 113-118) in place (`docs/UI_PERFORMANCE.md`).
 - **Video.** `0420` loads `vpu20_4v.mbn` through PAS 9 and accepts the iris2 data path: properties on their ports, BIN/LINE/COMV/NON_COMV before `START(1)`, DPB/raw after `START(2)` (both `flags=0x1`); firmware 2.4 marks `COMV_BUFFER_COUNT`, `OPB_ENABLE` and `PARTIAL_DATA` unsupported (info only). A 128x128 HEVC Main sample parses and answers `SETTINGS_CHANGE`; V19 (whole-batch `wait_session`) still returns raw 0 with `LAST`/`data=0`, and the raw port's `SETTINGS_CHANGE` arrives after the frame, so output reconfig is next.
-- **Audio: the speaker plays without the DSP (2026-12-02).** The CPU clocks the
-  TDM line and drives the AW88261 pair: the pair locks (`SYSST 0x0011`),
-  switches (`0x0311`) and the 1 kHz tone is audible at -24 dB. The DSP remains
-  refused (`PAS_AUTH_AND_RESET` answers `0x300047`, the hypervisor's code), so
-  the graph above it does not run; the DSP-free path is the one that works
-  (`docs/MONDIAN_AUDIO.md`). The gate was `ml_get_timebase()` being used as a
-  frequency: the bit clock ran 39 times too slow until patch `0528` used the
-  ADT's 19.2 MHz.
+- **Audio: the DSP path plays, and the CPU path is the fallback (2026-12-04).**
+  With the phone's own `adsp.mbn` the ADSP authenticates, PAS1 answers `rc=0`
+  and the APM/GLINK stack is up. `adspkeepgraph=1` starts the `0x0700100E` TDM
+  sink with the stock ACF's four-slot TDM4S frame (4x32, slots 0/1, SD1), the
+  AW88261 pair locks (`0x0011` then `0x0311`) and the HAL's frames reach the
+  speaker (`0561`-`0563`, `docs/MONDIAN_AUDIO.md`). The PRM clock vote is
+  refused with this frame and is not needed. The CPU-clocked frame still plays
+  as the fallback (`adspnograph=1 adspsoft=1 adspsoftpcm=1`); its gate was
+  `ml_get_timebase()` being used as a frequency: the bit clock ran 39 times too
+  slow until patch `0528` used the ADT's 19.2 MHz.
 
 Current blockers, in order:
 
@@ -101,11 +103,13 @@ Current blockers, in order:
    Gen2 x1 and QCA6490 ID; W2 programs bank 74/SID `0x1c01`; W3 assigns BAR0
    and proves bus master; W4/W5 read MHI and BHI 1.2. The BHI image load is
    the open question; QMI/ath11k and camera remain absent.
-2. **The ADSP never starts, so iOS has no audio.** PAS1 refuses with status
-   `0x300047` on every boot from iOS, while PAS9 (Venus) authenticates on the
-   same TZ, so the framework works and the DSP bring-up does not. The AP-side
-   variables are measured out; the open question and the next sequence are in
-   `docs/ADSP_BRINGUP.md`.
+2. **Audio: the DSP path is measured; the route to iOS system sounds is the
+   open item.** The ADSP authenticates and the graph plays (2026-12-04). A root
+   that should play a system sound needs the aggregate client installed and
+   holding (`docs/MONDIAN_AUDIO.md`), because the `mondrianaudio=1` hook spawns
+   `mondrian-audio-play`, which is absent (errno 2) and refused on the raw
+   plug-in device anyway. VirtualAudio stays parked for the `mediaserverd`
+   NULL-bundle-id crash.
 3. **Metal is partial.** Metal2Vulkan passes blit/clear tests. WebKit's GPU
    and WebContent hooks fire but still allocate `w30r` surfaces and paint
    black; the Gestalt interposers are never called, so 8-bit is not the

@@ -1,7 +1,20 @@
 # Audio on mondrian
 
-**The speaker plays on iOS, without the DSP (measured 2026-12-02).** The CPU
-clocks the TDM line itself and drives the AW88261 pair directly: `amp start 0`,
+**The speaker plays through the DSP (measured 2026-12-04).** With the ADSP
+authenticated and `adspkeepgraph=1`, the device graph starts (`apm speaker
+config` status=0 and both `start graph` status=0), the AW88261 pair locks to
+the DSP's TDM frame (`SYSST 0x0011`, then `0x0311` once the power stage is up)
+at both 0x34 and 0x35, and an aggregate IOProc's PCM reaches
+`/dev/mondrian-audio` (`audio node: PCM 256 frames`) and is heard on the
+speaker. The frame is the stock ACF's four-slot TDM4S (4x32, slots 0/1, lane
+SD1/gpio124), and the PRM clock vote is refused (status=1) with it and is not
+needed: the graph clocks the line itself. `0561`-`0563` restore that endpoint
+after a two-slot I2S detour (`apm speaker config` status=3), keep the ACF's
+interface registers and restart the pair on the first HAL write after the idle
+power-down.
+
+**The CPU path also plays, without the DSP (measured 2026-12-02).** The CPU
+clocks the TDM line and drives the AW88261 pair directly: `amp start 0`,
 `SYSST 0x0011` (PLL locked) for both parts, `0x0311` after the power stage comes
 up, and one part unmuted at -24 dB reporting `amplifier switching` while `SWS`
 follows the tone. The 1 kHz tone was heard on the speaker. The gate was a
@@ -87,6 +100,21 @@ four times and `143360 frames to the kernel, 0 dropped` in 2.98 s. A plain
 `AudioQueue` on the plug-in device still fails (below), so the aggregate is the
 client, and with `'sOut'` on it a system sound should follow the same path.
 
+**The aggregate reaches the speaker on the DSP path (measured 2026-12-04).**
+With `0561`-`0563` and `adspkeepgraph=1`, the aggregate client created its
+device (`agg=108`), set `'dOut'` and `'sOut'`, started its IOProc
+(`ioproc -> 0`, `start -> 0`) and the kernel logged `audio node: PCM 256
+frames`; both amplifiers read `SYSST 0x0311` and the tone was heard. The client
+is not in this root: the boot's `mondrianaudio=1` hook spawns
+`/private/var/vm/mondrian-audio-play`, which is absent (errno 2), and its
+AudioQueue on the raw plug-in device is refused anyway. A root that should play
+needs `tools/mondrian-audio-aggregate.c` built and installed at
+`/private/var/vm/mondrian-audio-aggregate` (67 KB, verified with `rf`) and
+started in `hold` mode; the run watcher is one way to start it. While no client
+writes, the keep-graph loop still re-queues the eight periods every ~80 ms (the
+GLINK load noted above) and the idle thread powers the pair down, so it is quiet
+but not idle.
+
 **The CPU frame is the limit on quality, not the route (measured 2026-12-04).**
 The kernel's frames reach the pair and it locks, but the same PCM sounds
 robotic/distorted: the pads are toggled one bit at a time by a busy-wait loop,
@@ -126,17 +154,26 @@ opened as a service port, while this port only registers for the APM; the
 packet needs that registration, not a different body. The CPU frame stays the
 default until a GPR client for the PRM service exists.
 
-**The pair's frame is 32 fs/16-bit I2S, and the DSP endpoint framed 128 BCK
-(measured 2026-12-04).** The live registers say what the profile programs:
-`I2SCTRL1 0x3408` (48 kHz, `I2SBCK 32FS`, `I2SFS 16 bits`, Philips) and
-`I2SCTRL2 0x0010` (I2S mode, right slot 1), so the pair accepts 32 or 64 bit
-clocks per frame and no more. `0547` frames two 32-bit slots on the DSP
-endpoint (64 BCK) and moves the pair to 64 fs/32-bit (`0x34e8`) so both sides
-agree; the CPU fallback frames 64 bits for the same reason. It still does not
-sound: with the graph started and eight silence periods accepted, `SYSST` reads
-`0x0000` - `CLKS` is clear, so the pads carry **no bit clock** - and the
-write-done answers come back instantly, which is what an endpoint without a
-clock does. The LPASS clock vote is therefore mandatory, not optional.
+**The pair's frame is the stock ACF's four-slot TDM4S, and every donor that
+plays uses it (corrected 2026-12-04).** The stock profiles program `I2SCTRL1
+0x34e8` (48 kHz, `I2SBCK 64 fs`, `I2SFS 32 bits`) and `I2SCTRL2 0x3020`
+(`SLOT_NUM` TDM4S, right channel slot 1): four 32-bit slots at 48 kHz. The
+earlier `0x3408`/`0x0010` reading was the start path overwriting those
+registers for the CPU frame, not what the ACF contains. A two-slot I2S frame is
+not what the pair asks for and the DSP refuses it (`apm speaker config`
+status=3); `PARAM_I2S_INTF` belongs to a two-slot I2S sink. The device graph is
+the TDM sink `0x0700100E` configured with `PARAM_TDM_INTF 0x0800101B`
+(four 32-bit slots, the channels in slots 0 and 1), `PARAM_HW_EP_MF`, the frame
+size factor, and the lane mask for SD1/gpio124.
+
+Three AudioReach ports agree. `FoXLinne/UniXNU_marble` (AW88263 on the same
+tertiary TDM pads) frames 4x32 at 96 kHz, votes the PRM core and clock `0x204`
+at 12.288 MHz, starts the graph and starts the amplifiers only afterwards;
+`qiumochen/UniXNU-zizhan` uses the same core-then-clock vote on this SM8475;
+`rootstockos/UniXNU-asteroids` runs 2x32 at 48 kHz because its TFA9873s take
+two slots, with the same vote order and amplifiers after the graph. The port's
+2026-11-27 boot followed the same frame (4x32, `slot_mask 3`, lane 1) and the
+pair played.
 
 **The PRM answers, and refuses the vote (measured 2026-12-04).** The ring's
 receive log carries the reply with the request's own token, so the service is
@@ -165,6 +202,13 @@ two-slot TDM frame and the `PARAM_I2S_INTF` variant both leave
 `apm speaker config` at status=3 (invalid parameter), so what is missing is the
 correct I2S interface encoding (interface index, SD line, word-clock source) for
 this board, not the clock vote.
+
+**The clock vote is not needed with the restored TDM frame (measured
+2026-12-04).** `0561` restores the four-slot TDM endpoint and keeps the ACF's
+TDM4S interface; the device graph then starts with status 0, both pair PLLs lock
+(`0x0011` to `0x0311`) and the HAL's frames reach the speaker. The PRM clock
+request is refused (status=1) in that boot - the graph clocks the pads itself -
+so the vote is a diagnostic, not a precondition.
 
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
