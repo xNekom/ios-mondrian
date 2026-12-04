@@ -98,10 +98,12 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   iOS media volume for that. The UI hook spawns the aggregate client in `hold`
   mode 25 s into SpringBoard (`mondrianaudio=1`), which is what puts iOS's
   `'dOut'`/`'sOut'` on the plug-in; `tools/wsl/install-audio-clients.sh`
-  installs the clients. The CPU-clocked frame still plays as the fallback
-  (`adspnograph=1 adspsoft=1 adspsoftpcm=1`); its gate was
-  `ml_get_timebase()` being used as a frequency: the bit clock ran 39 times too
-  slow until patch `0528` used the ADT's 19.2 MHz.
+  installs the clients. `mondrian-audio-play vol 0.5` sets iOS's media volume
+  to half (`AVSystemController`, category `"Audio/Video"`); the ringer and the
+  amplifier's stock -24 dB are what keep the keyboard click audible. The CPU
+  frame still plays as the fallback (`adspnograph=1 adspsoft=1 adspsoftpcm=1`);
+  its gate was `ml_get_timebase()` being used as a frequency: the bit clock ran
+  39 times too slow until patch `0528` used the ADT's 19.2 MHz.
 
 Current blockers, in order:
 

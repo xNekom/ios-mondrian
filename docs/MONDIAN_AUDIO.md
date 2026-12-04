@@ -125,6 +125,12 @@ it is inaudible. Do not lower the amplifier's fixed gain to make media
 quieter - it mutes system sounds before media. Media volume is iOS's, and the
 ringer volume is the one the keyboard click follows.
 
+**The media volume is set with `vol`, not the amplifier (measured 2026-12-04).**
+`mondrian-audio-play vol 0.5` calls `AVSystemController`'s
+`setVolumeTo:forCategory:` with `"Audio/Video"` and answers `0.50 -> 1 now
+0.50`. The ringer category is separate, so a keyboard click keeps its level
+while media plays at half; the amplifier stays at the stock -24 dB.
+
 **The CPU frame is the limit on quality, not the route (measured 2026-12-04).**
 The kernel's frames reach the pair and it locks, but the same PCM sounds
 robotic/distorted: the pads are toggled one bit at a time by a busy-wait loop,
