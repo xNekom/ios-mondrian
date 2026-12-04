@@ -1,0 +1,43 @@
+xnu 0539: adspnograph=1 keeps the node but leaves the TDM to the CPU
+
+The APM probe configures the DSP TDM sink and drives its pins. The
+CPU-clocked frame cannot share them, and on this unit the amplifier only
+locks to the CPU frame: with the DSP graph the pair reports SYSST
+0x0800 (no PLL), with the CPU frame 0x0011 - the value the port proved
+when the tone was heard. adspnograph=1 skips the probe after SpfReady,
+so /dev/mondrian-audio and GLINK stay up (the HAL still opens the node)
+and adspsoft/adspsoftpcm drive the pins and hand the frames over.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1379,7 +1379,28 @@
+ 				adsp_glink_pkt_len = 0;
+ 			}
+ 			if (adsp_spf.state == SpfReady) {
+-				adsp_apm_probe();
++				/*
++				 * The probe owns the TDM: it configures the DSP's
++				 * sink and drives those pins. The CPU-clocked frame
++				 * cannot share them, and the amplifier only locks
++				 * to the CPU one here (SYSST 0x0011 against the
++				 * DSP's 0x0800), so `adspnograph=1` keeps the node
++				 * and the GLINK up without the graph.
++				 */
++				static int no_graph = -1;
++
++				if (no_graph < 0) {
++					uint32_t v = 0;
++
++					no_graph = (PE_parse_boot_argn(
++					    "adspnograph", &v, sizeof(v)) &&
++					    v != 0) ? 1 : 0;
++				}
++				if (no_graph)
++					adsp_log("graph skipped (adspnograph): "
++					    "the CPU TDM keeps the pins");
++				else
++					adsp_apm_probe();
+ 				break;
+ 			}
+ 		}

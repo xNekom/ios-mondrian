@@ -340,7 +340,7 @@ MONDRIAN = Board(
     cmdline=('debug=0xc serial=0 cpus=8 cpufreq=2 usb=2 keepsyms=1 '
              'rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 '
              'wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 '
-             'wdt=-1 mondrianfb_noconsole=1 mondrianfb_fps=1 '
+             'wdt=-1 mondrianfb_noconsole=1 '
              # The driver's fallback blank: seconds without a present and
              # without a touch, then the panel is switched off with DCS 0x28
              # and the first touch switches it back on. 30 s, measured
@@ -394,7 +394,7 @@ MONDRIAN = Board(
              # mondrian_adsp_start()); without it the plug-in answers
              # "No such file or directory" and drops every frame. Needs
              # /private/var/vm/adsp.mbn on the root (docs/MONDIAN_AUDIO.md).
-             'mondrianadsp=1 mondrianaudioprobe=2 adspkeepgraph=1 '
+             'mondrianadsp=1 mondrianaudioprobe=2 adspnograph=1 adspsoft=1 adspsoftpcm=1 '
              # bluetoothd only evaluates a serial transport when it has a local
              # Bluetooth address, and the address comes from the preference it
              # reads only when this token is in kern.bootargs: without it the
