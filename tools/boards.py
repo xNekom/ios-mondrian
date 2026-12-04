@@ -446,10 +446,9 @@ MONDRIAN = Board(
              # a userdata flash. Without it the boot silently runs the copy the
              # previous boot left there (the existence check cannot tell them
              # apart).
-             'glblob=1 '
-             # 0: no kernel timer resets to fastboot. A reset is a debugging
-             # aid and must be asked for explicitly.
-             'mondrianreset=0'),
+             # No mondrianreset token: the kernel's default is no timer
+             # reset to fastboot, and the boot line is at its ceiling.
+             'glblob=1'),
 )
 
 BOARDS = {b.name: b for b in (SWEET, MONDRIAN)}

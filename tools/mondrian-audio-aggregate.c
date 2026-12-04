@@ -54,7 +54,7 @@ typedef OSStatus (*start_fn)(AudioObjectID, void *);
 typedef OSStatus (*stop_fn)(AudioObjectID, void *);
 typedef OSStatus (*rm_fn)(AudioObjectID, void *);
 
-static uint32_t phase;
+static float phase;
 
 static OSStatus
 ioproc(AudioObjectID dev, const void *now, const void *in, const void *in_time,
@@ -71,7 +71,16 @@ ioproc(AudioObjectID dev, const void *now, const void *in, const void *in_time,
 		uint32_t frames = out->b[i].bytes / 2;
 
 		for (k = 0; k < frames; k++) {
-			p[k] = (((phase++ / 22) & 1) != 0) ? 12000 : -12000;
+			/*
+			 * A sine, not a square: a square at any level is a buzzer
+			 * and says nothing about the path's quality. 1 kHz at -12
+			 * dBFS, one step per output frame at 48 kHz.
+			 */
+			phase += 2 * 3.14159265f * 1000.0f / 48000.0f;
+			if (phase > 6.2831853f) {
+				phase -= 6.2831853f;
+			}
+			p[k] = (int16_t)(28000.0f * __builtin_sinf(phase));
 		}
 	}
 	return 0;
@@ -218,7 +227,7 @@ main(int argc, char **argv)
 		e = start(agg, proc);
 		printf("MONDRIAN AGG: start -> %d\n", (int)e);
 		if (e == 0) {
-			struct timespec ts = { 3, 0 };
+			struct timespec ts = { 30, 0 };
 
 			nanosleep(&ts, NULL);
 			if (stop != NULL) {

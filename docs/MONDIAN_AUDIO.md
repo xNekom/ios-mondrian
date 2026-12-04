@@ -87,6 +87,29 @@ four times and `143360 frames to the kernel, 0 dropped` in 2.98 s. A plain
 `AudioQueue` on the plug-in device still fails (below), so the aggregate is the
 client, and with `'sOut'` on it a system sound should follow the same path.
 
+**The CPU frame is the limit on quality, not the route (measured 2026-12-04).**
+The kernel's frames reach the pair and it locks, but the same PCM sounds
+robotic/distorted: the pads are toggled one bit at a time by a busy-wait loop,
+so the bit clock carries the scheduler's jitter. Shaping WS the way Philips I2S
+wants (`tdm ws 16 1`) makes it slightly better and the pair stays locked
+(`0x0311`), but it does not fix it. Clean audio needs a hardware bit clock: the
+DSP's own TDM sink (the donor `FoXLinne/UniXNU_marble` opens the AudioReach TDM
+device, asks the PRM for the clock and starts the pair after `GRAPH_START`)
+rather than this loop.
+
+**A ringtone never reaches the plug-in (measured 2026-12-04).** With a fresh
+ring, the aggregate set as both `'dOut'` and `'sOut'` (`default -> 0`,
+`sOut -> 0`, `agg=108`) and `Speaker` listed, a ringtone adds **no** `start io`
+and no write: mediaserverd does not open the device the system says is
+default. A lock-screen sound was heard once in an earlier boot, so the path
+works when something opens it; the route layer, not the plug-in, is what is
+missing.
+
+**Do not inject the route into mediaserverd.** `0512` (`mondrianmsguard=1`,
+`tools/mondrian-audio-route.c` as `/private/var/vm/mondrian-msg-guard.dylib`)
+hangs the boot: backboardd never starts (`backboardd(-1)`, 72 processes,
+SpringBoard stuck at "lock step stuck"). The arg is out of `tools/boards.py`.
+
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
 id was not in the published list. `AudioQueueNewOutput` then succeeded and

@@ -1209,18 +1209,37 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 		if (!(wanted >= 44100 && wanted <= MONDRIAN_AUDIO_RATE)) {
 			return kAudioDeviceUnsupportedFormatError;
 		}
+		if (wanted != device_rate) {
+			hal_note("nominal rate %.0f -> %.0f", device_rate,
+			    wanted);
+		}
 		device_rate = wanted;
 		return 0;
 	}
-	/* a stream format: only the one there is */
+	/* A stream format: the layout is ours, the rate is the host's (44100/48000). */
 	if (size != sizeof(AudioStreamBasicDescription)) {
 		return kAudioHardwareBadPropertySizeError;
 	} else {
 		const AudioStreamBasicDescription *wanted = data, format = format_of(object);
+		Boolean layout = wanted->mFormatID == format.mFormatID &&
+		                 wanted->mChannelsPerFrame == format.mChannelsPerFrame &&
+		                 wanted->mBitsPerChannel == format.mBitsPerChannel &&
+		                 (wanted->mFormatFlags & kAudioFormatFlagIsSignedInteger) &&
+		                 wanted->mBytesPerFrame == format.mBytesPerFrame;
 
-		return wanted->mSampleRate == format.mSampleRate && wanted->mFormatID == format.mFormatID &&
-		       wanted->mChannelsPerFrame == format.mChannelsPerFrame && wanted->mBitsPerChannel == format.mBitsPerChannel &&
-		       (wanted->mFormatFlags & kAudioFormatFlagIsSignedInteger) ? 0 : kAudioDeviceUnsupportedFormatError;
+		/*
+		 * The host may program the stream at 44.1 kHz while the nominal rate
+		 * still says 48 kHz (and the other way round). Follow the stream: it
+		 * is the rate the I/O thread will actually see, and the resampler
+		 * has to use it. Refusing the mismatch left a ringtone unable to
+		 * configure the device at all (measured 2026-12-04).
+		 */
+		if (layout && wanted->mSampleRate >= 44100 &&
+		    wanted->mSampleRate <= MONDRIAN_AUDIO_RATE) {
+			device_rate = wanted->mSampleRate;
+			return 0;
+		}
+		return kAudioDeviceUnsupportedFormatError;
 	}
 }
 
@@ -1235,7 +1254,8 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 	pthread_mutex_lock(&io_lock);
 	pthread_mutex_lock(&lock);
 	if (d->running++ == 0) {
-		hal_note("start io %u", (unsigned)object);
+		hal_note("start io %u at %.0f Hz (node %u Hz)",
+		    (unsigned)object, device_rate, (unsigned)MONDRIAN_AUDIO_RATE);
 		__atomic_store_n(&d->anchor, mach_absolute_time(), __ATOMIC_RELEASE);
 		if ((d->object == OBJECT_SPEAKER || d->object == OBJECT_PUFFIN) && !writer_on) {
 			/* no writer runs: nobody else touches the ring or the counters now */

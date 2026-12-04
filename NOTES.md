@@ -274,6 +274,14 @@ replugged, and only a reboot brings it back (measured 2026-12-02). Do not lock
 or sleep the phone in the middle of a measurement; drive the UI with `tap` and
 `swipe`, which do not touch the power state.
 
+**The mediaserverd route injection hangs the boot.** `mondrianmsguard=1`
+(patch `0512`, `tools/mondrian-audio-route.c` pushed as
+`/private/var/vm/mondrian-msg-guard.dylib`) leaves backboardd dead
+(`backboardd(-1)`, 72 processes, "lock step stuck") and only a reflash of the
+image without the arg brings the phone back (measured 2026-12-04). The dylib
+loads (`MONDRIAN AMFI: mondrian-msg-guard.dylib: no XML available`), so the
+damage is in what it does to mediaserverd, not in the injection itself.
+
 **The AW88261 locks at 32 bits/frame; `SYSST` bit 11 is a fault.** With the
 soft frame at 64 bits/frame both parts answer `SYSST 0x0800` for every start
 sequence and `amp start` ends in EIO; `PLLS|CLKS` (`0x11`) is what a locked part
