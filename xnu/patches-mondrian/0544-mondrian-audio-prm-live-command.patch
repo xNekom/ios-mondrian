@@ -1,0 +1,80 @@
+xnu 0544: a live prm command for the clock id
+
+The DSP frame needs the LPASS clock voted, and our PRM request is never
+answered: either the clock id is not the one this ADSP knows or the request is
+routed wrong. Guessing costs a build and a boot per id, so the USB channel gets
+`prm ID [HZ]`, which builds one ar_prm_clock request, sends it and prints the
+answer. The boot path keeps the vote opt-in (`adspvote=1`).
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1085,6 +1085,33 @@
+ }
+ 
+ /*
++ * The USB channel's `prm` command: build one PRM clock request and wait for
++ * its answer, so the clock id can be swept in a single boot. Returns 0 when
++ * the DSP accepted it, -1 on a timeout or a refusal.
++ */
++int
++mondrian_adsp_prm_clock(uint32_t id, uint32_t hz)
++{
++	uint8_t packet[GPR_MAX_PACKET];
++	ArAnswer answer;
++	uint32_t token, length;
++
++	if (adsp_glink_ch == NULL || adsp_glink_ch->up == 0) {
++		adsp_log("prm clock: glink is down");
++		return -1;
++	}
++	token = ++adsp_ar_token;
++	length = ar_prm_clock(packet, (uint32_t)sizeof packet,
++	    ADSP_GLINK_PORT, token, id, hz);
++	if (length == 0) {
++		adsp_log("prm clock 0x%x: the packet did not fit", id);
++		return -1;
++	}
++	adsp_log("prm clock 0x%x at %u Hz", id, hz);
++	return adsp_apm_exchange(packet, length, token, &answer, "prm clock");
++}
++
++/*
+  * adspkeepgraph=1 makes the DSP the frame's owner: the clock is voted, the
+  * pads are muxed to mi2s2 and the worker keeps re-queueing the PCM ring for
+  * the HAL instead of playing the beep self-test and tearing everything down.
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -69,6 +69,7 @@
+ extern void mondrian_audio_soft_stop(void);
+ extern void mondrian_audio_soft_slots(uint32_t bits);
+ extern void mondrian_audio_soft_ws(uint32_t high, uint32_t invert);
++extern int mondrian_adsp_prm_clock(uint32_t id, uint32_t hz);
+ extern void mondrian_audio_soft_clean(uint32_t ms);
+ extern void mondrian_audio_soft_rate(uint32_t khz);
+ extern void mondrian_audio_soft_div(uint32_t ticks);
+@@ -2084,6 +2085,23 @@
+ 		ud_cmd_send(so, to, line, strlen(line));
+ 		return;
+ 	}
++	if (strncmp(cmd, "prm ", 4) == 0) {
++		uint32_t id = 0, hz = 0;
++		int rc;
++
++		p = ud_cmd_num(cmd + 4, &id);
++		if (p != NULL) {
++			(void)ud_cmd_num(p, &hz);
++		}
++		if (hz == 0) {
++			hz = 48000u * 4u * 32u;
++		}
++		rc = mondrian_adsp_prm_clock(id, hz);
++		snprintf(line, sizeof line, "prm 0x%x at %u -> %d\n", id, hz,
++		    rc);
++		ud_cmd_send(so, to, line, strlen(line));
++		return;
++	}
+ 	if (strncmp(cmd, "tdm ws ", 7) == 0) {
+ 		uint32_t high = 0, invert = 0;
+ 
