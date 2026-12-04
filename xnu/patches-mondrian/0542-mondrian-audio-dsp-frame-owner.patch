@@ -1,0 +1,253 @@
+xnu 0542: adspkeepgraph lets the DSP own the TDM frame
+
+The CPU frame is bit-banged, so its bit clock carries scheduler jitter and the
+HAL's PCM sounds robotic. The DSP has the hardware clock, but three things were
+missing for it to drive the pair: the LPASS audio clock was never voted (the
+probe graph ran off whatever it had), the pads were left in GPIO mux instead of
+mi2s2 function 1, and the probe always tore the graph down after its beeps.
+
+With adspkeepgraph=1 the probe now asks the PRM for clock 0x204 at the frame's
+bit clock (48000 x 4 slots x 32 bits) before GRAPH_PREPARE, muxes sck/ws/data0/
+data1 to mi2s2 (8 mA, pull-down on the data pads, as the 2026-11-27 pass used),
+and after the pair starts it keeps re-queueing the PCM ring instead of playing
+the self-test, so /dev/mondrian-audio's frames are what the DSP renders. The
+PRM builder is the donor's ar_prm_clock wire format (ShengAudioReach, BSD-2-
+Clause-Patent): opcode 0x0100100f, param 0x0800102c with count, clock id, rate,
+attribute 1 and root 0, unpadded.
+
+diff --git a/bsd/dev/mondrian_audioreach.h b/bsd/dev/mondrian_audioreach.h
+--- a/bsd/dev/mondrian_audioreach.h
++++ b/bsd/dev/mondrian_audioreach.h
+@@ -11,6 +11,11 @@
+ #include "mondrian_gpr.h"
+ 
+ #define AR_APM_IID 1u
++/* The PRM service: clock and core votes go here, not to the APM. */
++#define AR_PRM_IID 2u
++#define AR_OP_PRM_REQUEST 0x0100100Fu
++#define AR_OP_PRM_RELEASE 0x01001010u
++#define PARAM_HW_CLOCK 0x0800102Cu
+ #define AR_OP_GRAPH_OPEN 0x01001000u
+ #define AR_OP_GRAPH_PREPARE 0x01001001u
+ #define AR_OP_GRAPH_START 0x01001002u
+@@ -87,6 +92,8 @@
+     uint32_t port, uint32_t token, const ArFormat *format);
+ uint32_t ar_config_playback_shmem(uint8_t *out, uint32_t capacity,
+     uint32_t port, uint32_t token, const ArFormat *format);
++uint32_t ar_prm_clock(uint8_t *out, uint32_t capacity, uint32_t port,
++    uint32_t token, uint32_t clock_id, uint32_t hz);
+ uint32_t ar_graph_command(uint8_t *out, uint32_t capacity, uint32_t port,
+     uint32_t token, uint32_t opcode, const uint32_t *sgs, unsigned count);
+ uint32_t ar_map(uint8_t *out, uint32_t capacity, uint32_t port,
+diff --git a/bsd/dev/mondrian_audioreach.c b/bsd/dev/mondrian_audioreach.c
+--- a/bsd/dev/mondrian_audioreach.c
++++ b/bsd/dev/mondrian_audioreach.c
+@@ -134,6 +134,35 @@
+     return finish(&w);
+ }
+ 
++/*
++ * The audio hardware clock (donor ShengAudioReach's ar_prm_clock): a PRM
++ * request with one param block, iid 2, id 0x0800102c, body count, clock id,
++ * and - only when asking - the rate, the couple attribute (1: no) and the
++ * root. The reference client does not pad this block. A zero rate releases
++ * the vote. Ported from qiumochen/UniXNU-zizhan via FoXLinne/UniXNU_marble
++ * (BSD-2-Clause-Patent).
++ */
++uint32_t
++ar_prm_clock(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token,
++    uint32_t clock_id, uint32_t hz)
++{
++    W w;
++    begin(&w, out, capacity, port, AR_PRM_IID, token,
++        hz != 0 ? AR_OP_PRM_REQUEST : AR_OP_PRM_RELEASE);
++    const uint32_t cmd = cmd_payload_start(&w);
++    const uint32_t at = param_begin(&w, AR_PRM_IID, PARAM_HW_CLOCK);
++    put32(&w, 1);
++    put32(&w, clock_id);
++    if (hz != 0) {
++        put32(&w, hz);
++        put32(&w, 1);           /* attribute: do not couple to another clock */
++        put32(&w, 0);           /* root: the default */
++    }
++    set32(&w, at + 8, w.n - at - PARAM_HEADER);
++    cmd_payload_end(&w, cmd);
++    return finish(&w);
++}
++
+ /* The device graph: the TDM endpoint alone, no connections. */
+ uint32_t
+ ar_open_speaker_device(uint8_t *out, uint32_t capacity, uint32_t port,
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1986,6 +1986,40 @@
+ }
+ 
+ /*
++ * The DSP's TDM only reaches the pair when the pads belong to the mi2s2
++ * function instead of the CPU's bit-bang: function 1, 8 mA, and a pull-down on
++ * the data pads, which is what the 2026-11-27 measurement used. The soft frame
++ * muxes them back to GPIO when it starts, so the two paths cannot run at once.
++ */
++void
++mondrian_audio_pads_i2s(int on)
++{
++	uint32_t func = on != 0 ? 1u : AUDIO_TLMM_FUNC_GPIO;
++
++	if (audio_bus.sck == 0 || audio_bus.ws == 0 ||
++	    audio_bus.data0 == 0) {
++		audio_log("pads: the TDM pads are not mapped yet");
++		return;
++	}
++	mondrian_tlmm_write(audio_bus.sck, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(func, AUDIO_TLMM_PULL_NONE,
++	    AUDIO_TLMM_DRIVE_8MA, 1));
++	mondrian_tlmm_write(audio_bus.ws, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(func, AUDIO_TLMM_PULL_NONE,
++	    AUDIO_TLMM_DRIVE_8MA, 1));
++	mondrian_tlmm_write(audio_bus.data0, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(func, AUDIO_TLMM_PULL_DOWN,
++	    AUDIO_TLMM_DRIVE_8MA, 1));
++	if (audio_bus.data1 != 0) {
++		mondrian_tlmm_write(audio_bus.data1, AUDIO_TLMM_CFG,
++		    mondrian_tlmm_cfg(func, AUDIO_TLMM_PULL_DOWN,
++		    AUDIO_TLMM_DRIVE_8MA, 1));
++	}
++	audio_log("pads: mi2s2 %s", on != 0 ? "function" : "gpio");
++	mondrian_log_flush_now();
++}
++
++/*
+  * The vendor driver writes the profile from the DAI's start-up path, i.e. with
+  * the bit clock already running. The probe here prepares the pair with no
+  * clock, so a pair whose PLL will not lock is prepared again once the CPU's
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -70,6 +70,8 @@
+ extern void mondrian_audio_soft_stop(void);
+ extern void mondrian_audio_soft_report(const char *when);
+ extern void mondrian_audio_soft_slots(uint32_t bits);
++extern void mondrian_audio_pads_i2s(int on);
++#define ADSP_PRM_CLOCK 0x204u   /* the donor's audio hardware clock id */
+ extern int mondrian_audio_amp_reprepare(void);
+ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+     uint32_t drive, int output);
+@@ -1082,6 +1084,25 @@
+ 	return 0;
+ }
+ 
++/*
++ * adspkeepgraph=1 makes the DSP the frame's owner: the clock is voted, the
++ * pads are muxed to mi2s2 and the worker keeps re-queueing the PCM ring for
++ * the HAL instead of playing the beep self-test and tearing everything down.
++ */
++static int
++adsp_keep_graph(void)
++{
++	static int keep = -1;
++
++	if (keep < 0) {
++		uint32_t v = 0;
++
++		keep = (PE_parse_boot_argn("adspkeepgraph", &v, sizeof(v)) &&
++		    v != 0) ? 1 : 0;
++	}
++	return keep;
++}
++
+ static void
+ adsp_apm_probe(void)
+ {
+@@ -1095,7 +1116,7 @@
+ 	ppnum_t pn;
+ 	uint64_t pcm_iova = 0;
+ 	int opened = 0, mapped = 0, started = 0;
+-	int amps = 0, amp_error;
++	int amps = 0, amp_error, clock_voted = 0;
+ 
+ 	/*
+ 	 * The donor's order: open the device graph and configure the
+@@ -1201,6 +1222,32 @@
+ 	/* The pair is prepared but no bit clock exists yet. */
+ 	mondrian_audio_amp_diag("no clocks");
+ 
++	if (adsp_keep_graph()) {
++		int voted = 0;
++
++		/*
++		 * The LPASS drives the pads only when the audio core is voted
++		 * on. The donor asks the PRM for clock 0x204 at the frame's bit
++		 * clock (rate x slots x bits) before the graph is prepared, and
++		 * releases it when the output stops.
++		 */
++		token = ++adsp_ar_token;
++		length = ar_prm_clock(packet, (uint32_t)sizeof packet,
++		    ADSP_GLINK_PORT, token, ADSP_PRM_CLOCK,
++		    format.rate * 4u * 32u);
++		if (length != 0 && adsp_apm_exchange(packet, length, token,
++		    &answer, "prm clock") == 0) {
++			voted = 1;
++			adsp_log("prm clock 0x%x at %u Hz", ADSP_PRM_CLOCK,
++			    format.rate * 4u * 32u);
++		} else {
++			adsp_log("prm clock request failed; the frame may not "
++			    "clock the pair");
++		}
++		clock_voted = voted;
++		mondrian_audio_pads_i2s(1);
++	}
++
+ 	for (unsigned i = 0; i < graph_sg_count; i++) {
+ 		token = ++adsp_ar_token;
+ 		length = ar_graph_command(packet, (uint32_t)sizeof packet,
+@@ -1239,6 +1286,25 @@
+ 	}
+ 	mondrian_audio_amp_diag("clocks only");
+ 
++	if (adsp_keep_graph()) {
++		/*
++		 * From here the DSP is the consumer: the HAL rewrites the PCM
++		 * ring through /dev/mondrian-audio and each pass here hands the
++		 * eight periods back, so the frames the client writes are the
++		 * ones the pair renders.
++		 */
++		adsp_log("dsp frame: rendering the hal ring%s",
++		    amps ? "" : " (the pair is muted)");
++		mondrian_log_flush_now();
++		for (;;) {
++			if (adsp_queue_ring(packet, handle, pcm_iova,
++			    "render", 0, &answer) != 0) {
++				adsp_log("render pass failed");
++				break;
++			}
++		}
++	}
++
+ 	/*
+ 	 * Queue the whole ring twice: silence first, then the tone. Every write
+ 	 * names its own offset, so the completion addresses must differ per
+@@ -1282,19 +1348,9 @@
+ 	 * open, the TDM clocking and the AW88261 pair unmuted, so the HAL's
+ 	 * periods are the ones the DSP renders.
+ 	 */
+-	{
+-		static int keep = -1;
+-
+-		if (keep < 0) {
+-			uint32_t v = 0;
+-
+-			keep = (PE_parse_boot_argn("adspkeepgraph", &v,
+-			    sizeof(v)) && v != 0) ? 1 : 0;
+-		}
+-		if (keep) {
+-			adsp_log("graph kept running (amp up, ring drained by the DSP)");
+-			return;
+-		}
++	if (adsp_keep_graph()) {
++		adsp_log("graph kept running (the dsp drains the hal ring)");
++		return;
+ 	}
+ 	if (amps) {
+ 		mondrian_audio_amp_stop();
