@@ -1,0 +1,19 @@
+xnu 0558: the I2S endpoint uses SD line 1
+
+pm speaker config answered status=3 with the I2S interface parameter, which
+names the data line in the donor's enum as I2S_SD1 = 2 (the value 1 is the
+secondary interface index, not a line). The parameter now asks for the
+tertiary interface's SD line 1 with an internal word clock.
+
+diff --git a/bsd/dev/mondrian_audioreach.c b/bsd/dev/mondrian_audioreach.c
+--- a/bsd/dev/mondrian_audioreach.c
++++ b/bsd/dev/mondrian_audioreach.c
+@@ -252,7 +252,7 @@
+      */
+     uint32_t at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_I2S_INTF);
+     put32(&w, AR_LPAIF); put32(&w, AR_I2S_TERTIARY);
+-    put16(&w, 1); put16(&w, 1);
++    put16(&w, 2); put16(&w, 1);   /* SD line 1, internal word clock */
+     param_end(&w, at);
+     at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_LANE);
+     put16(&w, 2); put16(&w, 0);

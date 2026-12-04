@@ -1,0 +1,77 @@
+xnu 0555: vote the PRM clock after GRAPH_START
+
+On this firmware the vote before GRAPH_PREPARE makes GRAPH_START answer
+status=1; without the vote the same two subgraphs start with status=0. The
+vote therefore moves to right after the starts, where it can give the endpoint
+its MCLK without standing in the graph's way, and the pads stay muxed to mi2s2.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1335,6 +1335,37 @@
+ 	/* The pair is prepared but no bit clock exists yet. */
+ 	mondrian_audio_amp_diag("no clocks");
+ 
++
++
++	for (unsigned i = 0; i < graph_sg_count; i++) {
++		token = ++adsp_ar_token;
++		length = ar_graph_command(packet, (uint32_t)sizeof packet,
++		    ADSP_GLINK_PORT, token, AR_OP_GRAPH_PREPARE,
++		    &graph_sgs[i], 1);
++		if (length == 0 || adsp_apm_exchange(packet, length, token,
++		    &answer, "prepare graph") != 0) {
++			goto out;
++		}
++	}
++
++	for (unsigned i = 0; i < graph_sg_count; i++) {
++		token = ++adsp_ar_token;
++		length = ar_graph_command(packet, (uint32_t)sizeof packet,
++		    ADSP_GLINK_PORT, token, AR_OP_GRAPH_START,
++		    &graph_sgs[i], 1);
++		if (length == 0 || adsp_apm_exchange(packet, length, token,
++		    &answer, "start graph") != 0) {
++			goto out;
++		}
++	}
++	started = 1;
++
++	/*
++	 * The clock vote goes after the graphs are started: on this firmware a
++	 * vote before GRAPH_PREPARE makes GRAPH_START answer status=1 (measured
++	 * 2026-12-04), while the graph starts cleanly without it and then has
++	 * nothing to clock the pads with.
++	 */
+ 	if (adsp_keep_graph()) {
+ 		int voted = 0, want_vote = 0;
+ 
+@@ -1385,28 +1416,6 @@
+ 	}
+ vote_done:
+ 
+-	for (unsigned i = 0; i < graph_sg_count; i++) {
+-		token = ++adsp_ar_token;
+-		length = ar_graph_command(packet, (uint32_t)sizeof packet,
+-		    ADSP_GLINK_PORT, token, AR_OP_GRAPH_PREPARE,
+-		    &graph_sgs[i], 1);
+-		if (length == 0 || adsp_apm_exchange(packet, length, token,
+-		    &answer, "prepare graph") != 0) {
+-			goto out;
+-		}
+-	}
+-
+-	for (unsigned i = 0; i < graph_sg_count; i++) {
+-		token = ++adsp_ar_token;
+-		length = ar_graph_command(packet, (uint32_t)sizeof packet,
+-		    ADSP_GLINK_PORT, token, AR_OP_GRAPH_START,
+-		    &graph_sgs[i], 1);
+-		if (length == 0 || adsp_apm_exchange(packet, length, token,
+-		    &answer, "start graph") != 0) {
+-			goto out;
+-		}
+-	}
+-	started = 1;
+ 
+ 	/*
+ 	 * The endpoint only clocks the pads once it has periods to render:

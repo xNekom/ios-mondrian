@@ -1,0 +1,65 @@
+xnu 0554: the endpoint frames 2 x 16 bits (32 BCK), the pair's own profile
+
+With the clock voted, GRAPH_START answers status=1 for a two-slot 32-bit frame
+(64 BCK), so the endpoint does not accept it. The pair's profile is 32 fs / 16
+bits (I2SCTRL1 0x3408), i.e. two 16-bit slots, which is also the width the
+vendor profile names; the endpoint is configured for that and the 64 fs/32-bit
+override is dropped. The CPU fallback frames 32 bits again.
+
+diff --git a/bsd/dev/mondrian_audioreach.c b/bsd/dev/mondrian_audioreach.c
+--- a/bsd/dev/mondrian_audioreach.c
++++ b/bsd/dev/mondrian_audioreach.c
+@@ -253,7 +253,7 @@
+      * frame its PLL cannot lock to. With two 32-bit slots the frame is 64 BCK
+      * and the pair is programmed for exactly that (see mondrian_audio_probe).
+      */
+-    put16(&w, 2); put16(&w, 32);
++    put16(&w, 2); put16(&w, 16);
+     /*
+      * One-slot sync pulse, not inverted. The duty of WS is then exactly
+      * 1/nslots, which is the only frame-width measurement this sampler can
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1085,11 +1085,6 @@
+ 	    &why) != 0) {
+ 		return EIO;
+ 	}
+-	/* The DSP frame is 64 BCK: program the pair for it before the PLL. */
+-	if (audio_amp_write(&audio_bus, a, 0x06,
+-	    AUDIO_AW_I2SCTRL1_64FS_32BIT, &why) != 0) {
+-		return EIO;
+-	}
+ 	for (tries = 0; tries < AUDIO_AW_STATUS_TRIES; tries++) {
+ 		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
+ 		    &status, &why) != 0) {
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -2570,7 +2570,7 @@
+ 				/* 32 bits/frame is what the pair locks to (0x0211, 64 reads 0x0800). */
+ 				/* 64 bits/frame: two 32-bit slots, what the pair is
+ 			 * programmed for. */
+-			mondrian_audio_soft_slots(64);
++			mondrian_audio_soft_slots(32);
+ 				delay(100000);
+ 				mondrian_audio_soft_report("clock only");
+ 				rc2 = mondrian_audio_amp_start();
+@@ -2588,7 +2588,7 @@
+ 				}
+ 				if (rc2 != 0) {
+ 					/* Try the wider frame instead. */
+-					mondrian_audio_soft_slots(64);
++					mondrian_audio_soft_slots(32);
+ 					delay(50000);
+ 					(void)mondrian_audio_amp_reprepare();
+ 					delay(20000);
+@@ -2702,7 +2702,7 @@
+ 
+ 		adsp_log("adspsoft: CPU-clocked TDM (dsp up) -> %d", rc2);
+ 		if (rc2 == 0) {
+-			mondrian_audio_soft_slots(64);
++			mondrian_audio_soft_slots(32);
+ 			delay(100000);
+ 			rc2 = mondrian_audio_amp_start();
+ 			adsp_log("adspsoft: amp start -> %d", rc2);

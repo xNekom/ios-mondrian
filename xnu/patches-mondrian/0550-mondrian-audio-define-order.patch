@@ -1,0 +1,36 @@
+xnu 0550: the 64 fs define goes above its use
+
+0547 added the constant next to the amplifier profile, after the start path that
+uses it, which is a compile error in C. The definition moves up with the other
+amplifier registers.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -74,6 +74,9 @@
+ #define AUDIO_AW88261_SYSINTM		0x03
+ #define AUDIO_AW88261_SYSCTRL		0x04
+ #define AUDIO_AW88261_SYSCTRL2		0x05
++
++/* 48 kHz, 64 fs, 32-bit words, Philips: the frame the DSP endpoint sends. */
++#define AUDIO_AW_I2SCTRL1_64FS_32BIT	0x34e8u
+ #define AUDIO_AW88261_I2SCTRL3		0x08
+ #define AUDIO_AW88261_DACST		0x20
+ #define AUDIO_AW88261_DBGCTRL		0x14
+@@ -1991,16 +1994,6 @@
+ }
+ 
+ /*
+- * The pair's profile programs I2SCTRL1 for 32 fs / 16-bit (0x3408). The DSP
+- * endpoint frames two 32-bit slots, i.e. 64 BCK per frame, so the pair is
+- * moved to 64 fs / 32-bit before it starts: I2SSR 48k (8), I2SBCK 64 fs (2),
+- * I2SFS 32 bits (3), I2SMOD Philips (0), keeping the profile's reserved bits.
+- * The CPU fallback frames 64 bits too (soft_slots(64)), so both paths and the
+- * pair agree on the frame.
+- */
+-#define AUDIO_AW_I2SCTRL1_64FS_32BIT	0x34e8u
+-
+-/*
+  * The DSP's TDM only reaches the pair when the pads belong to the mi2s2
+  * function instead of the CPU's bit-bang: function 1, 8 mA, and a pull-down on
+  * the data pads, which is what the 2026-11-27 measurement used. The soft frame

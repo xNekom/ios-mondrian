@@ -1,0 +1,41 @@
+xnu 0553: the PRM clock is the MCLK at 256 fs
+
+With the LPASS core voted, clock 0x204 at 12.288 MHz answers status 0 while the
+frame's own bit clock (48000 x 2 slots x 32 bits = 6.144 MHz) is refused and
+left GRAPH_START at status=1. The vote asks for 256 fs, the standard MCLK
+multiple at 48 kHz.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1352,9 +1352,10 @@
+ 		}
+ 		/*
+ 		 * The LPASS drives the pads only when the audio core is voted
+-		 * on. The donor asks the PRM for clock 0x204 at the frame's bit
+-		 * clock (rate x slots x bits) before the graph is prepared, and
+-		 * releases it when the output stops.
++		 * on and its master clock is requested. The rate is the MCLK,
++		 * 256 fs (12.288 MHz at 48 kHz): 0x204 at that rate answers
++		 * status 0, while the frame's own bit clock (6.144 MHz) is
++		 * refused (measured 2026-12-04).
+ 		 */
+ 		token = ++adsp_ar_token;
+ 		length = ar_prm_vote(packet, (uint32_t)sizeof packet,
+@@ -1367,14 +1368,14 @@
+ 		token = ++adsp_ar_token;
+ 		length = ar_prm_clock(packet, (uint32_t)sizeof packet,
+ 		    AR_PRM_IID, token, ADSP_PRM_CLOCK,
+-		    format.rate * 4u * 32u);
++		    format.rate * 256u);
+ 		if (length != 0 &&
+ 		    adsp_apm_send_token(packet, length, token, "prm clock") == 0 &&
+ 		    adsp_apm_await(token, ArPrmDone, &answer, "prm clock") == 0) {
+ 			adsp_log("prm clock -> status=%u", answer.status);
+ 			voted = answer.status == 0;
+ 			adsp_log("prm clock 0x%x at %u Hz", ADSP_PRM_CLOCK,
+-			    format.rate * 4u * 32u);
++			    format.rate * 256u);
+ 		} else {
+ 			adsp_log("prm clock request failed; the frame may not "
+ 			    "clock the pair");

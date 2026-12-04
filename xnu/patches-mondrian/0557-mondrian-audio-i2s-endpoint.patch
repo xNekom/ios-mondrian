@@ -1,0 +1,66 @@
+xnu 0557: the endpoint is I2S, not TDM
+
+The DSP only accepts the device graph with the TDM parameter when it frames
+four 32-bit slots (128 BCK), which the AW88261 cannot lock to, and it refuses
+two-slot TDM frames with GRAPH_START status=1. The sink is a plain two-channel
+I2S endpoint, which is what the pair's profile asks for; the config now uses
+PARAM_I2S_INTF (LPAIF, tertiary interface, SD line 1, internal word clock) as
+the donor's I2S speaker path does, and the pair stays on its own profile.
+
+diff --git a/bsd/dev/mondrian_audioreach.c b/bsd/dev/mondrian_audioreach.c
+--- a/bsd/dev/mondrian_audioreach.c
++++ b/bsd/dev/mondrian_audioreach.c
+@@ -243,24 +243,16 @@
+      * two-slot frame) means the endpoint is still running its defaults and
+      * the whole config command is being ignored.
+      */
+-    uint32_t at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_INTF);
+-    put32(&w, AR_LPAIF); put32(&w, AR_I2S_TERTIARY);
+-    put16(&w, 1); put16(&w, 0);
+-    /*
+-     * Four slots of 16 bits: the DSP refuses a two-slot frame (GRAPH_START
+-     * answers status=1) and the pair's vendor profile is TDM4S with the
+-     * channels in slots 0 and 2 (I2SCTRL2 0x3020), so the frame is 64 BCK with
+-     * the active slots masked 0b0101.
+-     */
+-    put32(&w, 5);
+-    put16(&w, 4); put16(&w, 16);
+     /*
+-     * One-slot sync pulse, not inverted. The duty of WS is then exactly
+-     * 1/nslots, which is the only frame-width measurement this sampler can
+-     * resolve: 25 % proves four slots reached the interface, 50 % means the
+-     * endpoint kept a two-slot frame and split it into quarters itself.
++     * The sink is a plain I2S endpoint, not a TDM one: the pair's profile is
++     * 32 fs / 16 bits / Philips and it rejects a TDM frame with GRAPH_START
++     * status=1 (four 32-bit slots are 128 BCK, more than its PLL takes). The
++     * I2S interface parameter is the one the donor's sheng speaker path uses:
++     * LPAIF, the interface index, the SD line and an internal word clock.
+      */
+-    put16(&w, 2); put16(&w, 0); put16(&w, 1); put16(&w, 0);
++    uint32_t at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_I2S_INTF);
++    put32(&w, AR_LPAIF); put32(&w, AR_I2S_TERTIARY);
++    put16(&w, 1); put16(&w, 1);
+     param_end(&w, at);
+     at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_LANE);
+     put16(&w, 2); put16(&w, 0);
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1085,17 +1085,6 @@
+ 	    &why) != 0) {
+ 		return EIO;
+ 	}
+-	/*
+-	 * The DSP frames four 16-bit slots at 64 BCK, so the pair is TDM4S with
+-	 * the channels in slots 0 and 2 and its own 64 fs bit clock; the vendor
+-	 * profile for this board is exactly that (I2SCTRL2 0x3020).
+-	 */
+-	if (audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1, 0x3428,
+-	    &why) != 0 ||
+-	    audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL2, 0x3020,
+-	    &why) != 0) {
+-		return EIO;
+-	}
+ 	for (tries = 0; tries < AUDIO_AW_STATUS_TRIES; tries++) {
+ 		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
+ 		    &status, &why) != 0) {

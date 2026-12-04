@@ -1,0 +1,163 @@
+xnu 0549: vote the lpass core before the clock, the donor's prm order
+
+The donor exposes two PRM calls: ar_prm_vote() for a hardware block (1 = LPASS
+core macros, 2 = digital codec) and ar_prm_clock() for a clock. This port only
+sent the clock, and the PRM answered status=1 for every id and rate tried. The
+core vote now goes first, and the clock id becomes the donor header's
+AR_CLK_TX_CORE_MCLK 0x30c ("PRM clock ids, not the device tree indices; 57 was
+refused"). `tdm prmcore BLOCK [ON] [PORT]` sends a vote live, so the pair can be
+tried in one boot with the DSP worker idle.
+
+diff --git a/bsd/dev/mondrian_audioreach.h b/bsd/dev/mondrian_audioreach.h
+--- a/bsd/dev/mondrian_audioreach.h
++++ b/bsd/dev/mondrian_audioreach.h
+@@ -16,6 +16,9 @@
+ #define AR_OP_PRM_REQUEST 0x0100100Fu
+ #define AR_OP_PRM_RELEASE 0x01001010u
+ #define PARAM_HW_CLOCK 0x0800102Cu
++#define PARAM_HW_CORE 0x08001032u
++#define AR_HW_MACRO 1u          /* the LPASS core macros */
++#define AR_HW_DCODEC 2u         /* the digital codec block */
+ #define AR_OP_GRAPH_OPEN 0x01001000u
+ #define AR_OP_GRAPH_PREPARE 0x01001001u
+ #define AR_OP_GRAPH_START 0x01001002u
+@@ -94,6 +97,8 @@
+     uint32_t port, uint32_t token, const ArFormat *format);
+ uint32_t ar_prm_clock(uint8_t *out, uint32_t capacity, uint32_t port,
+     uint32_t token, uint32_t clock_id, uint32_t hz);
++uint32_t ar_prm_vote(uint8_t *out, uint32_t capacity, uint32_t port,
++    uint32_t token, uint32_t block, int enable);
+ uint32_t ar_graph_command(uint8_t *out, uint32_t capacity, uint32_t port,
+     uint32_t token, uint32_t opcode, const uint32_t *sgs, unsigned count);
+ uint32_t ar_map(uint8_t *out, uint32_t capacity, uint32_t port,
+diff --git a/bsd/dev/mondrian_audioreach.c b/bsd/dev/mondrian_audioreach.c
+--- a/bsd/dev/mondrian_audioreach.c
++++ b/bsd/dev/mondrian_audioreach.c
+@@ -135,6 +135,27 @@
+ }
+ 
+ /*
++ * The hardware core vote (donor ShengAudioReach's ar_prm_vote): the PRM only
++ * accepts a clock once the block it belongs to is voted on. One param, id
++ * 0x08001032, body = the block (1 LPASS core macros, 2 digital codec), no
++ * padding.
++ */
++uint32_t
++ar_prm_vote(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token,
++    uint32_t block, int enable)
++{
++    W w;
++    begin(&w, out, capacity, port, AR_PRM_IID, token,
++        enable ? AR_OP_PRM_REQUEST : AR_OP_PRM_RELEASE);
++    const uint32_t cmd = cmd_payload_start(&w);
++    const uint32_t at = param_begin(&w, AR_PRM_IID, PARAM_HW_CORE);
++    put32(&w, block);
++    set32(&w, at + 8, w.n - at - PARAM_HEADER);
++    cmd_payload_end(&w, cmd);
++    return finish(&w);
++}
++
++/*
+  * The audio hardware clock (donor ShengAudioReach's ar_prm_clock): a PRM
+  * request with one param block, iid 2, id 0x0800102c, body count, clock id,
+  * and - only when asking - the rate, the couple attribute (1: no) and the
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -71,7 +71,11 @@
+ extern void mondrian_audio_soft_report(const char *when);
+ extern void mondrian_audio_soft_slots(uint32_t bits);
+ extern void mondrian_audio_pads_i2s(int on);
+-#define ADSP_PRM_CLOCK 0x204u   /* the donor's audio hardware clock id */
++/*
++ * The donor's PRM clock id for a transmit core master clock. Its header is
++ * explicit that these are PRM ids, not device tree indices (57 was refused).
++ */
++#define ADSP_PRM_CLOCK 0x30cu
+ extern int mondrian_audio_amp_reprepare(void);
+ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+     uint32_t drive, int output);
+@@ -1090,6 +1094,33 @@
+  * the DSP accepted it, -1 on a timeout or a refusal.
+  */
+ int
++mondrian_adsp_prm_vote(uint32_t block, int enable, uint32_t port)
++{
++	uint8_t packet[GPR_MAX_PACKET];
++	ArAnswer answer;
++	uint32_t token, length;
++
++	if (port == 0) {
++		port = AR_PRM_IID;
++	}
++	if (adsp_glink_ch == NULL || adsp_glink_ch->up == 0) {
++		adsp_log("prm vote: glink is down");
++		return -1;
++	}
++	token = ++adsp_ar_token;
++	length = ar_prm_vote(packet, (uint32_t)sizeof packet, port, token,
++	    block, enable);
++	if (length == 0 ||
++	    adsp_apm_send_token(packet, length, token, "prm vote") != 0 ||
++	    adsp_apm_await(token, ArPrmDone, &answer, "prm vote") != 0) {
++		return -1;
++	}
++	adsp_log("prm block %u %s -> status=%u", block,
++	    enable ? "on" : "off", answer.status);
++	return answer.status == 0 ? 0 : -1;
++}
++
++int
+ mondrian_adsp_prm_clock(uint32_t id, uint32_t hz, uint32_t port)
+ {
+ 	uint8_t packet[GPR_MAX_PACKET];
+@@ -1285,6 +1316,14 @@
+ 		 * releases it when the output stops.
+ 		 */
+ 		token = ++adsp_ar_token;
++		length = ar_prm_vote(packet, (uint32_t)sizeof packet,
++		    AR_PRM_IID, token, AR_HW_MACRO, 1);
++		if (length != 0 &&
++		    adsp_apm_send_token(packet, length, token, "prm core") == 0 &&
++		    adsp_apm_await(token, ArPrmDone, &answer, "prm core") == 0) {
++			adsp_log("prm core vote -> status=%u", answer.status);
++		}
++		token = ++adsp_ar_token;
+ 		length = ar_prm_clock(packet, (uint32_t)sizeof packet,
+ 		    AR_PRM_IID, token, ADSP_PRM_CLOCK,
+ 		    format.rate * 4u * 32u);
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -70,6 +70,7 @@
+ extern void mondrian_audio_soft_slots(uint32_t bits);
+ extern void mondrian_audio_soft_ws(uint32_t high, uint32_t invert);
+ extern int mondrian_adsp_prm_clock(uint32_t id, uint32_t hz, uint32_t port);
++extern int mondrian_adsp_prm_vote(uint32_t block, int enable, uint32_t port);
+ extern void mondrian_audio_soft_clean(uint32_t ms);
+ extern void mondrian_audio_soft_rate(uint32_t khz);
+ extern void mondrian_audio_soft_div(uint32_t ticks);
+@@ -2085,6 +2086,23 @@
+ 		ud_cmd_send(so, to, line, strlen(line));
+ 		return;
+ 	}
++	if (strncmp(cmd, "tdm prmcore ", 12) == 0) {
++		uint32_t block = 0, on = 1, port = 0;
++		int rc;
++
++		p = ud_cmd_num(cmd + 12, &block);
++		if (p != NULL) {
++			p = ud_cmd_num(p, &on);
++		}
++		if (p != NULL) {
++			(void)ud_cmd_num(p, &port);
++		}
++		rc = mondrian_adsp_prm_vote(block, on != 0, port);
++		snprintf(line, sizeof line, "tdm prmcore %u %u -> %d\n", block,
++		    on, rc);
++		ud_cmd_send(so, to, line, strlen(line));
++		return;
++	}
+ 	if (strncmp(cmd, "tdm prm ", 8) == 0) {
+ 		uint32_t id = 0, hz = 0, port = 0;
+ 		int rc;

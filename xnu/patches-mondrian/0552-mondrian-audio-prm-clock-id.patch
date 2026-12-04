@@ -1,0 +1,26 @@
+xnu 0552: the PRM clock id this firmware accepts is 0x204
+
+With the core voted, `tdm prm` answers status 0 for 0x204, 0x300 and 0x301 at
+12.288 MHz and refuses 0x30c/0x307, so the donor header's constants are for
+another family while its call site (MarbleAudio.cpp) already passes 0x204. The
+boot vote uses 0x204 at the frame's bit clock.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -72,10 +72,12 @@
+ extern void mondrian_audio_soft_slots(uint32_t bits);
+ extern void mondrian_audio_pads_i2s(int on);
+ /*
+- * The donor's PRM clock id for a transmit core master clock. Its header is
+- * explicit that these are PRM ids, not device tree indices (57 was refused).
++ * The clock id this firmware accepts, measured 2026-12-04 with the LPASS core
++ * voted: 0x204, 0x300 and 0x301 answer status 0 at 12.288 MHz, while the
++ * donor header's 0x30c/0x307 are refused. The donor's own call site
++ * (MarbleAudio.cpp) also passes 0x204.
+  */
+-#define ADSP_PRM_CLOCK 0x30cu
++#define ADSP_PRM_CLOCK 0x204u
+ extern int mondrian_audio_amp_reprepare(void);
+ extern uint32_t mondrian_tlmm_cfg(uint32_t function, uint32_t pull,
+     uint32_t drive, int output);

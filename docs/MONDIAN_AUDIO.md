@@ -150,6 +150,22 @@ that the kept-graph render loop saturates GLINK (`apm prm clock send failed`
 while it runs), so any further vote work belongs on the CPU-path boot, with the
 DSP worker idle.
 
+**The PRM is usable: core vote, then clock 0x204 at 256 fs (measured
+2026-12-04).** The two-part donor sequence works on this ADSP. `tdm prmcore 1 1`
+(`PARAM_HW_CORE 0x08001032`, block 1 = LPASS core macros) answers **status 0**,
+and with the core on, `tdm prm` accepts **0x204** (and 0x300/0x301) at
+**12.288 MHz** = 256 fs while 0x30c/0x307 and the frame's own bit clock are
+refused. Two details cost boots: the answer is `ArPrmDone`, not a basic result
+(`0548`), and a vote placed before `GRAPH_PREPARE` makes `GRAPH_START` answer
+status=1, so the vote goes **after** the two starts (`0555`). That leaves the
+endpoint itself: with the vote in place the pair still reports no clock, and the
+device graph only started with the original TDM parameter, which frames four
+32-bit slots (128 BCK) - more than the pair's PLL takes (32 or 64 fs). A
+two-slot TDM frame and the `PARAM_I2S_INTF` variant both leave
+`apm speaker config` at status=3 (invalid parameter), so what is missing is the
+correct I2S interface encoding (interface index, SD line, word-clock source) for
+this board, not the clock vote.
+
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
 id was not in the published list. `AudioQueueNewOutput` then succeeded and

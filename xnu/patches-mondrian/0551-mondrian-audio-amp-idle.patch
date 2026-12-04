@@ -1,0 +1,86 @@
+xnu 0551: the pair lives only while audio is expected
+
+A powered AW88261 that is not playing is audible: its boost converter keeps
+switching even with the DAC muted (`SYSCTRL 0x33c0` still hissed, measured
+2026-12-04), and the pair used to stay up from the boot. The node's open starts
+it (CoreAudio opens before the first buffer, so the I2C start hides behind the
+client's start-up) and a small thread powers it down 800 ms after the last
+write or close.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -586,6 +586,7 @@
+ static uint32_t adsp_ar_ready;
+ static uint32_t adsp_ar_token = 0x1000u;
+ static uint32_t adsp_ar_write;
++static uint64_t adsp_last_audio_ms;     /* the last open/write/close */
+ static vm_offset_t adsp_pcm_va;
+ static uint64_t adsp_pcm_pa;
+ 
+@@ -857,6 +858,14 @@
+ 	mas_write_calls = mas_peak_in = 0;
+ 	mas_state = 2;
+ 	lck_mtx_unlock(mas_lock);
++	/*
++	 * CoreAudio opens before the first buffer; starting here hides the
++	 * bit-banged I2C start behind the client's own start-up.
++	 */
++	adsp_last_audio_ms = adsp_now_ms();
++	if (mondrian_audio_amp_start() != 0) {
++		adsp_log("node open: the pair did not start");
++	}
+ 	adsp_log("audio node opened");
+ 	return 0;
+ }
+@@ -868,6 +877,7 @@
+ 	lck_mtx_lock(mas_lock);
+ 	mas_state = 1;
+ 	lck_mtx_unlock(mas_lock);
++	adsp_last_audio_ms = adsp_now_ms();
+ 	adsp_log("audio node closed");
+ 	return 0;
+ }
+@@ -1005,6 +1015,27 @@
+ 	.d_strategy = eno_strat, .d_type = 0,
+ };
+ 
++/*
++ * A powered AW88261 that is not playing is audible: its boost converter keeps
++ * switching even with the DAC muted (`SYSCTRL 0x33c0` still hissed, measured
++ * 2026-12-04). So the pair is started when a client opens the node and powered
++ * down shortly after the last write or close.
++ */
++#define ADSP_AMP_IDLE_MS	800u
++static void
++adsp_amp_idle_thread(void *arg __unused, wait_result_t wr __unused)
++{
++	for (;;) {
++		delay(500000);          /* 0.5 s */
++		if (adsp_last_audio_ms != 0 &&
++		    adsp_now_ms() - adsp_last_audio_ms > ADSP_AMP_IDLE_MS) {
++			mondrian_audio_amp_stop();
++		}
++	}
++	(void)wr;
++	thread_terminate(current_thread());
++}
++
+ static void
+ mondrian_audio_dev_init(void)
+ {
+@@ -1028,6 +1059,14 @@
+ 	}
+ 	adsp_log("audio node /dev/%s major %d", MONDRIAN_AUDIO_DEVICE,
+ 	    mas_major);
++	{
++		thread_t idle = NULL;
++
++		if (kernel_thread_start(adsp_amp_idle_thread, NULL, &idle) ==
++		    KERN_SUCCESS) {
++			thread_deallocate(idle);
++		}
++	}
+ }
+ 
+ static void
