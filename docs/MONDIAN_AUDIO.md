@@ -6,12 +6,13 @@ config` status=0 and both `start graph` status=0), the AW88261 pair locks to
 the DSP's TDM frame (`SYSST 0x0011`, then `0x0311` once the power stage is up)
 at both 0x34 and 0x35, and an aggregate IOProc's PCM reaches
 `/dev/mondrian-audio` (`audio node: PCM 256 frames`) and is heard on the
-speaker. The frame is the stock ACF's four-slot TDM4S (4x32, slots 0/1, lane
-SD1/gpio124), and the PRM clock vote is refused (status=1) with it and is not
-needed: the graph clocks the line itself. `0561`-`0563` restore that endpoint
-after a two-slot I2S detour (`apm speaker config` status=3), keep the ACF's
-interface registers and restart the pair on the first HAL write after the idle
-power-down.
+speaker at the amplifier's -30 dB start level (half the amplitude of the
+earlier -24 dB). The frame is the stock ACF's four-slot TDM4S (4x32, slots 0/1,
+lane SD1/gpio124), and the PRM clock vote is refused (status=1) with it and is
+not needed: the graph clocks the line itself. `0561`-`0564` restore that
+endpoint after a two-slot I2S detour (`apm speaker config` status=3), keep the
+ACF's interface registers, restart the pair on the first HAL write after the
+idle power-down, and start 6 dB lower.
 
 **The CPU path also plays, without the DSP (measured 2026-12-02).** The CPU
 clocks the TDM line and drives the AW88261 pair directly: `amp start 0`,
@@ -101,19 +102,21 @@ four times and `143360 frames to the kernel, 0 dropped` in 2.98 s. A plain
 client, and with `'sOut'` on it a system sound should follow the same path.
 
 **The aggregate reaches the speaker on the DSP path (measured 2026-12-04).**
-With `0561`-`0563` and `adspkeepgraph=1`, the aggregate client created its
+With `0561`-`0564` and `adspkeepgraph=1`, the aggregate client created its
 device (`agg=108`), set `'dOut'` and `'sOut'`, started its IOProc
 (`ioproc -> 0`, `start -> 0`) and the kernel logged `audio node: PCM 256
 frames`; both amplifiers read `SYSST 0x0311` and the tone was heard. The client
-is not in this root: the boot's `mondrianaudio=1` hook spawns
-`/private/var/vm/mondrian-audio-play`, which is absent (errno 2), and its
-AudioQueue on the raw plug-in device is refused anyway. A root that should play
-needs `tools/mondrian-audio-aggregate.c` built and installed at
-`/private/var/vm/mondrian-audio-aggregate` (67 KB, verified with `rf`) and
-started in `hold` mode; the run watcher is one way to start it. While no client
-writes, the keep-graph loop still re-queues the eight periods every ~80 ms (the
-GLINK load noted above) and the idle thread powers the pair down, so it is quiet
-but not idle.
+is not in a stock root, so the boot's `mondrianaudio=1` hook prefers the
+aggregate when present and spawns it in `hold` mode 25 s into every SpringBoard;
+`tools/wsl/install-audio-clients.sh` builds both clients, installs them at
+`/private/var/vm` and verifies the Mach-O magic with `rf`. Measured: the hook
+spawned it (`holding aggregate 108`), a tap on a Spotlight key produced
+`audio node: PCM 256 frames` and both amplifiers restarted at `0x0311`/-30 dB.
+The `AudioServicesPlaySystemSound` probe from `mondrian-audio-play sysonly`
+produces no frames in a spawned process (no session), but a real UI sound does.
+While no client writes, the keep-graph loop still re-queues the eight periods
+every ~80 ms (the GLINK load noted above) and the idle thread powers the pair
+down, so it is quiet but not idle.
 
 **The CPU frame is the limit on quality, not the route (measured 2026-12-04).**
 The kernel's frames reach the pair and it locks, but the same PCM sounds
