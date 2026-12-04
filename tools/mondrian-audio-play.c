@@ -506,11 +506,20 @@ main(int argc, char **argv)
 		    get_data(cur, &nameaddr, 0, NULL, &ns, &nameref) == 0 &&
 		    nameref != NULL) {
 			cfstr(nameref, curname, sizeof(curname), 0x08000100);
-			if (strstr(curname, "aggregate") != NULL) {
-				keep = 1;
-				mondrian_play_log("keeping default %u (%s)",
-				    (unsigned)cur, curname);
+			/*
+			 * A default that names an aggregate is only worth keeping
+			 * while that device is still published: the saved id can
+			 * outlive the aggregate, and AudioQueueStart then answers
+			 * kAudioQueueErr_InvalidDevice (-66680) while every lower
+			 * layer looks healthy (measured 2026-12-04).
+			 */
+			for (uint32_t k = 0; k < n; k++) {
+				if (ids[k] == cur) {
+					keep = 1;
+				}
 			}
+			mondrian_play_log("default %u (%s) %s", (unsigned)cur, curname,
+			    keep ? "is live, kept" : "is gone, replaced");
 		}
 		if (keep) {
 			goto default_done;

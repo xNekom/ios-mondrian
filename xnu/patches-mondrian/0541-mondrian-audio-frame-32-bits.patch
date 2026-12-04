@@ -1,0 +1,44 @@
+xnu 0541: the soft frame is 32 bits wide, which is where the pair locks
+
+The boot path asked mondrian_audio_soft_slots(64) and the AW88261 pair answered
+SYSST 0x0800 for it: bit 11 is a fault, not a lock, and PLLS|CLKS stay clear, so
+no amount of restarting the pair produced sound. 32 bits/frame is the width the
+PLL locks to on this unit: with the same start sequence the pair reports
+SYSST 0x0211 (PLLS|CLKS|BSTS) and 0x0311 once the power stage follows, and the
+kernel's 1 kHz tone was heard on the speaker (measured 2026-12-04). The
+failure-branch ladder gets the same width and tries the 64-bit frame instead of
+the 128-bit one.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -2362,8 +2362,8 @@
+ 			rc2 = mondrian_audio_soft_start();
+ 			adsp_log("adspsoft: clock -> %d", rc2);
+ 			if (rc2 == 0) {
+-				/* 64 fs at 48 kHz is what I2SCTRL1 is set for. */
+-				mondrian_audio_soft_slots(64);
++				/* 32 bits/frame is what the pair locks to (0x0211, 64 reads 0x0800). */
++				mondrian_audio_soft_slots(32);
+ 				delay(100000);
+ 				mondrian_audio_soft_report("clock only");
+ 				rc2 = mondrian_audio_amp_start();
+@@ -2380,8 +2380,8 @@
+ 					    "-> %d", rc2);
+ 				}
+ 				if (rc2 != 0) {
+-					/* Try the four-slot TDM frame instead. */
+-					mondrian_audio_soft_slots(128);
++					/* Try the wider frame instead. */
++					mondrian_audio_soft_slots(64);
+ 					delay(50000);
+ 					(void)mondrian_audio_amp_reprepare();
+ 					delay(20000);
+@@ -2495,7 +2495,7 @@
+ 
+ 		adsp_log("adspsoft: CPU-clocked TDM (dsp up) -> %d", rc2);
+ 		if (rc2 == 0) {
+-			mondrian_audio_soft_slots(64);
++			mondrian_audio_soft_slots(32);
+ 			delay(100000);
+ 			rc2 = mondrian_audio_amp_start();
+ 			adsp_log("adspsoft: amp start -> %d", rc2);

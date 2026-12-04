@@ -58,18 +58,43 @@ a `/Library/LaunchDaemons` job written as root did not run (measured
 `mondrian.vad` line in the ring). The next attempt is a kernel helper or a
 daemon whose exec is verified with a marker file, before any cache work.
 
+**The pair locks at 32 bits/frame, not 64, and that was the silence
+(measured 2026-12-04).** `SYSST` bit 11 (`0x800`) is a fault bit, not a lock:
+with the frame at 64 bits/frame the pair answered `0x0800` for every start
+sequence, `PLLS|CLKS` (`0x11`) never set, and `amp start` then failed with EIO
+once the boot ladder had exhausted its retries. The same start at 32
+bits/frame locks first time: `SYSST 0x0211` (`PLLS|CLKS|BSTS`), `0x0311` on the
+second part once its power stage follows, `SYSCTRL 0x32c0` (out of power-down),
+and the kernel's 1 kHz tone - `usb-ring.py tdm tone on` - was heard on the
+speaker. Widths are 32, 64 or 128 bits/frame (`tdm bits N`); 64 and 128 both
+fail on this unit. `0541` makes the boot path use 32 in both branches, which
+is also what `AUDIO_SOFT_BITS` already defaulted to before `0540` overrode it.
+
 **The two TDM masters cannot share the pins (measured 2026-12-04).** With the
 VirtualAudio route live (11 devices, and the client setting `'sOut'` to our
 Speaker: `sOut before 0 id 49 set 77 -> 0 after 77`) the HAL starts IO
 (`client: start io`) and streams (`client: write 1024 frames`,
-`audio node: PCM 256 frames`), which is the first time a client's audio
-reaches the kernel. It is still silent because the amplifier does not lock: the
-APM probe configures the DSP TDM sink and drives those pins, and the pair then
-reports `SYSST 0x0800` (no `PLLS`), while the CPU-clocked frame - the path that
-was heard on 2026-12-02 - reports `0x0011` and is starved of the pins by the
-DSP. The two are mutually exclusive, so `0539` (`adspnograph=1`) keeps the DSP,
-GLINK and `/dev/mondrian-audio` up but skips the graph, leaving the pins to
-`adspsoft` while `adspsoftpcm` hands the HAL's frames to it.
+`audio node: PCM 256 frames`). The APM probe configures the DSP TDM sink and
+drives those pins, so `0539` (`adspnograph=1`) keeps the DSP, GLINK and
+`/dev/mondrian-audio` up but skips the graph, leaving the pins to `adspsoft`
+while `adspsoftpcm` hands the HAL's frames to it.
+
+**The aggregate is the object that plays (measured 2026-12-04).**
+`tools/mondrian-audio-aggregate.c` builds an aggregate over `Speaker`, sets it
+as both `'dOut'` and `'sOut'`, and starts an IOProc on it: `ioproc -> 0`,
+`start -> 0`, then `Speaker starts (writer thread runs)`, `write 1024 frames`
+four times and `143360 frames to the kernel, 0 dropped` in 2.98 s. A plain
+`AudioQueue` on the plug-in device still fails (below), so the aggregate is the
+client, and with `'sOut'` on it a system sound should follow the same path.
+
+**A saved default that outlives its aggregate is a trap (measured
+2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
+id was not in the published list. `AudioQueueNewOutput` then succeeded and
+`AudioQueueStart` answered `-66680` (`kAudioQueueErr_InvalidDevice`) with
+everything below looking healthy. Force the default onto the plug-in `Speaker`
+and the queue fails earlier, at creation, with `'!ses'` (`561210739`). A client
+must therefore check that the saved default is still in
+`kAudioHardwarePropertyDevices` before trusting it.
 
 **The amplifier is never started on the DSP path.** `0506` already calls
 `mondrian_audio_amp_start()` after the two `GRAPH_START`s, and a boot with

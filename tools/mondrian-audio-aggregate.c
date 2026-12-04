@@ -189,6 +189,17 @@ main(int argc, char **argv)
 	struct pa dout = { DEFAULT_OUT, GLOBAL, 0 };
 	e = set(SYS, &dout, 0, NULL, sizeof(agg), &agg);
 	printf("MONDRIAN AGG: default -> %d\n", (int)e);
+	/*
+	 * System sounds (a ringtone among them) do not follow 'dOut': they play
+	 * on the device named by 'sOut'. Point both at the aggregate, which is
+	 * the only object that gives this port an I/O context.
+	 */
+	{
+		struct pa sout = { FOURCC('s', 'O', 'u', 't'), GLOBAL, 0 };
+
+		printf("MONDRIAN AGG: sOut -> %d\n",
+		    (int)set(SYS, &sout, 0, NULL, sizeof(agg), &agg));
+	}
 	dump_devices(get_size, get);
 
 	if (hold) {
@@ -219,6 +230,17 @@ main(int argc, char **argv)
 			rm(agg, proc);
 		}
 	}
-	printf("MONDRIAN AGG: done\n");
-	return 0;
+	/*
+	 * The tone has been heard or not; either way the aggregate is what iOS
+	 * needs, so stay alive: a non-private aggregate belongs to this process
+	 * and the system's default output and system-sound device go with it.
+	 * Explicit `hold` above skips the tone; a plain run plays it first.
+	 */
+	printf("MONDRIAN AGG: holding aggregate %u (default and sOut)\n",
+	    (unsigned)agg);
+	for (;;) {
+		struct timespec ts = { 3600, 0 };
+
+		nanosleep(&ts, NULL);
+	}
 }
