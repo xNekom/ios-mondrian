@@ -1,0 +1,21 @@
+xnu 0564: the node log names the peak it received
+
+A system sound that starts the aggregate IO shows up as PCM frames; the
+question is whether those frames carry samples or digital silence (the system
+sound volume, or a click at -30 dB). The line now prints mas_peak_in, so one
+keyboard click on the ring answers it without another probe.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -987,8 +987,9 @@
+ 			    (uint32_t)want / MONDRIAN_AUDIO_FRAME - taken;
+ 		lck_mtx_unlock(mas_lock);
+ 		if (mas_write_calls < 4 || (mas_write_calls % 500) == 0)
+-			adsp_log("audio node: PCM %u frames (call %u)",
+-			    (unsigned)taken, (unsigned)mas_write_calls);
++			adsp_log("audio node: PCM %u frames peak %u (call %u)",
++			    (unsigned)taken, (unsigned)mas_peak_in,
++			    (unsigned)mas_write_calls);
+ 		mas_write_calls++;
+ 	}
+ 	return error;
