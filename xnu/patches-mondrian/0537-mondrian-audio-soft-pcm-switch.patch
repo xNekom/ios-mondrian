@@ -1,0 +1,38 @@
+xnu 0537: a switch that sends the HAL frames to the CPU-clocked frame
+
+Once the ADSP authenticates, adsp_pcm_va exists and mas_dev_write puts
+every frame into the DSP ring. Nothing consumes that ring unless a graph
+is running, and no graph stays up on the HAL path, so the HAL streams
+into a buffer nobody drains and the speaker stays silent. The
+CPU-clocked TDM is the path the port proved (adspsoft=1 starts the frame
+and leaves the AW88261 pair unmuted), so adspsoftpcm=1 hands it the
+frames instead, without touching the DSP path when the flag is absent.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -892,7 +892,23 @@
+ 		 * fault, which is what froze both the HAL writer and a direct test.
+ 		 * Drop the frames instead and say so a few times.
+ 		 */
+-		if (adsp_pcm_va != 0) {
++		/*
++		 * With the DSP authenticated adsp_pcm_va exists, and every frame
++		 * goes into its ring - which nothing consumes unless a graph is
++		 * running. The CPU-clocked frame is the path that is proven to
++		 * reach the amplifier (`adspsoft=1` starts it and leaves the pair
++		 * unmuted), so `adspsoftpcm=1` routes the HAL's frames there
++		 * instead. The flag is read once: a boot arg does not change.
++		 */
++		static int soft_pcm = -1;
++
++		if (soft_pcm < 0) {
++			uint32_t v = 0;
++
++			soft_pcm = (PE_parse_boot_argn("adspsoftpcm", &v,
++			    sizeof(v)) && v != 0) ? 1 : 0;
++		}
++		if (adsp_pcm_va != 0 && !soft_pcm) {
+ 			for (i = 0; i < frames * 2; i++) {
+ 				int32_t *ring = (int32_t *)adsp_pcm_va;
+ 				uint32_t at = (uint32_t)((mas_frames_played + i) %

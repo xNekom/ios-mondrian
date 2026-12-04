@@ -394,14 +394,14 @@ MONDRIAN = Board(
              # mondrian_adsp_start()); without it the plug-in answers
              # "No such file or directory" and drops every frame. Needs
              # /private/var/vm/adsp.mbn on the root (docs/MONDIAN_AUDIO.md).
-             'mondrianadsp=1 mondrianaudioprobe=2 '
+             'mondrianadsp=1 mondrianaudioprobe=2 adspsoft=1 adspsoftpcm=1 '
              # bluetoothd only evaluates a serial transport when it has a local
              # Bluetooth address, and the address comes from the preference it
              # reads only when this token is in kern.bootargs: without it the
              # process exits 0 at startup and never looks at /dev/cu.bluetooth
              # (docs/MONDIAN_WIRELESS.md). The value it generates itself is
              # persisted, so the token is all that is needed.
-             'wlan.debug.generate-mac '
+             ''
              # Hand bluetoothd its transport at exec (0388): without it the
              # daemon falls back to USB, has no such device, and exits before
              # it opens /dev/cu.bluetooth. The launchd job table is not an
