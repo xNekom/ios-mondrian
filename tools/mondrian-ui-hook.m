@@ -20103,7 +20103,9 @@ static void *
 mondrian_audio_client(void *unused)
 {
 	posix_spawn_file_actions_t actions;
-	char *argv[] = { "/private/var/vm/mondrian-audio-play", NULL };
+	char *play[] = { "/private/var/vm/mondrian-audio-play", NULL };
+	char *hold[] = { "/private/var/vm/mondrian-audio-aggregate", "hold", NULL };
+	char **argv = play;
 	pid_t pid = 0;
 	int out, rc;
 
@@ -20111,6 +20113,16 @@ mondrian_audio_client(void *unused)
 
 	(void)unused;
 	sleep(25);
+	/*
+	 * The aggregate is the object that plays: iOS gives a raw plug-in device
+	 * no I/O context, while an aggregate over Speaker accepts the IOProc and,
+	 * with 'sOut' on it, a system sound follows (docs/MONDIAN_AUDIO.md). Use
+	 * it when the root carries it; `hold` skips the test tone and keeps the
+	 * default and 'sOut' for as long as this SpringBoard lives.
+	 */
+	if (access(hold[0], F_OK) == 0) {
+		argv = hold;
+	}
 	out = open("/dev/console", O_WRONLY);
 	(void)posix_spawn_file_actions_init(&actions);
 	if (out >= 0) {

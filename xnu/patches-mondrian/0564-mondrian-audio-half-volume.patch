@@ -1,0 +1,22 @@
+xnu 0564: the amplifier starts 6 db lower
+
+-24 dB was the bring-up level and the 1 kHz tone was loud on the speaker; half
+the amplitude is -6.02 dB, so the start volume is -30 dB. Both parts take it
+from AUDIO_AW_START_VOLUME, and iOS's own volume still scales the samples
+below this ceiling.
+
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -137,8 +137,10 @@
+ 
+ /* aw88261.h: AW88261_MUTE_VOL (90 dB) and the 6 dB / eighths-of-a-dB step. */
+ /* The first start died with the profile's 0 dB and a half-scale square, so the
+- * bring-up volume is -24 dB (measured 2026-12-01). */
+-#define AUDIO_AW_START_VOLUME		(24U * 8U)
++ * bring-up volume was -24 dB (measured 2026-12-01); -30 dB is 6.02 dB lower,
++ * half the amplitude, after the 1 kHz tone was too loud on the speaker
++ * (measured 2026-12-04). */
++#define AUDIO_AW_START_VOLUME		(30U * 8U)
+ #define AUDIO_AW_VOLUME_MUTE		(90U * 8U)
+ #define AUDIO_AW_VOLUME_STEP		(6U * 8U)
+ /* tools/boards.py timebase; mkadt writes it as timebase-frequency. */
