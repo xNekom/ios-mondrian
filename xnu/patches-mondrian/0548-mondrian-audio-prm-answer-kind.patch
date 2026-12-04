@@ -1,0 +1,46 @@
+xnu 0548: read the PRM answer instead of timing out on it
+
+The DSP does answer the clock vote: the ring's own receive log shows
+`opcode=0x2001002 kind=6 status=1` with the request's token. Kind 6 is
+ArPrmDone, and the exchange waited for ArBasicResult, so every vote looked like
+a timeout while the refusal was already in hand. The live `tdm prm` and the boot
+vote now await ArPrmDone and log its status, which is what says whether the
+clock id or the rate is the refused part.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1112,7 +1112,17 @@
+ 		return -1;
+ 	}
+ 	adsp_log("prm clock 0x%x at %u Hz via port %u", id, hz, port);
+-	return adsp_apm_exchange(packet, length, token, &answer, "prm clock");
++	/*
++	 * The PRM answers AR_OP_PRM_REQUEST_DONE, not a basic result: waiting
++	 * for one timed out on a reply the DSP had already sent (measured
++	 * 2026-12-04, kind=6 token matched, status=1).
++	 */
++	if (adsp_apm_send_token(packet, length, token, "prm clock") != 0 ||
++	    adsp_apm_await(token, ArPrmDone, &answer, "prm clock") != 0) {
++		return -1;
++	}
++	adsp_log("prm clock 0x%x -> status=%u", id, answer.status);
++	return answer.status == 0 ? 0 : -1;
+ }
+ 
+ /*
+@@ -1278,9 +1288,11 @@
+ 		length = ar_prm_clock(packet, (uint32_t)sizeof packet,
+ 		    AR_PRM_IID, token, ADSP_PRM_CLOCK,
+ 		    format.rate * 4u * 32u);
+-		if (length != 0 && adsp_apm_exchange(packet, length, token,
+-		    &answer, "prm clock") == 0) {
+-			voted = 1;
++		if (length != 0 &&
++		    adsp_apm_send_token(packet, length, token, "prm clock") == 0 &&
++		    adsp_apm_await(token, ArPrmDone, &answer, "prm clock") == 0) {
++			adsp_log("prm clock -> status=%u", answer.status);
++			voted = answer.status == 0;
+ 			adsp_log("prm clock 0x%x at %u Hz", ADSP_PRM_CLOCK,
+ 			    format.rate * 4u * 32u);
+ 		} else {
