@@ -943,7 +943,13 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			v.size = sizeof(Float64);
 			break;
 		case kAudioDevicePropertyAvailableNominalSampleRates:
-			v.u.range.mMinimum = v.u.range.mMaximum = MONDRIAN_AUDIO_RATE;
+			/*
+			 * 44100 as well: a RingtonePreview session runs at 44100 and a
+			 * 48 kHz-only device is dropped from the aggregate the route
+			 * builds, which leaves the preview silent.
+			 */
+			v.u.range.mMinimum = 44100;
+			v.u.range.mMaximum = MONDRIAN_AUDIO_RATE;
 			v.size = sizeof(AudioValueRange);
 			break;
 		case kAudioDevicePropertyPreferredChannelsForStereo:
@@ -980,7 +986,8 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioStreamPropertyAvailableVirtualFormats:
 		case kAudioStreamPropertyAvailablePhysicalFormats:
 			v.u.ranged.mFormat = format_of(object);
-			v.u.ranged.mSampleRateRange.mMinimum = v.u.ranged.mSampleRateRange.mMaximum = MONDRIAN_AUDIO_RATE;
+			v.u.ranged.mSampleRateRange.mMinimum = 44100;
+			v.u.ranged.mSampleRateRange.mMaximum = MONDRIAN_AUDIO_RATE;
 			v.size = sizeof(AudioStreamRangedDescription);
 			break;
 		}
@@ -1169,7 +1176,9 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 		return 0;
 	}
 	if (address->mSelector == kAudioDevicePropertyNominalSampleRate) {
-		return size == sizeof(Float64) && *(const Float64 *)data == MONDRIAN_AUDIO_RATE ? 0 : kAudioDeviceUnsupportedFormatError;
+		Float64 wanted = size == sizeof(Float64) ? *(const Float64 *)data : 0;
+
+		return wanted >= 44100 && wanted <= MONDRIAN_AUDIO_RATE ? 0 : kAudioDeviceUnsupportedFormatError;
 	}
 	/* a stream format: only the one there is */
 	if (size != sizeof(AudioStreamBasicDescription)) {
