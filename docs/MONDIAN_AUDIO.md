@@ -138,6 +138,18 @@ sound: with the graph started and eight silence periods accepted, `SYSST` reads
 write-done answers come back instantly, which is what an endpoint without a
 clock does. The LPASS clock vote is therefore mandatory, not optional.
 
+**The PRM answers, and refuses the vote (measured 2026-12-04).** The ring's
+receive log carries the reply with the request's own token, so the service is
+reachable from this client: `opcode=0x2001002 kind=6` once (`status=1`) and
+`opcode=0x2001007 status=1` for the sweep of clock ids `0x204`/`0x30c`/`0x307`
+across 6.1 MHz-48 MHz. `kind=6` is `ArPrmDone`, and the exchange used to wait
+for `ArBasicResult`, which is why every vote looked like a timeout; `0548`
+reads the real status. So the missing piece is the vote's *content* (what the
+waipio PRM accepts for `PARAM_ID_RSC_AUDIO_HW_CLK`), not its routing. Note also
+that the kept-graph render loop saturates GLINK (`apm prm clock send failed`
+while it runs), so any further vote work belongs on the CPU-path boot, with the
+DSP worker idle.
+
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
 id was not in the published list. `AudioQueueNewOutput` then succeeded and
