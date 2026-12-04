@@ -58,6 +58,19 @@ a `/Library/LaunchDaemons` job written as root did not run (measured
 `mondrian.vad` line in the ring). The next attempt is a kernel helper or a
 daemon whose exec is verified with a marker file, before any cache work.
 
+**The two TDM masters cannot share the pins (measured 2026-12-04).** With the
+VirtualAudio route live (11 devices, and the client setting `'sOut'` to our
+Speaker: `sOut before 0 id 49 set 77 -> 0 after 77`) the HAL starts IO
+(`client: start io`) and streams (`client: write 1024 frames`,
+`audio node: PCM 256 frames`), which is the first time a client's audio
+reaches the kernel. It is still silent because the amplifier does not lock: the
+APM probe configures the DSP TDM sink and drives those pins, and the pair then
+reports `SYSST 0x0800` (no `PLLS`), while the CPU-clocked frame - the path that
+was heard on 2026-12-02 - reports `0x0011` and is starved of the pins by the
+DSP. The two are mutually exclusive, so `0539` (`adspnograph=1`) keeps the DSP,
+GLINK and `/dev/mondrian-audio` up but skips the graph, leaving the pins to
+`adspsoft` while `adspsoftpcm` hands the HAL's frames to it.
+
 **The amplifier is never started on the DSP path.** `0506` already calls
 `mondrian_audio_amp_start()` after the two `GRAPH_START`s, and a boot with
 `mondrianaudioprobe=2` now proves the call runs and **fails**:
