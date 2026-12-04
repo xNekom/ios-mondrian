@@ -167,6 +167,13 @@ static Float64 ticks_per_frame;
 static UInt64 ns_numer = 1, ns_denom = 1;
 static Boolean inactive[OBJECT_LAST + 1];
 static Float32 volume = 1.0f;
+/*
+ * The rate the host asked for. The node always plays MONDRIAN_AUDIO_RATE, so
+ * anything else is resampled in do_io_operation; reporting a rate the plug-in
+ * does not keep (it used to answer 48000 to 44100) plays the stream at the
+ * wrong speed and leaves the episodes the ring cannot fill.
+ */
+static Float64 device_rate = MONDRIAN_AUDIO_RATE;
 
 static void
 say(const char *format, ...)
@@ -598,7 +605,7 @@ format_of(AudioObjectID stream)
 	UInt32 channels = d == NULL ? 2 : stream == d->output ? d->output_channels : d->input_channels;
 
 	return (AudioStreamBasicDescription) {
-		       .mSampleRate = MONDRIAN_AUDIO_RATE, .mFormatID = kAudioFormatLinearPCM,
+		       .mSampleRate = device_rate, .mFormatID = kAudioFormatLinearPCM,
 		       .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
 		       .mBytesPerPacket = 2 * channels, .mFramesPerPacket = 1, .mBytesPerFrame = 2 * channels,
 		       .mChannelsPerFrame = channels, .mBitsPerChannel = 16,
@@ -960,7 +967,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			v.empty = v.size == 0;
 			break;
 		case kAudioDevicePropertyNominalSampleRate:
-			v.u.number = MONDRIAN_AUDIO_RATE;
+			v.u.number = device_rate;
 			v.size = sizeof(Float64);
 			break;
 		case kAudioDevicePropertyAvailableNominalSampleRates:
@@ -1199,7 +1206,11 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 	if (address->mSelector == kAudioDevicePropertyNominalSampleRate) {
 		Float64 wanted = size == sizeof(Float64) ? *(const Float64 *)data : 0;
 
-		return wanted >= 44100 && wanted <= MONDRIAN_AUDIO_RATE ? 0 : kAudioDeviceUnsupportedFormatError;
+		if (!(wanted >= 44100 && wanted <= MONDRIAN_AUDIO_RATE)) {
+			return kAudioDeviceUnsupportedFormatError;
+		}
+		device_rate = wanted;
+		return 0;
 	}
 	/* a stream format: only the one there is */
 	if (size != sizeof(AudioStreamBasicDescription)) {
@@ -1342,6 +1353,44 @@ begin_end_io_operation(__unused AudioServerPlugInDriverRef driver, __unused Audi
 	return 0;
 }
 
+/*
+ * The node's frame is 48 kHz and its clock is the kernel's. A client that runs
+ * at another rate gets its frames interpolated here, on the I/O thread: a
+ * phase accumulator carries the fraction across calls, and `prev` carries the
+ * last input frame so the interpolation does not click at a buffer edge.
+ */
+static void
+resample_to_node(const int16_t *in, UInt32 frames, int16_t *out, UInt32 *out_frames)
+{
+	static double pos;              /* [0,1): the fraction past in[idx] */
+	UInt32 idx = 0, n = 0;
+	double step = device_rate / (double)MONDRIAN_AUDIO_RATE;
+
+	if (device_rate == MONDRIAN_AUDIO_RATE) {
+		memcpy(out, in, (size_t)frames * 2 * sizeof(int16_t));
+		*out_frames = frames;
+		return;
+	}
+	while (idx < frames && n < 8192) {
+		int16_t a0 = in[2 * idx], a1 = in[2 * idx + 1];
+		UInt32 next = idx + 1 < frames ? idx + 1 : idx;
+		int16_t b0 = in[2 * next], b1 = in[2 * next + 1];
+
+		out[2 * n] = (int16_t)(a0 + (b0 - a0) * pos);
+		out[2 * n + 1] = (int16_t)(a1 + (b1 - a1) * pos);
+		n++;
+		pos += step;
+		while (pos >= 1.0 && idx + 1 < frames) {
+			pos -= 1.0;
+			idx++;
+		}
+		if (idx + 1 >= frames) {
+			break;
+		}
+	}
+	*out_frames = n;
+}
+
 /* The HAL I/O thread: no locks, no waits, no system calls. */
 static OSStatus
 do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObjectID object, AudioObjectID stream,
@@ -1363,7 +1412,16 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 		if (writes++ < 3) {
 			hal_note("write %u frames (%u)", (unsigned)frames, writes);
 		}
-		ring_put(buffer, frames);       /* the writer thread gives it to the kernel */
+		if (device_rate == MONDRIAN_AUDIO_RATE) {
+			ring_put(buffer, frames);       /* the writer thread gives it to the kernel */
+		} else {
+			/* a client at 44.1 kHz: convert to the node's 48 kHz here */
+			static int16_t converted[8192 * 2];
+			UInt32 n = 0;
+
+			resample_to_node(buffer, frames, converted, &n);
+			ring_put(converted, n);
+		}
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_ACTUATOR_OUTPUT) {
 		haptic_put(buffer, frames);     /* the haptic writer gives it to /dev/mondrian-haptic */
 	}
