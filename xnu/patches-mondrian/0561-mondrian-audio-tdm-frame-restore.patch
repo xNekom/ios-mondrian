@@ -1,0 +1,121 @@
+xnu 0561: the DSP endpoint is the donor's four-slot TDM frame again
+
+The port left the one endpoint configuration that played (2026-11-27): four
+32-bit slots with slot mask 3, lane 1, a one-bit sync and the stock ACF's
+TDM4S interface. Two-slot TDM and PARAM_I2S_INTF both answer status=3, and the
+amplifier start rewrote I2SCTRL1/I2SCTRL2 for the CPU frame's two 16-bit slots,
+so the pair could not lock a 128 BCK frame. FoXLinne/UniXNU_marble (AW88263 on
+the same tertiary TDM pads) keeps the ACF profile, and its four 32-bit slots are
+the frame both it and qiumochen/UniXNU-zizhan start on SM8475.
+
+--- a/bsd/dev/mondrian_audioreach.c
++++ b/bsd/dev/mondrian_audioreach.c
+@@ -230,30 +230,25 @@
+     W w;
+     begin(&w, out, capacity, port, AR_APM_IID, token, AR_OP_SET_CFG);
+     const uint32_t cmd = cmd_payload_start(&w);
++
+     /*
+-     * The live tree's tert tdm TX node asks for internal sync (sync-src 1),
+-     * long sync (sync-mode 1), inverted sync (invert-sync 1), one BCLK of
+-     * data delay and 32-bit slots. The pair is stereo on one dout line, so
+-     * two slots (mask 3) carry the channels and lane 1 (mask 2, gpio124) is
+-     * the active one.
+-     *
+-     * The frame is four slots wide, which is also the probe: with a one-slot
+-     * long sync the WS duty is 25 % of the frame, so a reading of 25 % on
+-     * gpio123 proves this parameter reached the interface, while 50 % (the
+-     * two-slot frame) means the endpoint is still running its defaults and
+-     * the whole config command is being ignored.
++     * The donor's TDM endpoint (FoXLinne/UniXNU_marble, AW88263 on the same
++     * tertiary TDM pads): four 32-bit slots, the two channels in slots 0 and
++     * 1, an internal one-bit sync and one BCLK of data delay. The stock
++     * AW88261 ACF is TDM4S at 64 fs/32 bits (I2SCTRL1 0x34e8, I2SCTRL2
++     * 0x3020), which is exactly this frame; the pair cannot lock a 128 BCK
++     * frame otherwise. Two slots and the I2S parameter are both refused by
++     * the DSP with status 3.
+      */
+-    /*
+-     * The sink is a plain I2S endpoint, not a TDM one: the pair's profile is
+-     * 32 fs / 16 bits / Philips and it rejects a TDM frame with GRAPH_START
+-     * status=1 (four 32-bit slots are 128 BCK, more than its PLL takes). The
+-     * I2S interface parameter is the one the donor's sheng speaker path uses:
+-     * LPAIF, the interface index, the SD line and an internal word clock.
+-     */
+-    uint32_t at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_I2S_INTF);
++    uint32_t at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_INTF);
+     put32(&w, AR_LPAIF); put32(&w, AR_I2S_TERTIARY);
+-    put16(&w, 2); put16(&w, 1);   /* SD line 1, internal word clock */
+-    param_end(&w, at);
++    put16(&w, 1); put16(&w, 0);   /* internal sync; this block drives data */
++    put32(&w, 3);                 /* the two channels in slots 0 and 1 */
++    put16(&w, 4); put16(&w, 32);  /* four 32-bit slots: 128 BCK at 48 kHz */
++    put16(&w, 2); put16(&w, 0);   /* one-bit sync pulse, not inverted */
++    put16(&w, 1); put16(&w, 0);   /* one BCLK of data delay */
++    param_end(&w, at);
++    /* The pair hears the AP's data-out on SD1 (gpio124), not SD0. */
+     at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_LANE);
+     put16(&w, 2); put16(&w, 0);
+     param_end(&w, at);
+@@ -262,11 +257,9 @@
+     put32(&w, 1);
+     param_end(&w, fs);
+     /*
+-     * The interface clock, as the donor's tertiary TDM set sends it: the
+-     * four fields are clock id, frequency, attribute and root, all at their
+-     * defaults with CLOCK_ATTRIBUTE_INVERT_COUPLE_NO (4). The endpoint was
+-     * clocking SCK and WS without it, so this is the last configuration
+-     * difference against the donor before the sink is suspected.
++     * The interface clock, as the donor's tertiary TDM set sends it: clock
++     * id, frequency and root at their defaults, attribute 4 (do not invert
++     * the couple). The endpoint clocked SCK and WS without it.
+      */
+     at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_HW_INTF_CLK);
+     put32(&w, 0); put32(&w, 0); put32(&w, 4); put32(&w, 0);
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -948,17 +948,15 @@
+ 		    "vbat 0x%03x pvdd 0x%03x", a->where, ctrl, status, vb, pv);
+ 	}
+ 	/*
+-	 * Program the frame before the first PLL check: the profile's TDM4s and
+-	 * the generator's pulse sync only agree once both registers name the
+-	 * same two-slot frame.
++	 * Leave the stock ACF's interface registers alone. They are TDM4S at
++	 * 64 fs / 32 bits (I2SCTRL1 0x34e8, I2SCTRL2 0x3020), which is the
++	 * four-32-bit-slot frame the DSP endpoint sends; rewriting them for the
++	 * CPU frame's two 16-bit slots is what kept the pair from locking
++	 * (measured elsewhere 2026-12-04, donor MarbleAudio keeps the profile).
+ 	 */
+ 	{
+ 		uint16_t pll = 0;
+ 
+-		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
+-		    AUDIO_AW_I2SCTRL1_48K_16B_32FS, &why);
+-		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL2,
+-		    AUDIO_AW88261_I2SCTRL2_2SLOT, &why);
+ 		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_PLLCTRL1,
+ 		    &pll, &why) == 0) {
+ 			(void)audio_amp_write(&audio_bus, a,
+@@ -983,17 +981,14 @@
+ 		 * have to be programmed for the frame that is actually on the
+ 		 * wire, which is what the upstream "fix changing sample rate
+ 		 * and bit width" patch does in hw_params/set_fmt. Ours is
+-		 * 48 kHz, 32-bit slots, 64 fs, Philips I2S, bit clock not
++		 * 48 kHz, four 32-bit slots (TDM4S), 64 fs, bit clock not
+ 		 * inverted, and the CCO mux in bypass.
+ 		 */
+ 		uint16_t pll = 0, ctrl1 = 0;
+ 
+-		audio_log("%s: mode1 failed (sysst 0x%04x), programming the "
+-		    "interface for 48 kHz/16-bit/32 fs/I2S", a->where, status);
+-		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL1,
+-		    AUDIO_AW_I2SCTRL1_48K_16B_32FS, &why);
+-		(void)audio_amp_write(&audio_bus, a, AUDIO_AW88261_I2SCTRL2,
+-		    AUDIO_AW88261_I2SCTRL2_2SLOT, &why);
++		audio_log("%s: mode1 failed (sysst 0x%04x), keeping the "
++		    "profile's TDM4S frame and bypassing the CCO mux", a->where,
++		    status);
+ 		(void)audio_amp_sysctrl(a, AUDIO_AW_BCKINV, 0, &why);
+ 		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_PLLCTRL1,
+ 		    &pll, &why) == 0) {

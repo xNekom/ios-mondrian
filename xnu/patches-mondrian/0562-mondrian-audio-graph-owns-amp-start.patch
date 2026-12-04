@@ -1,0 +1,51 @@
+xnu 0562: the dsp graph owns the pair's start, and a failed start clears
+
+mas_dev_open() started the pair before the graph existed, and a start that
+reached neither part left audio_amps_running set, so the DSP worker's start
+after GRAPH_START returned success without touching the amplifiers. With
+adspkeepgraph the worker starts the pair; the node open leaves it alone.
+
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1206,8 +1206,15 @@
+ 		/*
+ 		 * Leave whatever started running: the pair is two independent
+ 		 * parts and one of them reaching 0x0311 is already sound out of
+-		 * one speaker. `amp stop` is the way to silence it.
++		 * one speaker. `amp stop` is the way to silence it. A start
++		 * that reached neither must clear the flag, or the next call
++		 * (the DSP worker's, after the graph) returns success without
++		 * touching the pair.
+ 		 */
++		if (started == 0) {
++			__atomic_store_n(&audio_amps_running, 0,
++			    __ATOMIC_RELEASE);
++		}
+ 		audio_log("start: %u/2 amplifiers running; leaving those up",
+ 		    started);
+ 		mondrian_log_flush_now();
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -851,6 +851,8 @@
+ static lck_grp_t *mas_grp;
+ static lck_mtx_t *mas_lock;
+ 
++static int adsp_keep_graph(void);
++
+ static int
+ mas_dev_open(__unused dev_t dev, __unused int flags, __unused int devtype,
+     __unused struct proc *p)
+@@ -862,9 +864,11 @@
+ 	lck_mtx_unlock(mas_lock);
+ 	/*
+ 	 * CoreAudio opens before the first buffer; starting here hides the
+-	 * bit-banged I2C start behind the client's own start-up.
++	 * bit-banged I2C start behind the client's own start-up. With
++	 * adspkeepgraph the DSP worker starts the pair itself, once the graph
++	 * that clocks the TDM line is running, so this open must not race it.
+ 	 */
+-	if (mondrian_audio_amp_start() != 0) {
++	if (!adsp_keep_graph() && mondrian_audio_amp_start() != 0) {
+ 		adsp_log("node open: the pair did not start");
+ 	}
+ 	/*

@@ -394,7 +394,12 @@ MONDRIAN = Board(
              # mondrian_adsp_start()); without it the plug-in answers
              # "No such file or directory" and drops every frame. Needs
              # /private/var/vm/adsp.mbn on the root (docs/MONDIAN_AUDIO.md).
-             'mondrianadsp=1 mondrianaudioprobe=2 adspnograph=1 adspsoft=1 adspsoftpcm=1 '
+             # `adspkeepgraph=1` makes the DSP the TDM frame's owner: the
+             # device graph starts, the AW88261 pair locks to its clock and
+             # the HAL's PCM ring is re-queued to the sink (0561-0563,
+             # measured 2026-12-04). The CPU-clocked fallback is
+             # `adspnograph=1 adspsoft=1 adspsoftpcm=1` with the graph off.
+             'mondrianadsp=1 mondrianaudioprobe=2 adspkeepgraph=1 '
              # bluetoothd only evaluates a serial transport when it has a local
              # Bluetooth address, and the address comes from the preference it
              # reads only when this token is in kern.bootargs: without it the

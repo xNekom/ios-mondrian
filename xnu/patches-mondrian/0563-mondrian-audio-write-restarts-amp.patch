@@ -1,0 +1,27 @@
+xnu 0563: a node write brings the pair back after the idle power-down
+
+The DSP graph keeps running while no client plays, and the idle thread powers
+the pair down 800 ms after its start. The first HAL write then went into a
+powered-down pair (SYSST 0x0100, measured on the first aggregate client after
+the graph start). Every write now asks for the start, which is a no-op while
+the pair runs.
+
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -906,6 +906,16 @@
+ 	 * down 800 ms after the open, in the middle of the sound.
+ 	 */
+ 	adsp_last_audio_ms = adsp_now_ms();
++	/*
++	 * The graph can outlive the last client by minutes, and the idle thread
++	 * powers the pair down 800 ms after it starts with nothing to play.
++	 * The first write after that must bring it back, or the HAL's frames go
++	 * to a muted pair (measured 2026-12-04: SYSST 0x0100 at the client).
++	 * A start while the pair is already running returns at once.
++	 */
++	if (mondrian_audio_amp_start() != 0) {
++		adsp_log("node write: the pair did not start");
++	}
+ 	while (uio_resid(uio) >= MONDRIAN_AUDIO_FRAME) {
+ 		user_ssize_t want = uio_resid(uio);
+ 		uint32_t frames, i, taken;
