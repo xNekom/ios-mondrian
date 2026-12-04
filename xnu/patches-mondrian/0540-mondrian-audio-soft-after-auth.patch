@@ -1,0 +1,60 @@
+xnu 0540: the CPU frame also runs when the DSP authenticates
+
+The adspsoft block that clocks the TDM from the CPU and starts the
+AW88261 pair lives inside the auth-failure branch, because it was the
+fallback for a refused DSP. Now that the DSP authenticates it never ran,
+and the pair never saw a clock (measured 2026-12-04: the graph is
+skipped, the HAL streams, no adspsoft line and no amp start). This
+runs the same sequence on the success path, before the READY wait, so
+the CPU frame owns the pins while the node stays up for the HAL.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -2330,7 +2330,8 @@
+ 	args[1] = 0;
+ 	args[2] = 0;
+ 	start = mach_absolute_time();
+-	if (adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset") != 0) {
++	int auth_rc = adsp_pas_call(ADSP_SCM_AUTH, 1, args, "auth_and_reset");
++	if (auth_rc != 0) {
+ 		uint32_t x = 0, post = 0xffffffffu;
+ 		int have_post = adsp_ready_value(&post) == 0;
+ 
+@@ -2480,6 +2481,36 @@
+ 			return;
+ 		}
+ 	}
++	/*
++	 * adspsoft is independent of the auth result: the CPU-clocked frame
++	 * is still the only one the AW88261 pair locks to on this unit (the
++	 * DSP frame reads SYSST 0x0800, the CPU one 0x0011). The failure
++	 * branch above keeps its own copy for a refused DSP; this one runs
++	 * when the auth went through, which is the state that has the node
++	 * and GLINK up for the HAL.
++	 */
++	if (auth_rc == 0 &&
++	    PE_parse_boot_argn("adspsoft", &soft, sizeof(soft)) && soft != 0) {
++		int rc2 = mondrian_audio_soft_start();
++
++		adsp_log("adspsoft: CPU-clocked TDM (dsp up) -> %d", rc2);
++		if (rc2 == 0) {
++			mondrian_audio_soft_slots(64);
++			delay(100000);
++			rc2 = mondrian_audio_amp_start();
++			adsp_log("adspsoft: amp start -> %d", rc2);
++			if (rc2 != 0) {
++				adsp_log("adspsoft: re-preparing with the clock up -> %d",
++				    mondrian_audio_amp_reprepare());
++				delay(20000);
++				rc2 = mondrian_audio_amp_start();
++				adsp_log("adspsoft: amp start again -> %d", rc2);
++			}
++			mondrian_audio_soft_report("softtdm after auth");
++			mondrian_audio_amp_report("softtdm after auth");
++			mondrian_audio_sample_pads("softtdm after auth");
++		}
++	}
+ ready:
+ 	ready = adsp_wait_ready();
+ 	/* ml_get_timebase() is a tick count, not the frequency; see the probe. */
