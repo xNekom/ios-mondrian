@@ -26,7 +26,9 @@ screen (image versions v8-v14 in NOTES.md):
                   without the directory)
   migration       LastSystemVersion so DataMigration does not run for an hour
                   on every boot
-  audio           VirtualAudio HAL plug-in disabled (mediaserverd crash)
+  audio           VirtualAudio HAL plug-in left live (it is the system-sound
+                  route; the cache filter patch and a 44.1 kHz stream are what
+                  it needs, docs/MONDIAN_AUDIO.md)
   MediaToolbox    StartRecorderServer=false (camera filter prewarm calls a
                   NULL OpenGL function without a GPU -> mediaserverd crash loop)
   SpringBoard     BKNoWatchdogs (one slow CPU path, no scene-create watchdog
@@ -161,12 +163,10 @@ def activation(root):
 
 
 def audio(root):
-    src = os.path.join(root, 'Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin')
-    dst_dir = os.path.join(root, 'Library/Audio/Plug-Ins/HAL.disabled')
-    if os.path.exists(src):
-        os.makedirs(dst_dir, exist_ok=True)
-        shutil.move(src, dst_dir)
-        print('VirtualAudio.plugin disabled')
+    # VirtualAudio stays where the HAL scans for it: it is the route iOS uses
+    # for system sounds (a ringtone included), and the port no longer needs it
+    # parked - the dyld-cache filter patch (tools/dsc-patch.py), a 44.1 kHz
+    # stream and the plug-in's own devices are what a live VAD needs.
     for conf in glob.glob(os.path.join(root, 'System/Library/Frameworks/MediaToolbox.framework/*/SubServerConfiguration.plist')):
         st = os.stat(conf)
         data = load(conf)
