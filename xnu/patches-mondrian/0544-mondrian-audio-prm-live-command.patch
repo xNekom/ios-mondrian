@@ -58,11 +58,11 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
  		ud_cmd_send(so, to, line, strlen(line));
  		return;
  	}
-+	if (strncmp(cmd, "prm ", 4) == 0) {
++	if (strncmp(cmd, "tdm prm ", 8) == 0) {
 +		uint32_t id = 0, hz = 0;
 +		int rc;
 +
-+		p = ud_cmd_num(cmd + 4, &id);
++		p = ud_cmd_num(cmd + 8, &id);
 +		if (p != NULL) {
 +			(void)ud_cmd_num(p, &hz);
 +		}
@@ -70,7 +70,7 @@ diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
 +			hz = 48000u * 4u * 32u;
 +		}
 +		rc = mondrian_adsp_prm_clock(id, hz);
-+		snprintf(line, sizeof line, "prm 0x%x at %u -> %d\n", id, hz,
++		snprintf(line, sizeof line, "tdm prm 0x%x at %u -> %d\n", id, hz,
 +		    rc);
 +		ud_cmd_send(so, to, line, strlen(line));
 +		return;

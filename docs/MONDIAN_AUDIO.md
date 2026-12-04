@@ -126,6 +126,18 @@ opened as a service port, while this port only registers for the APM; the
 packet needs that registration, not a different body. The CPU frame stays the
 default until a GPR client for the PRM service exists.
 
+**The pair's frame is 32 fs/16-bit I2S, and the DSP endpoint framed 128 BCK
+(measured 2026-12-04).** The live registers say what the profile programs:
+`I2SCTRL1 0x3408` (48 kHz, `I2SBCK 32FS`, `I2SFS 16 bits`, Philips) and
+`I2SCTRL2 0x0010` (I2S mode, right slot 1), so the pair accepts 32 or 64 bit
+clocks per frame and no more. `0547` frames two 32-bit slots on the DSP
+endpoint (64 BCK) and moves the pair to 64 fs/32-bit (`0x34e8`) so both sides
+agree; the CPU fallback frames 64 bits for the same reason. It still does not
+sound: with the graph started and eight silence periods accepted, `SYSST` reads
+`0x0000` - `CLKS` is clear, so the pads carry **no bit clock** - and the
+write-done answers come back instantly, which is what an endpoint without a
+clock does. The LPASS clock vote is therefore mandatory, not optional.
+
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
 id was not in the published list. `AudioQueueNewOutput` then succeeded and

@@ -1,0 +1,40 @@
+xnu 0546: queue a silence lead before the pair is started
+
+The DSP endpoint clocks the pads only when it has periods to render. The donor
+(MarbleAudio::startOutput) queues four silent periods between GRAPH_START and
+startAmps for exactly that reason; this port started the pair with an empty
+endpoint, so the AW88261 had no bit clock and amp start answered EIO even with
+the graph up and the pads muxed. The lead goes in before mondrian_audio_amp_start
+and the kept-graph path still follows it with the continuous render loop.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1316,6 +1316,18 @@
+ 	started = 1;
+ 
+ 	/*
++	 * The endpoint only clocks the pads once it has periods to render:
++	 * the donor queues four silent ones and starts the pair afterwards
++	 * (MarbleAudio::startOutput). Starting the pair first leaves it with no
++	 * bit clock and `amp start` answers EIO even with the graph up
++	 * (measured 2026-12-04).
++	 */
++	if (adsp_queue_ring(packet, handle, pcm_iova, "silence lead", 1,
++	    &answer) != 0) {
++		adsp_log("silence lead failed; the pair will have no clock");
++	}
++
++	/*
+ 	 * The graphs are started, so the MI2S2 bit clock runs. Power the pair
+ 	 * up and unmute it before the period is handed to the DSP; a failure
+ 	 * here leaves both parts powered down and is not fatal to the write.
+@@ -1355,7 +1367,7 @@
+ 	 * slot, and each answer arrives only after the endpoint has taken that
+ 	 * period, which keeps the second pass from overrunning the first.
+ 	 */
+-	if (adsp_queue_ring(packet, handle, pcm_iova, "silence", 1,
++	if (adsp_queue_ring(packet, handle, pcm_iova, "lead", 1,
+ 	    &answer) != 0) {
+ 		goto out;
+ 	}

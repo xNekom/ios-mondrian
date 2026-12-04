@@ -1,0 +1,83 @@
+xnu 0547: both sides of the frame are 64 fs of 32-bit slots
+
+The pair's profile programs I2SCTRL1 for 32 fs / 16-bit and I2SCTRL2 for plain
+I2S (left slot 0, right slot 1); its PLL accepts 32 or 64 fs and no more, so
+the DSP endpoint's four 32-bit slots (128 BCK) can never lock it and amp start
+answers EIO even with periods queued. The endpoint now frames two 32-bit slots
+(64 BCK) and the pair is moved to 64 fs / 32-bit (0x34e8) before its PLL runs;
+the CPU fallback frames 64 bits too, so either owner of the pads matches the
+pair. Full 32-bit words also remove the 16-bit truncation the CPU path had.
+
+diff --git a/bsd/dev/mondrian_audioreach.c b/bsd/dev/mondrian_audioreach.c
+--- a/bsd/dev/mondrian_audioreach.c
++++ b/bsd/dev/mondrian_audioreach.c
+@@ -226,7 +226,13 @@
+     put32(&w, AR_LPAIF); put32(&w, AR_I2S_TERTIARY);
+     put16(&w, 1); put16(&w, 0);
+     put32(&w, 3);
+-    put16(&w, 4); put16(&w, 32);
++    /*
++     * Two slots of 32 bits: the AW88261's I2SCTRL1 is 32 fs/16 bits by
++     * default and no more than 64 fs, so four 32-bit slots (128 BCK) is a
++     * frame its PLL cannot lock to. With two 32-bit slots the frame is 64 BCK
++     * and the pair is programmed for exactly that (see mondrian_audio_probe).
++     */
++    put16(&w, 2); put16(&w, 32);
+     /*
+      * One-slot sync pulse, not inverted. The duty of WS is then exactly
+      * 1/nslots, which is the only frame-width measurement this sampler can
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1082,6 +1082,11 @@
+ 	    &why) != 0) {
+ 		return EIO;
+ 	}
++	/* The DSP frame is 64 BCK: program the pair for it before the PLL. */
++	if (audio_amp_write(&audio_bus, a, 0x06,
++	    AUDIO_AW_I2SCTRL1_64FS_32BIT, &why) != 0) {
++		return EIO;
++	}
+ 	for (tries = 0; tries < AUDIO_AW_STATUS_TRIES; tries++) {
+ 		if (audio_amp_read(&audio_bus, a, AUDIO_AW88261_SYSST,
+ 		    &status, &why) != 0) {
+@@ -1986,6 +1991,16 @@
+ }
+ 
+ /*
++ * The pair's profile programs I2SCTRL1 for 32 fs / 16-bit (0x3408). The DSP
++ * endpoint frames two 32-bit slots, i.e. 64 BCK per frame, so the pair is
++ * moved to 64 fs / 32-bit before it starts: I2SSR 48k (8), I2SBCK 64 fs (2),
++ * I2SFS 32 bits (3), I2SMOD Philips (0), keeping the profile's reserved bits.
++ * The CPU fallback frames 64 bits too (soft_slots(64)), so both paths and the
++ * pair agree on the frame.
++ */
++#define AUDIO_AW_I2SCTRL1_64FS_32BIT	0x34e8u
++
++/*
+  * The DSP's TDM only reaches the pair when the pads belong to the mi2s2
+  * function instead of the CPU's bit-bang: function 1, 8 mA, and a pull-down on
+  * the data pads, which is what the 2026-11-27 measurement used. The soft frame
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -2475,7 +2475,9 @@
+ 			adsp_log("adspsoft: clock -> %d", rc2);
+ 			if (rc2 == 0) {
+ 				/* 32 bits/frame is what the pair locks to (0x0211, 64 reads 0x0800). */
+-				mondrian_audio_soft_slots(32);
++				/* 64 bits/frame: two 32-bit slots, what the pair is
++			 * programmed for. */
++			mondrian_audio_soft_slots(64);
+ 				delay(100000);
+ 				mondrian_audio_soft_report("clock only");
+ 				rc2 = mondrian_audio_amp_start();
+@@ -2607,7 +2609,7 @@
+ 
+ 		adsp_log("adspsoft: CPU-clocked TDM (dsp up) -> %d", rc2);
+ 		if (rc2 == 0) {
+-			mondrian_audio_soft_slots(32);
++			mondrian_audio_soft_slots(64);
+ 			delay(100000);
+ 			rc2 = mondrian_audio_amp_start();
+ 			adsp_log("adspsoft: amp start -> %d", rc2);
