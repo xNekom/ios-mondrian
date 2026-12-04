@@ -91,11 +91,13 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   and the APM/GLINK stack is up. `adspkeepgraph=1` starts the `0x0700100E` TDM
   sink with the stock ACF's four-slot TDM4S frame (4x32, slots 0/1, SD1), the
   AW88261 pair locks (`0x0011` then `0x0311`) and the HAL's frames reach the
-  speaker at the -30 dB start level (half the earlier -24 dB; `0564`)
-  (`0561`-`0563`, `docs/MONDIAN_AUDIO.md`). The PRM clock vote is refused with
-  this frame and is not needed. The UI hook spawns the aggregate client in
-  `hold` mode 25 s into SpringBoard (`mondrianaudio=1`), which is what puts
-  iOS's `'dOut'`/`'sOut'` on the plug-in; `tools/wsl/install-audio-clients.sh`
+  speaker at the stock -24 dB start level (`0561`-`0563`,
+  `docs/MONDIAN_AUDIO.md`). The PRM clock vote is refused with this frame and
+  is not needed. `0564` logs the PCM peak: a keyboard click is only -38 dBFS,
+  so lowering the amplifier to make media quieter mutes system sounds; use the
+  iOS media volume for that. The UI hook spawns the aggregate client in `hold`
+  mode 25 s into SpringBoard (`mondrianaudio=1`), which is what puts iOS's
+  `'dOut'`/`'sOut'` on the plug-in; `tools/wsl/install-audio-clients.sh`
   installs the clients. The CPU-clocked frame still plays as the fallback
   (`adspnograph=1 adspsoft=1 adspsoftpcm=1`); its gate was
   `ml_get_timebase()` being used as a frequency: the bit clock ran 39 times too
@@ -109,10 +111,11 @@ Current blockers, in order:
    the open question; QMI/ath11k and camera remain absent.
 2. **Audio output works; the rest of the route is open.** The DSP graph plays
    and the UI hook holds the aggregate that iOS uses as `'dOut'` and `'sOut'`;
-   a Spotlight key click reaches the node and the speaker at -30 dB
-   (2026-12-04, `docs/MONDIAN_AUDIO.md`). VirtualAudio stays parked for the
-   `mediaserverd` NULL-bundle-id crash, and the `AudioServicesPlaySystemSound`
-   probe from a spawned client produces no frames (a real UI sound does).
+   a Spotlight key click reaches the node and the speaker at -24 dB (the click
+   is only -38 dBFS, so a lower amplifier mutes it; measured 2026-12-04,
+   `docs/MONDIAN_AUDIO.md`). VirtualAudio stays parked for the `mediaserverd`
+   NULL-bundle-id crash, and the `AudioServicesPlaySystemSound` probe from a
+   spawned client produces no frames (a real UI sound does).
 3. **Metal is partial.** Metal2Vulkan passes blit/clear tests. WebKit's GPU
    and WebContent hooks fire but still allocate `w30r` surfaces and paint
    black; the Gestalt interposers are never called, so 8-bit is not the

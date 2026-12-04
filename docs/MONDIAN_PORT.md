@@ -375,8 +375,8 @@ The ADSP authenticates and the graph plays (2026-12-04): the phone's own
 `adsp.mbn` reaches PAS1 `rc=0`, the APM answers, and `adspkeepgraph=1` starts
 the device graph with the stock ACF's four-slot TDM4S frame (4x32, slots 0/1,
 SD1). The AW88261 pair locks (`0x0011` then `0x0311`) and the HAL's frames reach
-the speaker; `0561`-`0564` restore the endpoint, keep the ACF's interface
-registers, restart the pair on the first write and start 6 dB lower at -30 dB
+the speaker; `0561`-`0563` restore the endpoint, keep the ACF's interface
+registers and restart the pair on the first write, and `0564` logs the PCM peak
 (`docs/MONDIAN_AUDIO.md`). The PRM clock vote is refused with this frame and is
 not needed. The 2026-11-27 boot used the same frame; a December detour through a
 two-slot I2S endpoint answered `apm speaker config` status=3.
@@ -390,9 +390,10 @@ the node and the DSP are measured; the UI hook spawns
 `mondrian-audio-aggregate` in `hold` mode 25 s into every SpringBoard, which
 sets `'dOut'` and `'sOut'` to an aggregate over `Speaker`
 (`tools/wsl/install-audio-clients.sh` installs it). A tap on a Spotlight key then
-produced `audio node: PCM` and both amplifiers restarted at -30 dB (measured
-2026-12-04). The `AudioServicesPlaySystemSound` probe from a spawned process
-produces no frames; a real UI sound does.
+produced `audio node: PCM` and both amplifiers restarted at -24 dB (measured
+2026-12-04); the click is only -38 dBFS, so a lower amplifier mutes it. The
+`AudioServicesPlaySystemSound` probe from a spawned process produces no frames;
+a real UI sound does.
 
 **The iOS side writes into the node through an aggregate device.** The HAL
 plug-in loads and opens `/dev/mondrian-audio` (`audio node opened`,

@@ -6,13 +6,13 @@ config` status=0 and both `start graph` status=0), the AW88261 pair locks to
 the DSP's TDM frame (`SYSST 0x0011`, then `0x0311` once the power stage is up)
 at both 0x34 and 0x35, and an aggregate IOProc's PCM reaches
 `/dev/mondrian-audio` (`audio node: PCM 256 frames`) and is heard on the
-speaker at the amplifier's -30 dB start level (half the amplitude of the
-earlier -24 dB). The frame is the stock ACF's four-slot TDM4S (4x32, slots 0/1,
-lane SD1/gpio124), and the PRM clock vote is refused (status=1) with it and is
-not needed: the graph clocks the line itself. `0561`-`0564` restore that
-endpoint after a two-slot I2S detour (`apm speaker config` status=3), keep the
-ACF's interface registers, restart the pair on the first HAL write after the
-idle power-down, and start 6 dB lower.
+speaker at the amplifier's stock -24 dB start level. The frame is the stock
+ACF's four-slot TDM4S (4x32, slots 0/1, lane SD1/gpio124), and the PRM clock
+vote is refused (status=1) with it and is not needed: the graph clocks the line
+itself. `0561`-`0563` restore that endpoint after a two-slot I2S detour (`apm
+speaker config` status=3), keep the ACF's interface registers and restart the
+pair on the first HAL write after the idle power-down; `0564` logs the PCM
+peak.
 
 **The CPU path also plays, without the DSP (measured 2026-12-02).** The CPU
 clocks the TDM line and drives the AW88261 pair directly: `amp start 0`,
@@ -102,7 +102,7 @@ four times and `143360 frames to the kernel, 0 dropped` in 2.98 s. A plain
 client, and with `'sOut'` on it a system sound should follow the same path.
 
 **The aggregate reaches the speaker on the DSP path (measured 2026-12-04).**
-With `0561`-`0564` and `adspkeepgraph=1`, the aggregate client created its
+With `0561`-`0563` and `adspkeepgraph=1`, the aggregate client created its
 device (`agg=108`), set `'dOut'` and `'sOut'`, started its IOProc
 (`ioproc -> 0`, `start -> 0`) and the kernel logged `audio node: PCM 256
 frames`; both amplifiers read `SYSST 0x0311` and the tone was heard. The client
@@ -111,12 +111,19 @@ aggregate when present and spawns it in `hold` mode 25 s into every SpringBoard;
 `tools/wsl/install-audio-clients.sh` builds both clients, installs them at
 `/private/var/vm` and verifies the Mach-O magic with `rf`. Measured: the hook
 spawned it (`holding aggregate 108`), a tap on a Spotlight key produced
-`audio node: PCM 256 frames` and both amplifiers restarted at `0x0311`/-30 dB.
+`audio node: PCM 256 frames` and both amplifiers restarted at `0x0311`/-24 dB.
 The `AudioServicesPlaySystemSound` probe from `mondrian-audio-play sysonly`
 produces no frames in a spawned process (no session), but a real UI sound does.
 While no client writes, the keep-graph loop still re-queues the eight periods
 every ~80 ms (the GLINK load noted above) and the idle thread powers the pair
 down, so it is quiet but not idle.
+
+**A keyboard click is -38 dBFS; the amplifier's stock -24 dB is the audible
+floor (measured 2026-12-04).** `0564` logs `mas_peak_in`: a Spotlight key click
+reads `peak 403` of 32768. At the stock -24 dB it is a quiet click; at -30 dB
+it is inaudible. Do not lower the amplifier's fixed gain to make media
+quieter - it mutes system sounds before media. Media volume is iOS's, and the
+ringer volume is the one the keyboard click follows.
 
 **The CPU frame is the limit on quality, not the route (measured 2026-12-04).**
 The kernel's frames reach the pair and it locks, but the same PCM sounds
