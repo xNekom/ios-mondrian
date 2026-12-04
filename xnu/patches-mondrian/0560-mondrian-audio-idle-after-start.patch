@@ -1,0 +1,26 @@
+xnu 0560: the idle mark is set after the pair starts
+
+The start takes seconds over bit-banged I2C and the idle thread read that as
+silence, powering the pair down the moment it came up. The mark is set after
+mondrian_audio_amp_start() returns; every write keeps refreshing it.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -864,10 +864,15 @@
+ 	 * CoreAudio opens before the first buffer; starting here hides the
+ 	 * bit-banged I2C start behind the client's own start-up.
+ 	 */
+-	adsp_last_audio_ms = adsp_now_ms();
+ 	if (mondrian_audio_amp_start() != 0) {
+ 		adsp_log("node open: the pair did not start");
+ 	}
++	/*
++	 * The start takes seconds over bit-banged I2C; the idle thread must not
++	 * count that as silence and power the pair down the moment it is up
++	 * (measured 2026-12-04), so the mark is set once it has returned.
++	 */
++	adsp_last_audio_ms = adsp_now_ms();
+ 	adsp_log("audio node opened");
+ 	return 0;
+ }

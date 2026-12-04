@@ -1,0 +1,21 @@
+xnu 0559: a node write keeps the pair powered
+
+The idle thread powered the pair down 800 ms after the node opened, because only
+open and close refreshed the activity mark: playback was cut mid-sound. Every
+mas_dev_write now refreshes it.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -892,6 +892,11 @@
+ 	int16_t in[256 * 2];
+ 	int error = 0;
+ 
++	/*
++	 * Every write is audio: without this the idle thread powers the pair
++	 * down 800 ms after the open, in the middle of the sound.
++	 */
++	adsp_last_audio_ms = adsp_now_ms();
+ 	while (uio_resid(uio) >= MONDRIAN_AUDIO_FRAME) {
+ 		user_ssize_t want = uio_resid(uio);
+ 		uint32_t frames, i, taken;
