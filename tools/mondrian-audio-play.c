@@ -4,6 +4,8 @@
  * the UI hook's run watcher, like the audio probe:
  *
  *   /private/var/vm/mondrian-audio-play
+ *   /private/var/vm/mondrian-audio-play sysonly    (one system sound, no queue)
+ *   /private/var/vm/mondrian-audio-play vol 0.5    (set the media volume)
  *
  * It makes the HAL device whose UID is Speaker the default output, starts an
  * AudioQueue on it and runs for three seconds. The kernel logs the frames the
@@ -236,6 +238,45 @@ main(int argc, char **argv)
 		if (snd != NULL) {
 			snd(1104);      /* Tock */
 			sleep(3);
+		}
+		return 0;
+	}
+	/*
+	 * vol SCALAR: set the media volume through AVSystemController, the private
+	 * class MPVolumeView uses. "Audio/Video" is the media volume; the ringer
+	 * (which the keyboard click follows) is a separate category untouched.
+	 */
+	if (argc > 2 && strcmp(argv[1], "vol") == 0) {
+		typedef signed char vol_bool;
+		typedef struct objc_class *vol_class;
+		typedef struct objc_selector *vol_sel;
+		extern vol_class objc_getClass(const char *);
+		extern vol_sel sel_registerName(const char *);
+		extern void *objc_msgSend(void);
+		void *cel = dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY);
+		vol_class cls = cel != NULL ? objc_getClass("AVSystemController") : NULL;
+
+		if (cls == NULL) {
+			cel = dlopen("/System/Library/PrivateFrameworks/MediaToolbox.framework/MediaToolbox", RTLD_LAZY);
+			cls = cel != NULL ? objc_getClass("AVSystemController") : NULL;
+		}
+		printf("MONDRIAN VOL: framework %p class %p\n", cel, cls);
+		mondrian_play_log("vol framework %p class %p", cel, cls);
+		if (cls != NULL) {
+			void *(*shared)(void *, vol_sel) = (void *(*)(void *, vol_sel))objc_msgSend;
+			vol_bool (*setv)(void *, vol_sel, float, void *) = (vol_bool (*)(void *, vol_sel, float, void *))objc_msgSend;
+			vol_bool (*getv)(void *, vol_sel, float *, void *) = (vol_bool (*)(void *, vol_sel, float *, void *))objc_msgSend;
+			void *(*mkstr)(void *, vol_sel, const char *) = (void *(*)(void *, vol_sel, const char *))objc_msgSend;
+			vol_class nsc = objc_getClass("NSString");
+			void *category = mkstr((void *)nsc, sel_registerName("stringWithUTF8String:"), "Audio/Video");
+			void *ctrl = shared((void *)cls, sel_registerName("sharedAVSystemController"));
+			float want = (float)atof(argv[2]);
+			float now = -1.0f;
+			vol_bool ok = setv(ctrl, sel_registerName("setVolumeTo:forCategory:"), want, category);
+
+			(void)getv(ctrl, sel_registerName("getVolume:forCategory:"), &now, category);
+			printf("MONDRIAN VOL: %.2f -> %d now %.2f\n", want, (int)ok, now);
+			mondrian_play_log("vol %.2f -> %d now %.2f", want, (int)ok, now);
 		}
 		return 0;
 	}
