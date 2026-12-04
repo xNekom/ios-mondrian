@@ -1,0 +1,44 @@
+xnu 0543: the prm vote is opt-in, the pad mux is not
+
+The DSP graph starts (`status=0` twice) whenever no PRM request precedes it,
+and fails with `status=1` when our unanswered vote does; every boot before 0542
+proves the first half. The part of 0542 the DSP frame actually needed is the
+pad mux: without it the LPASS clock never reaches the pair no matter who
+generates it. So `adspkeepgraph=1` now muxes sck/ws/data0/data1 to mi2s2 and
+starts the graph without the vote, and `adspvote=1` adds the PRM request back
+for the day the service registration is right.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1223,9 +1223,21 @@
+ 	mondrian_audio_amp_diag("no clocks");
+ 
+ 	if (adsp_keep_graph()) {
+-		int voted = 0;
++		int voted = 0, want_vote = 0;
+ 
+ 		/*
++		 * The vote is opt-in (`adspvote=1`): the PRM request is still
++		 * unanswered on this port and a failed one leaves GRAPH_START
++		 * at status=1, while the graph starts fine without it. The pads
++		 * are muxed either way, which is the part the DSP frame needs.
++		 */
++		(void)PE_parse_boot_argn("adspvote", &want_vote,
++		    sizeof(want_vote));
++		if (want_vote == 0) {
++			mondrian_audio_pads_i2s(1);
++			goto vote_done;
++		}
++		/*
+ 		 * The LPASS drives the pads only when the audio core is voted
+ 		 * on. The donor asks the PRM for clock 0x204 at the frame's bit
+ 		 * clock (rate x slots x bits) before the graph is prepared, and
+@@ -1247,6 +1259,7 @@
+ 		clock_voted = voted;
+ 		mondrian_audio_pads_i2s(1);
+ 	}
++vote_done:
+ 
+ 	for (unsigned i = 0; i < graph_sg_count; i++) {
+ 		token = ++adsp_ar_token;
