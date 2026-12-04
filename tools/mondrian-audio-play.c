@@ -394,6 +394,26 @@ main(int argc, char **argv)
 		printf("MONDRIAN PLAY: sOut before %d id %u set %u -> %d after %u\n",
 		    (int)g1, (unsigned)before, (unsigned)speaker, (int)st,
 		    (unsigned)after);
+		/*
+		 * The ringtone test, in one place: with 'sOut' on our Speaker,
+		 * ask the system (not this process) for a system sound and see
+		 * whether the driver's StartIO follows. It is what tells "the
+		 * route is ours" from "the route is ignored".
+		 */
+		{
+			void *tb = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+			    RTLD_LAZY);
+			typedef void (*snd_fn)(uint32_t);
+			snd_fn snd = tb ? (snd_fn)dlsym(tb,
+			    "AudioServicesPlaySystemSound") : NULL;
+
+			printf("MONDRIAN PLAY: system sound %s\n",
+			    snd != NULL ? "sending" : "MISSING");
+			if (snd != NULL) {
+				snd(1104);      /* Tock */
+				sleep(2);
+			}
+		}
 	}
 	/*
 	 * The stream/layout reads below are diagnostics, and on 2026-12-02 the

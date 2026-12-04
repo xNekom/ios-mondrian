@@ -58,6 +58,10 @@
  * Log lines start "MondrianAudio:" (stderr, as HackiOS does).
  */
 #include <dlfcn.h>
+
+/* 'slay': the buffer list an IOProc is handed. The SDK this builds against
+ * does not name it, and CoreAudio refuses a device that cannot describe it. */
+#define kAudioDevicePropertyStreamConfiguration 0x736c6179
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -721,7 +725,8 @@ struct value {
 	bool string;                    /* a CFString: the caller gets its own reference */
 	bool url;                       /* a CFURL: likewise */
 	union {
-		UInt32 words[4];
+		UInt32 words[8];
+		UInt32 list[6];         /* AudioBufferList: count, pad, chans, size, data */
 		Float64 number;
 		Float32 decimal;
 		CFStringRef string;
@@ -909,6 +914,22 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyDeviceCanBeDefaultDevice:
 		case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
 			WORD(d->output != 0);
+			break;
+		case kAudioDevicePropertyStreamConfiguration:
+			/*
+			 * The buffer list an IOProc is handed, and what the route gate
+			 * reads: one buffer of the device's channels on the output
+			 * scope, none on the input. It was absent, and CoreAudio
+			 * refuses a device it cannot describe this way
+			 * (AudioQueueStart answered kAudioQueueErr_InvalidDevice).
+			 */
+			v.u.list[0] = scope == kAudioObjectPropertyScopeInput ? 0 : 1;
+			v.u.list[1] = 0;
+			v.u.list[2] = 2;
+			v.u.list[3] = 0;
+			v.u.list[4] = 0;
+			v.u.list[5] = 0;
+			v.size = 4 * sizeof(UInt32) + sizeof(void *);
 			break;
 		case kAudioDevicePropertyDeviceIsRunning:
 			WORD(d->running != 0);
