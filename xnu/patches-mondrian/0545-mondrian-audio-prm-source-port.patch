@@ -1,0 +1,94 @@
+xnu 0545: the prm request goes out on the prm service port
+
+Every clock id we tried (0x204, 0x30c, 0x307, 0x100..0x103, 0x200..0x202)
+timed out, so the id is not what the DSP rejects. Mainline's q6prm sends the
+same body but with the PRM service as the packet's source port (its APM
+requests use src=1, dst=1), while ours left the APM port in place. The live
+command now takes the port (`tdm prm ID [HZ] [PORT]`, default 2) and the boot
+path votes on port 2.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1090,24 +1090,28 @@
+  * the DSP accepted it, -1 on a timeout or a refusal.
+  */
+ int
+-mondrian_adsp_prm_clock(uint32_t id, uint32_t hz)
++mondrian_adsp_prm_clock(uint32_t id, uint32_t hz, uint32_t port)
+ {
+ 	uint8_t packet[GPR_MAX_PACKET];
+ 	ArAnswer answer;
+ 	uint32_t token, length;
+ 
++	if (port == 0) {
++		port = AR_PRM_IID;
++	}
++
+ 	if (adsp_glink_ch == NULL || adsp_glink_ch->up == 0) {
+ 		adsp_log("prm clock: glink is down");
+ 		return -1;
+ 	}
+ 	token = ++adsp_ar_token;
+-	length = ar_prm_clock(packet, (uint32_t)sizeof packet,
+-	    ADSP_GLINK_PORT, token, id, hz);
++	length = ar_prm_clock(packet, (uint32_t)sizeof packet, port, token,
++	    id, hz);
+ 	if (length == 0) {
+ 		adsp_log("prm clock 0x%x: the packet did not fit", id);
+ 		return -1;
+ 	}
+-	adsp_log("prm clock 0x%x at %u Hz", id, hz);
++	adsp_log("prm clock 0x%x at %u Hz via port %u", id, hz, port);
+ 	return adsp_apm_exchange(packet, length, token, &answer, "prm clock");
+ }
+ 
+@@ -1272,7 +1276,7 @@
+ 		 */
+ 		token = ++adsp_ar_token;
+ 		length = ar_prm_clock(packet, (uint32_t)sizeof packet,
+-		    ADSP_GLINK_PORT, token, ADSP_PRM_CLOCK,
++		    AR_PRM_IID, token, ADSP_PRM_CLOCK,
+ 		    format.rate * 4u * 32u);
+ 		if (length != 0 && adsp_apm_exchange(packet, length, token,
+ 		    &answer, "prm clock") == 0) {
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -69,7 +69,7 @@
+ extern void mondrian_audio_soft_stop(void);
+ extern void mondrian_audio_soft_slots(uint32_t bits);
+ extern void mondrian_audio_soft_ws(uint32_t high, uint32_t invert);
+-extern int mondrian_adsp_prm_clock(uint32_t id, uint32_t hz);
++extern int mondrian_adsp_prm_clock(uint32_t id, uint32_t hz, uint32_t port);
+ extern void mondrian_audio_soft_clean(uint32_t ms);
+ extern void mondrian_audio_soft_rate(uint32_t khz);
+ extern void mondrian_audio_soft_div(uint32_t ticks);
+@@ -2086,19 +2086,22 @@
+ 		return;
+ 	}
+ 	if (strncmp(cmd, "tdm prm ", 8) == 0) {
+-		uint32_t id = 0, hz = 0;
++		uint32_t id = 0, hz = 0, port = 0;
+ 		int rc;
+ 
+ 		p = ud_cmd_num(cmd + 8, &id);
+ 		if (p != NULL) {
+-			(void)ud_cmd_num(p, &hz);
++			p = ud_cmd_num(p, &hz);
++		}
++		if (p != NULL) {
++			(void)ud_cmd_num(p, &port);
+ 		}
+ 		if (hz == 0) {
+ 			hz = 48000u * 4u * 32u;
+ 		}
+-		rc = mondrian_adsp_prm_clock(id, hz);
+-		snprintf(line, sizeof line, "tdm prm 0x%x at %u -> %d\n", id, hz,
+-		    rc);
++		rc = mondrian_adsp_prm_clock(id, hz, port);
++		snprintf(line, sizeof line, "tdm prm 0x%x at %u port %u -> %d\n",
++		    id, hz, port != 0 ? port : 2u, rc);
+ 		ud_cmd_send(so, to, line, strlen(line));
+ 		return;
+ 	}
