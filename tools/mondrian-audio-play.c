@@ -391,6 +391,9 @@ main(int argc, char **argv)
 		mondrian_play_log("sOut before %d id %u, set %u -> %d, after id %u",
 		    (int)g1, (unsigned)before, (unsigned)speaker, (int)st,
 		    (unsigned)after);
+		printf("MONDRIAN PLAY: sOut before %d id %u set %u -> %d after %u\n",
+		    (int)g1, (unsigned)before, (unsigned)speaker, (int)st,
+		    (unsigned)after);
 	}
 	/*
 	 * The stream/layout reads below are diagnostics, and on 2026-12-02 the
