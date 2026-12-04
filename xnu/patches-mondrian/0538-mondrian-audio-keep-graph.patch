@@ -1,0 +1,40 @@
+xnu 0538: keep the probe graph (and the amp) running for the hal
+
+The APM probe opens a graph, plays its beeps and tears everything down.
+adsp_pcm_va then has no consumer: mas_dev_write copies the HAL periods
+into a ring nobody drains, which is the silence the route fix exposed.
+adspkeepgraph=1 returns before the teardown, leaving the graph open, the
+TDM clocking and the AW88261 pair unmuted, so the DSP renders what the
+HAL writes; without the flag the probe behaves exactly as before.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -1275,6 +1275,27 @@
+ 	mondrian_audio_smmu_report("after write");
+ 
+ out:
++	/*
++	 * The probe tears its graph down when the beeps are over, and with it
++	 * goes the only thing that drains adsp_pcm_va: the HAL then writes its
++	 * ring into a buffer nobody consumes. `adspkeepgraph=1` leaves the graph
++	 * open, the TDM clocking and the AW88261 pair unmuted, so the HAL's
++	 * periods are the ones the DSP renders.
++	 */
++	{
++		static int keep = -1;
++
++		if (keep < 0) {
++			uint32_t v = 0;
++
++			keep = (PE_parse_boot_argn("adspkeepgraph", &v,
++			    sizeof(v)) && v != 0) ? 1 : 0;
++		}
++		if (keep) {
++			adsp_log("graph kept running (amp up, ring drained by the DSP)");
++			return;
++		}
++	}
+ 	if (amps) {
+ 		mondrian_audio_amp_stop();
+ 		amps = 0;
