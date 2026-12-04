@@ -152,7 +152,20 @@ HFS+ volume, journal off before boot (`NOTES.md`), and adds the dyld
 cache links, the system keybag and the log directories the daemons expect. `ios-root-tweaks.py` applies the
 bring-up changes (skip Setup, seed activation, drop daemons that need missing
 hardware, disable the watchdogs that kill slow apps); its header explains each
-one. The device tree builder copies `/product` from the real iPhone X device
+one.
+
+**Editing an image from WSL.** The WSL kernel ships `hfsplus` as a module that
+`modprobe` cannot find (it sits in `/lib/modules/updates/`, outside the
+versioned directory). Load it by path and the raw root image mounts read-write,
+which is how a root change costs an image edit and a flash instead of a boot:
+
+```sh
+insmod /lib/modules/updates/hfsplus.ko
+mount -t hfsplus -o rw,loop,force /root/ios-root.raw /mnt/iosroot
+```
+
+The `.simg` is sparse and does not mount; `simg2img` it first and `mk-simg.py`
+it back afterwards. The device tree builder copies `/product` from the real iPhone X device
 tree, which MobileGestalt needs — extract it once, without the whole IPSW:
 
 ```sh
