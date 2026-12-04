@@ -114,17 +114,17 @@ SpringBoard stuck at "lock step stuck"). The arg is out of `tools/boards.py`.
 (measured 2026-12-04).** `0542` gives the DSP path the donor's order: ask the
 PRM for clock `0x204` at the frame's bit clock (`48000 x 4 x 32` = 6.144 MHz)
 before `GRAPH_PREPARE`, mux the four pads to mi2s2 function 1, keep the graph up
-and re-queue the PCM ring instead of the beep pass. The ring answers
-`apm prm clock timeout` (no reply at all) and then
-`apm start graph opcode=0x1001002 status=1`: the failed vote itself leaves the
-graph unable to start. Every other boot - including the ones that kept the
-graph with `adspkeepgraph=1` and no vote - reports `status=0` twice, so the
-graph configuration is not the problem and the PRM packet is. Mainline's
-`q6prm.c` confirms the body we send (`PARAM_ID_RSC_AUDIO_HW_CLK 0x0800102c`,
-`num_clk_id`, id, freq, attr, root) but sends it with the **PRM service's**
-source port (`gdev->svc.id`), not the APM one, so the missing piece is a GPR
-client registered for the PRM service rather than a different payload. The CPU
-frame stays the default until then.
+and re-queue the PCM ring instead of the beep pass. With `0543` the pads and the
+graph are right - `pads: mi2s2 function` and `start graph status=0` twice - but
+`amp start` then answers EIO: without the vote the LPASS has no bit clock for
+the pair. The vote itself is never answered: `0545` adds the live
+`tdm prm ID [HZ] [PORT]` and every combination tried - ids `0x204`, `0x30c`,
+`0x307`, `0x100`..`0x103`, `0x200`..`0x202`, source ports 1 and 2 - times out,
+so the DSP is dropping the packet rather than refusing the id. Mainline shows
+why: PRM is its own GPR service (`qcom,q6prm`), announced by the ADSP and
+opened as a service port, while this port only registers for the APM; the
+packet needs that registration, not a different body. The CPU frame stays the
+default until a GPR client for the PRM service exists.
 
 **A saved default that outlives its aggregate is a trap (measured
 2026-12-04).** iOS had a device named `aggregate` as `'dOut'` even though that
