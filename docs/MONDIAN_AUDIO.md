@@ -46,10 +46,17 @@ speakers; it does not use audio routing"). On iOS that port belongs to
 (`rename -> -1 errno 13`: the root is read-only for userland). So the route is
 VirtualAudio, not another plug-in property, and VAD then needs two more things
 this port does not have: a 44.1 kHz stream (a RingtonePreview runs at 44100 and
-a 48 kHz-only device is dropped) and the "HAL Speaker Protection" metadata its
-`'crnp'` route-configuration handler gates on (the `0x18ac64` family in this
-build's cache, the same class of site as the kind-1 filter `dsc-patch.py`
-patches).
+a 48 kHz-only device is dropped; the HAL now offers `44100..48000`) and the
+"HAL Speaker Protection" metadata its `'crnp'` route-configuration handler
+gates on (the `0x18ac64` family in this build's cache, the same class of site
+as the kind-1 filter `dsc-patch.py` patches).
+
+Getting the plug-in back is not userland's job: the client that tries
+(`rename HAL.disabled -> HAL`) runs as mobile (uid 501) and gets `EACCES`, and
+a `/Library/LaunchDaemons` job written as root did not run (measured
+2026-12-04: `HAL/VirtualAudio.plugin/Info.plist` still `-2` after the boot, no
+`mondrian.vad` line in the ring). The next attempt is a kernel helper or a
+daemon whose exec is verified with a marker file, before any cache work.
 
 **The amplifier is never started on the DSP path.** `0506` already calls
 `mondrian_audio_amp_start()` after the two `GRAPH_START`s, and a boot with
