@@ -1207,6 +1207,8 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 		Float64 wanted = size == sizeof(Float64) ? *(const Float64 *)data : 0;
 
 		if (!(wanted >= 44100 && wanted <= MONDRIAN_AUDIO_RATE)) {
+			hal_note("nominal rate %.0f refused (44100..%u)", wanted,
+			    (unsigned)MONDRIAN_AUDIO_RATE);
 			return kAudioDeviceUnsupportedFormatError;
 		}
 		if (wanted != device_rate) {
@@ -1239,6 +1241,19 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 			device_rate = wanted->mSampleRate;
 			return 0;
 		}
+		/*
+		 * Say what was refused: a client that cannot program the stream
+		 * never reaches StartIO, and without the numbers the ring says
+		 * only that nothing was heard (a ringtone does exactly that).
+		 */
+		hal_note("format refused: %.0f Hz fmt 0x%x %u ch %u bits "
+		    "%u Bpf flags 0x%x (ours %.0f/0x%x/%u/%u)", wanted->mSampleRate,
+		    (unsigned)wanted->mFormatID, (unsigned)wanted->mChannelsPerFrame,
+		    (unsigned)wanted->mBitsPerChannel,
+		    (unsigned)wanted->mBytesPerFrame,
+		    (unsigned)wanted->mFormatFlags, format.mSampleRate,
+		    (unsigned)format.mFormatID, (unsigned)format.mChannelsPerFrame,
+		    (unsigned)format.mBitsPerChannel);
 		return kAudioDeviceUnsupportedFormatError;
 	}
 }

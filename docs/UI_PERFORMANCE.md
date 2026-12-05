@@ -11,6 +11,17 @@ and no rebuild.
 
 ## When the screen stops presenting
 
+**The driver's blank froze the compositor (measured 2026-12-05).** With the
+board's `mondrianfb_blank=30` the panel blanks after thirty seconds without a
+frame, but the blank is the driver's own DCS write: iOS never sees its display
+sleep and never knows to resume, so CoreAnimation stays at
+`ca begin 0 commit 0 display 0`, the clock in the status bar freezes, and a
+touch brings the panel back (`MONDRIAN FB: panel wake (touch)`) with the last
+frame still on it - the phone looks hung. `mondrianfb_blank=0` keeps the
+compositor presenting and the clock ticks again (two captures 70 s apart moved
+from 4:03 to 4:04). Stock idle blanking needs the framebuffer's power state
+wired to iOS, not this timer.
+
 A boot that reaches SpringBoard and then stops drawing is not always a frame
 budget problem: the compositor only presents when something changes, so `fps 0`
 on a still screen is normal, and what matters is whether a touch brings a frame.

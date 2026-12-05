@@ -128,6 +128,12 @@ int
 main(int argc, char **argv)
 {
 	const int hold = argc > 1 && strcmp(argv[1], "hold") == 0;
+	/*
+	 * Silent by default: the hook spawns this at every boot and a tone there
+	 * is noise. `tone` is the bring-up test, `hold`/no argument just creates
+	 * the aggregate, makes it the default and keeps it alive.
+	 */
+	const int tone = argc > 1 && strcmp(argv[1], "tone") == 0;
 
 	void *ca = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
 	    RTLD_LAZY);
@@ -211,7 +217,7 @@ main(int argc, char **argv)
 	}
 	dump_devices(get_size, get);
 
-	if (hold) {
+	if (hold || !tone) {
 		printf("MONDRIAN AGG: holding aggregate %u\n", (unsigned)agg);
 		for (;;) {
 			struct timespec ts = { 3600, 0 };

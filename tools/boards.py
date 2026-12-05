@@ -349,7 +349,11 @@ MONDRIAN = Board(
              # its timer never fires. A duplicate key is last-wins
              # (`PE_parse_boot_argn`), so override this one with EXTRA_ARGS,
              # never PREFIX_ARGS (docs/UI_PERFORMANCE.md).
-             'mondrianfb_blank=30 '
+             # The driver's own blank freezes the compositor: iOS never sees the
+             # display sleep and does not resume CA when the panel comes back
+             # (docs/UI_PERFORMANCE.md, measured 2026-12-05). 0 keeps the UI
+             # presenting; only a real display power state may blank it.
+             'mondrianfb_blank=0 '
              # The hook in SpringBoard (0x4) renders: lock screen, home screen,
              # Control Center, apps; the whole hook in backboardd or
              # runningboardd leaves the glass black, measured 2026-11-16
