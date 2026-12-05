@@ -2078,18 +2078,20 @@ exists, the provider logs every `newBufferWithLength:options:` and
 the array is empty at index 0 and **no** buffer, heap buffer, texture or
 function creation reaches the bridged device before the throw, so the renderer
 is not using the device the provider hands `MTLCreateSystemDefaultDevice`.
-Filling `CAMetalLayer`'s nil device with this port's device
-(`mondrian-metal: CAMetalLayer device filled`) changes nothing: no
-`nextDrawable` call follows, so the layer is not the path either. Disassembling
-NanoUniverse from the iOS 16.7.16 cache names the throw exactly:
+Disassembling NanoUniverse from the iOS 16.7.16 cache names the throw exactly:
 `-[NUNIAegirRenderer getOrCreateUniformBufferforFrameBufferIndex:]` does
 `[self->_device newBufferWithLength:0x1b0 options:1]` and then
 `[self->_renderUniformsBuffers addObject:]` with the result, and
 `initWithPixelFormat:textureSuffix:rendererStyle:` sets `_device` from
-`[<a class> sharedDevice]`, a device this port never made. The provider now
+`[<a class> sharedDevice]`, which is **nil** on this port. The provider now
 hooks that init through `_dyld_register_func_for_add_image` (NanoUniverse loads
-after the dylib), logs the device's class and `name`, and replaces it with this
-port's device while the trigger exists.
+after the dylib), logs `AegirRenderer device nil (-)`, and replaces `_device`
+with this port's device while the trigger exists. Measured in the same boot: the
+nil insert is gone (`0`), 279 buffers are made on the bridged device, and the
+Astronomy preview draws its black scene with the clock instead of staying
+white. What remains is a SIGTRAP in a NanoUniverse teardown path
+(`NanoUniverse+0x5440` -> `objc_storeStrong` -> `_objc_rootDealloc`) on some
+launches, and the starfield/Unity previews still draw nothing visible.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that
