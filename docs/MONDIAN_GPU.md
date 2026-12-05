@@ -2023,8 +2023,19 @@ Turnip in place the same line turns into
 `device "Turnip Adreno (TM) 725" for AegirPoster` and Settings -> Wallpaper
 draws the real poster (the editor shows its colour bands and clock). That is the
 first real client the Metal stack has served. `tools/install-mondrian-metal.sh`
-pushes the three files (`libmondrianmetal`, Turnip, the still) and verifies each;
-`PosterBoard` still aborts, so the host process is the next crash to chase.
+pushes the three files (`libmondrianmetal`, Turnip, the still) and verifies each.
+
+**The poster now dies on a nil Metal object, not on a missing device (measured
+2026-12-05).** The uncaught exception is
+`NSInvalidArgumentException ... -[__NSArrayM insertObject:atIndex:]: object cannot
+be nil`, and the slide-adjusted backtrace of the SIGABRT is
+`objc_terminate` -> `demangling_terminate_handler` ->
+`__aligned_malloc_with_fallback`. So WallpaperKit builds an array of Metal
+objects and inserts one that a failed creation returned as nil (a pipeline or a
+texture); the Emoji/Color previews and the editor's bands draw, which means the
+device, the queues and most pipelines work. The next measurement is in the
+provider: log every nil function/pipeline/texture it returns to the poster
+process, and the poster that still blanks (Astronomy, Unity) names its shader.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that
