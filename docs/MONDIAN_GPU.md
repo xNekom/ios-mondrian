@@ -1978,13 +1978,21 @@ and the pieces this port is missing:
   loads; interposing `MTLCreateSystemDefaultDevice` (this port's provider) does
   not reach it. `0114` publishes that service *empty* on purpose, so the 0562
   boot cannot turn CA over to Metal until the accelerator port and the bundle
-  exist. That is the first real piece of work, not the provider.
+  exist. That is the first real piece of work, not the provider. `0567` adds
+  both properties behind `mondrianmetalca=1`, and
+  `tools/make-metal-plugin-bundle.sh` builds and installs the bundle in
+  `/System/Library/Extensions` (this root keeps `AGXMetalA11.bundle` there,
+  measured). The principal class opens `libmondrianmetal.dylib`, answers
+  `native_bridge_metal_open`'s device, and logs which initializer Metal used to
+  `/dev/console`; it is built (Mach-O arm64) but not yet run, and whether the
+  root accepts a write to that directory is unmeasured.
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
   needed for RenderBox's icons (blank Dock/Settings icons). This port's bridge
-  answers 1001/1002/1003 + Common1/2 only, so a family bump is the cheapest
-  measurable knob for the first Metal boot.
+  answered 1001/1002/1003 + Common1/2; it now answers Apple1 through Apple4 plus
+  Common1/2 (`TARGET_FAMILIES`), which is the cheapest measurable knob for the
+  first Metal boot.
 - **AIR64 as the device architecture.** stambha makes Metal hand back AIR slices
   (`targetDeviceArchitecture` = `CPU_TYPE_AIR64`); this port's
   `native_bridge_metal_variant_hook` exists because iOS 16 QuartzCore seems to

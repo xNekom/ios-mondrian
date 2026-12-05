@@ -1,0 +1,35 @@
+xnu 0567: let CoreAnimation load this port's Metal driver
+
+CoreAnimation asks the registry for IOAcceleratorES before it chooses a
+renderer and only looks for Metal when that service carries MetalPluginName and
+MetalPluginClassName, which 0114 leaves empty on purpose so the stable boot
+keeps the software/GLES path. With mondrianmetalca=1 the accelerator names the
+bundle tools/make-metal-plugin-bundle.sh installs in /System/Library/Extensions,
+where this root keeps its Metal drivers (measured: AGXMetalA11.bundle), and
+CoreAnimation loads it and asks it for the device.
+
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -687,9 +687,21 @@
+ mondrian_publish_accelerator(IOService *provider)
+ {
+ 	IOAcceleratorES *accelerator = OSTypeAlloc(IOAcceleratorES);
++	int metal = 0;
+ 
+ 	if (accelerator != NULL && accelerator->init() && accelerator->attach(provider)) {
+ 		accelerator->setName("sgx");
++		/*
++		 * CoreAnimation asks IOAcceleratorES for a Metal driver before it looks
++		 * for a renderer at all, and loads the bundle the service names. Empty,
++		 * it falls back to the software rasterizer this port runs; with
++		 * mondrianmetalca=1 it names the bundle tools/make-metal-plugin-bundle.sh
++		 * installs, which is one experimental boot and not the default.
++		 */
++		if (PE_parse_boot_argn("mondrianmetalca", &metal, sizeof(metal)) && metal != 0) {
++			accelerator->setProperty("MetalPluginName", "MondrianMetal");
++			accelerator->setProperty("MetalPluginClassName", "MondrianMetalDevice");
++		}
+ 		accelerator->registerService();
+ 	}
+ 	OSSafeReleaseNULL(accelerator);
