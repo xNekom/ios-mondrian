@@ -1285,7 +1285,11 @@ them has Metal. That is the path this port follows.
   after `MONDRIAN GPU: uc submission of 32768 dwords does not fit in the ring`:
   the lap-room test (`0266`) sized the ring from the indirect buffer's length
   instead of the bracket the ring actually receives, so a frame as large as the
-  128 KiB ring was refused. `0572` measures the bracket. The picker also starts
+  128 KiB ring was refused. `0572` measures the bracket: with it the ring shows
+  **no** `does not fit in the ring`, no `AegirPoster` crash and no check-in
+  timeout; `AegirPoster` builds 14 pipelines, submits 12 draws, creates five
+  1440x3200 poster surfaces and the Astronomy preview draws its globe (the
+  picker's Astronomy tile shows the Earth). The picker also starts
   `PridePosterExtension`, which dies in MPSCore's `MPSAutoCache` after the
   bridge answers no `-[NBComputeEncoder globalTraceObjectID]`: a separate gap.
   Without `metal_all` the donor plug-in shows the device to `backboardd` alone,
