@@ -2101,9 +2101,14 @@ white. What remains is a SIGTRAP in a NanoUniverse teardown path
 (`NanoUniverse+0x5440`, which is `-[NUNIAstronomyVistaView dealloc]`) on some
 launches, and the starfield/Unity previews still draw nothing visible. The
 device replacement is now unconditional (it is the fix, not a probe) and only
-the frontend's pipeline journal stays behind the GPU log trigger: with the
-trigger present, the poster launches began to time out at check-in
-(88 in one session), so the next run removes the trigger and keeps the hook.
+the frontend's pipeline journal stays behind the GPU log trigger. `0570`'s
+print on every accelerator open stalled the poster's extension check-in (108
+timeouts in one session, measured 2026-12-05); `0571` logs the first open and
+delegates to `IOService`. In the sessions after that probe the extension loads
+the dylib (`loaded into AegirPoster`) but no longer reaches `AegirRenderer
+device`, so the teardown crash and the extra reference it was meant to test are
+not yet re-measured; the rendering result above is from the boot before
+`0570`.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that
