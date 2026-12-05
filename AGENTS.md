@@ -78,7 +78,15 @@ below must hold even when a skill is not loaded.
 - **One command per experiment.** `tools/wsl/cycle.sh <cmd> "<args>"` builds,
   boots from RAM, proves which kernel is running and runs the ring commands. A
   build is ~10-15 minutes and a boot ~2.5, so a second question in the same
-  boot is free while a repeated boot is not.
+  boot is free while a repeated boot is not. Userspace-only changes (the Metal
+  dylib, the CA bundle, app-side hooks) skip the build, the payload and the
+  flash: `tools/wsl/cycle-userspace.sh LABEL` pushes them, reboots through the
+  ring and returns the triage. `tools/ring-triage.py RING [--expect NAME=
+  PATTERN[=N]]` prints the kernel banner, the boot-args diffed against
+  `tools/boards.py`, crash counts per process and the Metal counters, and turns
+  a boot into a test. A slot written while the phone is attached to WSL fails
+  silently and boots the previous image: `tools/wsl/flash-rider.sh` detaches,
+  waits for fastboot on the host and verifies the write.
 - **A failed boot disables RAM boots until the slot is re-activated.** Re-run
   `fastboot --set-active=<current-slot>`; without it every `fastboot boot` is
   refused with `Failed to load/authenticate boot image: Not Found`. `cycle.sh`

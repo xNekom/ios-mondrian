@@ -2027,22 +2027,25 @@ and the pieces this port is missing:
   then `HakiosMetal[backboardd 57]: device: Turnip Adreno (TM) 725
   (metal2vulkan over Turnip, class NativeBridgeMetalDevice)` and
   `CoreAnimation's shaders: 451 labelled variants, 986 pipelines`. CoreAnimation
-  then aborts `backboardd` (SIGABRT in QuartzCore) on every pipeline the
-  translator refuses for `RasterOrderGroups`: Turnip has no
-  `FragmentShaderPixelInterlock`. Selecting CoreAnimation's non-ROG variant
-  (`Xhf` instead of `Xghfc`) fires 39 times, but 41 refusals remain for
-  pipelines CoreAnimation compiles at run time rather than from a precompiled
-  variant. The next step is the lowering: compile a raster-order-group shader
-  without the interlock (plain ordered stores with a degrade note) or choose
-  the non-ROG function for those runtime pipelines too. The boot without the GLES injector ran too
-  (`mondrianmetalui=1`, which `kern_exec.c` checks before `mondrian_gpu_hook`):
-  the ring shows `backboardd gets Metal over Turnip` and
-  `loaded into backboardd`, and still **no** `MTLCreateSystemDefaultDevice`
-  call, **no** `newUserClient` and **no** `IOAcceleratorES` match from
-  backboardd. The window server drew with its software rasterizer in that boot.
-  So the GPU probe is not even attempted when nothing asks the window server for
-  a GPU surface; the missing trigger is on the client/display side, not the
-  accelerator service. The stable boot keeps `mondrian_gpu_hook=1`.
+  first aborted `backboardd` (SIGABRT in QuartzCore) on every pipeline the
+  translator refused for `RasterOrderGroups` (Turnip has no
+  `FragmentShaderPixelInterlock`). Two changes removed that wall: selecting
+  CoreAnimation's non-ROG variant (`Xhf` instead of `Xghfc`, `tools/gpu/
+  build-ca-bundle.sh`) and lowering raster-order-group functions without the
+  interlock (`tools/m2v/metal2vulkan-rog-degrade.patch`: plain loads and stores,
+  no `Begin/EndInvocationInterlock`, ordering approximate). In the next boot the
+  ring has **0** `RasterOrderGroups` refusals, **0** `render pipeline refused`
+  and **0** `backboardd` aborts; `backboardd` builds 127 pipelines and submits
+  ~212k draws (`metal2vulkan: c2533 ... p127 ... D211989`) through Turnip while
+  the picker draws. The same boot still hands `backboardd` the Mesa injector
+  (`mondrian_gpu_hook=1`), so it does not yet prove the presented UI is Metal's;
+  `mondrianmetalui=1` (no GLES injector) is the boot that decides it.
+- **Flashing needs the device out of WSL.** `usbipd attach --wsl` hands the
+  phone to WSL and the Windows `fastboot` then cannot see it, so a flash step
+  that runs while the ring is attached fails without a useful line and the
+  phone boots the previous `boot_b` -- a build that "changed nothing".
+  `tools/wsl/flash-rider.sh` detaches, waits for fastboot on the host and
+  refuses to report success unless the write finishes.
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
