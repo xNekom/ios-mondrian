@@ -2005,6 +2005,14 @@ own branch. The bridge against the 2026-12-02/04 donors does not compile yet
 pins in `tools/mk-m2v-ios.sh` stay on the build it matches until that port is
 done.
 
+**`driverkitd` traps three times per boot and nothing uses it.** The daemon
+dies with SIGTRAP at its own first frame (`pc == lr`, `reason ns 2 code 0x5`)
+and launchd restarts it; this port has no DriverKit drivers and no
+`AppleARMIODevice` class for it to match. Disabling a system daemon from the
+outside to hide three fast failures is worse than the failures, so it stays and
+is documented; a crash counter that reads more than `driverkitd` is the signal
+that something in this list regressed.
+
 
 WebKit draws DOM content in its GPU process by default. On this port that
 process creates its surface, locks it, unlocks it and never reaches a single
