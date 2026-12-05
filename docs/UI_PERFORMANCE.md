@@ -9,6 +9,19 @@ Every number comes from a ring dump (`tools/usb-ring.py dump`); the lines are
 already printed by the kernel and the injector, so a measurement costs one boot
 and no rebuild.
 
+**The poster extension crash-looped and `mondrianwallpaper=1` stops it
+(measured 2026-12-05).** AegirPoster and PosterBoard trap in WallpaperKit at the
+same pc with the same backtrace (they build a Metal device, and this port binds
+no Metal at exec), so SpringBoard relaunched the poster 120 times in one boot:
+that is CPU stolen from the compositor, the grey poster previews in Settings and
+the poster windows that never fill. The port's own switch, `mondrianwallpaper=1`
+(hide the wallpaper/poster windows), takes the loop to **zero** crashes and the
+painted still stays on the home screen. Stock iOS would render the poster; the
+Metal-over-Turnip provider (`libmondrianmetal.dylib`, `tools/mk-m2v-ios.sh`) is
+staged in `/private/var/vm` for the boot that gives the poster a device instead
+(0561 appends it to the poster's injection). `driverkitd` still traps three
+times per boot on its own; nothing in this port uses DriverKit.
+
 ## When the screen stops presenting
 
 **The device clock is 1970 and every elapsed-time gate was dead (measured

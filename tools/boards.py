@@ -448,7 +448,7 @@ MONDRIAN = Board(
              # move (28-30/min either way). A refused exec is a SIGKILL the
              # crash reporter counts, so the list is a net loss now that the
              # UI runs; keep it as a switch and leave it off.
-             'mondriankill=none '
+             'mondrianwallpaper=1 mondriankill=none '
              # glblob=1: the kernel carries the UI hook and the CoreAnimation
              # dylibs and writes them into /private/var/vm at boot, so a hook
              # change costs one kernel build and one `fastboot boot` instead of

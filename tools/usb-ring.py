@@ -227,7 +227,14 @@ def dump(path, timeout, start=None, total=None):
         if answer is None:
             print("no answer to pos", file=sys.stderr)
             return 1
-        total = int(answer.decode().strip())
+        # A previous binary reply (an `rf` of a PNG, a JPEG blob) can still be
+        # queued; take the digits and ignore whatever else came back.
+        text = answer.decode(errors="replace").strip()
+        digits = "".join(ch for ch in text if ch.isdigit())
+        if not digits or int(digits) > 0xffffffff:
+            print(f"pos answered {text!r}", file=sys.stderr)
+            return 1
+        total = int(digits)
     if start is None:
         start = max(0, total - (4 << 20))
 
