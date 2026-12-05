@@ -1,0 +1,23 @@
+xnu 0571: name the CoreAnimation plug-in class
+
+The CoreAnimation Metal plug-in is an _MTLDevice subclass, and its class is
+HakiosMetalDevice (tools/gpu/MondrianMetalCA.plist). The accelerator publishes
+that name so Metal instantiates it instead of the stand-in device class, which
+Metal refuses because it is not an _MTLDevice.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -724,11 +724,11 @@
+ 		 */
+ 		if (PE_parse_boot_argn("mondrianmetalca", &metal, sizeof(metal)) && metal != 0) {
+ 			accelerator->setProperty("MetalPluginName", "MondrianMetal");
+-			accelerator->setProperty("MetalPluginClassName", "MondrianMetalDevice");
++			accelerator->setProperty("MetalPluginClassName", "HakiosMetalDevice");
+ 		}
+ 		printf("MONDRIAN FB: IOAcceleratorES metalca %d plugin %s class %s\n",
+ 		    metal, metal != 0 ? "MondrianMetal" : "-",
+-		    metal != 0 ? "MondrianMetalDevice" : "-");
++		    metal != 0 ? "HakiosMetalDevice" : "-");
+ 		accelerator->registerService();
+ 	}
+ 	OSSafeReleaseNULL(accelerator);

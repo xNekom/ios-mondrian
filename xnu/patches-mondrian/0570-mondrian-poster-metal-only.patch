@@ -1,0 +1,33 @@
+xnu 0570: give the poster a Metal-only boot option
+
+The poster gets the GL injector and this port's Metal. When its extension
+started timing out at check-in before any Metal factory call (measured
+2026-12-05: 106 timeouts, no `device open`), the suspect became Mesa's arming
+inside a launch-watchdogged extension. mondrianpostermetal=1 gives the poster
+the Metal provider alone, so one boot answers whether the injector is what
+keeps it from checking in.
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6317,7 +6317,21 @@
+ 	}
+ 	if (wanted == MONDRIAN_HOOK_POSTER) {
+ 		static unsigned told;
++		int metal_only = 0;
+ 
++		/*
++		 * The poster normally gets the GL injector plus this port's Metal.
++		 * mondrianpostermetal=1 gives it the Metal provider alone, so a boot
++		 * can tell whether OSMesa's arming in the extension is what keeps it
++		 * from checking in (measured 2026-12-05).
++		 */
++		if (PE_parse_boot_argn("mondrianpostermetal", &metal_only,
++		    sizeof(metal_only)) && metal_only != 0 &&
++		    mondrian_dylib_in_vm(metal_path)) {
++			printf("MONDRIAN HOOK: the poster gets Metal only\n");
++			strlcpy(env, metal, size);
++			return true;
++		}
+ 		if (told++ < 12) {
+ 			printf("MONDRIAN HOOK: poster target \"%.*s\" (mask 0x%x)\n",
+ 			    (int)imgp->ip_ndp->ni_cnd.cn_namelen, name, targets);

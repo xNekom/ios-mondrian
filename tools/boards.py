@@ -398,6 +398,10 @@ MONDRIAN = Board(
              # never calls MTLCreateSystemDefaultDevice nor opens
              # IOAcceleratorES, and the window server falls to its software
              # rasterizer. The stable boot keeps `mondrian_gpu_hook=1` (GLES).
+             'mondrianpostermetal=1 '
+             # mondrianpostermetal gives the poster only this port's Metal
+             # provider: the probe for whether the GL injector is what
+             # keeps the extension from checking in (0570).
              'mondrianunlock=1 mondrianautolock=86400 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected
@@ -429,7 +433,7 @@ MONDRIAN = Board(
              # it opens /dev/cu.bluetooth. The launchd job table is not an
              # option for this - writing it stops the boot at two processes
              # (docs/MONDIAN_WIRELESS.md).
-             'mondrianbt=1 '
+             
              # The firehose subsystem is 11600: a receive with id 11600 on
              # logd is a buffer registration, 11601 is the synchronous push
              # that blocks a writer. Resolved by name so the traced pid does
@@ -447,7 +451,7 @@ MONDRIAN = Board(
              # The panel comes up at this DBV (of 4095) on every boot: the
              # hardware has no saved brightness of its own, and CoreBrightness
              # starts from its own small value. A quarter of full scale.
-             'mondrianbl=1024 mondrianblfmt=8 '
+             'mondrianbl=1024 '
              # Cut the jobs that abort in their own code on this port: the
              # calendar daemon and the three speech synthesisers were about
              # 400 of one boot's crashes, and each respawn costs a dyld load
