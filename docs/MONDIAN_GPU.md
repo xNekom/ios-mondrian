@@ -1985,7 +1985,10 @@ and the pieces this port is missing:
   measured). The principal class opens `libmondrianmetal.dylib`, answers
   `native_bridge_metal_open`'s device, and logs which initializer Metal used to
   `/dev/console`; it is built (Mach-O arm64) but not yet run, and whether the
-  root accepts a write to that directory is unmeasured.
+  root accepts a write to that directory is unmeasured. `0568` adds
+  `mkdir PATH` to the USB control channel, because `wfile` replaces a file but
+  cannot create the `.bundle` directory that holds it;
+  `make-metal-plugin-bundle.sh --install` uses both.
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
@@ -2053,22 +2056,22 @@ pushes the three files (`libmondrianmetal`, Turnip, the still) and verifies each
 **The poster now dies on a nil Metal object, not on a missing device (measured
 2026-12-05).** The uncaught exception is
 `NSInvalidArgumentException ... -[__NSArrayM insertObject:atIndex:]: object cannot
-be nil`, and the slide-adjusted backtrace of the SIGABRT is
-`objc_terminate` -> `demangling_terminate_handler` ->
-`__aligned_malloc_with_fallback`. So WallpaperKit builds an array of Metal
-objects and inserts one that a failed creation returned as nil (a pipeline or a
-texture); the Emoji/Color previews and the editor's bands draw, which means the
-device, the queues and most pipelines work. From Settings -> Wallpaper -> Add
-New Wallpaper the Emoji and Color thumbnails draw and the Astronomy and Unity
-ones stay blank; `AegirPoster` creates its 1440x3200 `A008` surface and throws
-at the next step, with no texture, buffer, library or pipeline refusal in the
-ring first, so the nil object is not one the bridge refused visibly.
+be nil`. The provider's nil-insert watcher names the caller: the array is
+inserted from `NanoUniverse` (`+0x14b28`, `+0x14b74`, `+0x15f3c`, `+0x168b0`,
+`+0xa7b4`) under `ClockKitUI` (`+0x2b1d4`), inside `AegirPoster`'s poster
+renderer. That is `NUNIAegirRenderer`, and the object is its per-frame uniform
+buffer. No texture, buffer, library or pipeline refusal reaches the ring before
+the throw, so either the creation succeeded on another device or it returned nil
+without a bridge call. From Settings -> Wallpaper -> Add New Wallpaper the Emoji
+and Color thumbnails draw and the Astronomy and Unity ones stay blank;
+`AegirPoster` creates its 1440x3200 `A008` surface and throws at the next step.
 
-The next measurement is staged and not yet run: the provider swizzles
-`-[__NSArrayM insertObject:atIndex:]` while the GPU log trigger exists and logs
-the array's class and a backtrace with each image's relative offset
-(`mondrian-metal: nil inserted into ...`). That names the caller in the
-extension instead of guessing which creation returned nil.
+The next measurement is staged and not yet run: while the GPU log trigger
+exists, the provider also logs every `newBufferWithLength:options:` and
+`newBufferWithBytes:length:options:` the bridged device makes
+(`mondrian-metal: buffer <len> on <class> -> made|NIL`). A nil or the absence of
+that line right before `nil inserted into` says whether the renderer's device is
+this one.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that

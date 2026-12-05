@@ -388,6 +388,12 @@ MONDRIAN = Board(
              # when the file is in /private/var/vm, this port's Metal. They are
              # the only way to learn whether WallpaperKit renders through it.
              'mondrian_ui_hook=3342 mondrian_gpu_hook=1 mondriankeepawake=1 '
+             # `mondrianmetalca=1` makes the IOAcceleratorES service name this
+             # port's Metal driver bundle (0567), so CoreAnimation can choose
+             # Metal instead of GLES (tools/make-metal-plugin-bundle.sh). It is
+             # an experiment: without the bundle installed the service still
+             # names it and CA may compose nothing.
+             'mondrianmetalca=1 '
              'mondrianunlock=1 mondrianautolock=86400 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected

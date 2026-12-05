@@ -586,7 +586,7 @@ def main():
                                  "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw", "spmimap",
                                  "btuart", "wififw", "wifibhi", "wifistat",
                                  "wifistage",
-                                 "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs",
+                                 "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs", "mkdir",
                                  "amp", "tdm", "prm"))
     parser.add_argument("args", nargs="*")
     parser.add_argument("--timeout", type=float, default=60.0,
@@ -797,6 +797,18 @@ def main():
         ms = int(args.args[4]) if len(args.args) > 4 else 300
         touch(x1, y1, x2, y2, ms)
         print(f"swipe {x1},{y1} -> {x2},{y2} in {ms} ms")
+        return 0
+    if args.command == "mkdir":
+        if not args.args:
+            print("usage: usb-ring.py mkdir PATH", file=sys.stderr)
+            return 2
+        # Creates one directory in the mounted root (0568), which is what a
+        # driver bundle's .bundle needs before its files can be written.
+        answer = simple("mkdir " + args.args[0], 5.0)
+        if answer is None:
+            print("no answer", file=sys.stderr)
+            return 1
+        print(answer.decode(errors="replace").strip())
         return 0
     if args.command == "key":
         code = int(args.args[0])

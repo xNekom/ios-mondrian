@@ -1,0 +1,102 @@
+xnu 0568: the control channel can create a directory
+
+"wfile" replaces a file in the mounted root but cannot make the directory that
+holds it, so a Metal driver bundle (a .bundle directory with an Info.plist and
+an executable, kept in /System/Library/Extensions) could not be installed
+without a kernel build. "mkdir PATH" creates one directory with vn_create and
+answers "mkdir PATH -> 0", reporting EEXIST as success so a repeated install
+does not fail.
+
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -38,6 +38,9 @@
+ #include <kern/locks.h>
+ #include <sys/kpi_mbuf.h>
+ #include <sys/vnode.h>
++#include <sys/vnode_internal.h>
++#include <sys/namei.h>
++#include <sys/attr.h>
+ #include <sys/uio.h>
+ #include <sys/vfs_context.h>
+ #include <sys/kpi_socket.h>
+@@ -2898,6 +2901,70 @@
+ 	return 0;
+ }
+ 
++/*
++ * "mkdir PATH": create one directory below a mount the control channel can
++ * write, which "wfile" alone cannot do. It exists for driver bundles: a Metal
++ * plugin is a .bundle directory with an Info.plist and an executable, and the
++ * root keeps them in /System/Library/Extensions (measured: AGXMetalA11.bundle),
++ * so installing one with wfile needed a kernel-side mkdir.
++ */
++static int
++ud_mkdir_path(const char *path, vfs_context_t ctx)
++{
++	struct nameidata nd;
++	struct vnode_attr va;
++	vnode_t vp = NULLVP;
++	int error;
++
++	VATTR_INIT(&va);
++	VATTR_SET(&va, va_type, VDIR);
++	VATTR_SET(&va, va_mode, 0755);
++	NDINIT(&nd, CREATE, OP_MKDIR, LOCKPARENT, UIO_SYSSPACE,
++	    CAST_USER_ADDR_T(path), ctx);
++	nd.ni_cnd.cn_flags |= WILLBEDIR;
++	error = namei(&nd);
++	if (error != 0) {
++		/* It exists already: that is what a repeated install sees. */
++		return error == EEXIST ? 0 : error;
++	}
++	if (nd.ni_vp != NULL) {
++		vnode_put(nd.ni_vp);
++		nd.ni_vp = NULLVP;
++		error = 0;
++	} else {
++		error = vn_create(nd.ni_dvp, &vp, &nd, &va, VN_CREATE_NOAUTH,
++		    0, NULL, ctx);
++	}
++	nameidone(&nd);
++	if (vp != NULL) {
++		vnode_put(vp);
++	}
++	if (nd.ni_dvp != NULL) {
++		vnode_put(nd.ni_dvp);
++	}
++	return error;
++}
++
++static void
++ud_cmd_mkdir(socket_t so, struct sockaddr_in *to, const char *line)
++{
++	char out[160];
++	const char *path = line + 5;
++	vfs_context_t ctx = vfs_context_current();
++	int n, error;
++
++	while (*path == ' ')
++		path++;
++	if (*path == '\0') {
++		ud_cmd_send(so, to, "mkdir needs a path\n", 19);
++		return;
++	}
++	error = ud_mkdir_path(path, ctx);
++	n = snprintf(out, sizeof(out), "mkdir %s -> %d\n", path, error);
++	ud_cmd_send(so, to, out, (size_t)n);
++	printf("MONDR USB: %s", out);
++}
++
+ static void
+ ud_cmd_killname(socket_t so, struct sockaddr_in *to, const char *line)
+ {
+@@ -3123,6 +3190,8 @@
+ 				ud_cmd_wfile(so, peer, cmd);
+ 			} else if (strncmp(cmd, "killname ", 9) == 0) {
+ 				ud_cmd_killname(so, peer, cmd);
++			} else if (strncmp(cmd, "mkdir ", 6) == 0) {
++				ud_cmd_mkdir(so, peer, cmd);
+ 			} else if (strncmp(cmd, "kill ", 5) == 0) {
+ 				ud_cmd_kill(so, peer, cmd);
+ 			} else if (strncmp(cmd, "say ", 4) == 0) {

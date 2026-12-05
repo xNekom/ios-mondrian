@@ -40,15 +40,17 @@ if [ "${1:-}" = "--install" ]; then
 	bash tools/wsl/attach.sh
 	remote=/System/Library/Extensions/MondrianMetal.bundle
 	R="python3 tools/usb-ring.py"
+	# wfile replaces a file but cannot make the directory holding it (0568).
+	$R mkdir "$remote"
 	for pair in "Info.plist:$out/Info.plist" "MondrianMetal:$out/MondrianMetal"; do
 		name=${pair%%:*}
 		local_path=${pair#*:}
 		$R del "$remote/$name" >/dev/null 2>&1 || true
 		$R wfile "$remote/$name" "$local_path"
 	done
-	# bplist/plist and Mach-O magic, read back from the phone.
-	$R rf "$remote/Info.plist" 0 6
-	echo
-	$R rf "$remote/MondrianMetal" 0 4 | od -c | head -1
-	echo "installed $remote"
+	first=$($R rf "$remote/Info.plist" 0 6 2>&1 | tail -1)
+	case "$first" in
+	bplist|bplist*|'<?xml'*) echo "installed $remote" ;;
+	*) echo "error: $remote/Info.plist does not read back, got [$first]" >&2; exit 1 ;;
+	esac
 fi
