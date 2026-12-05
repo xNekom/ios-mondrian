@@ -1989,9 +1989,15 @@ and the pieces this port is missing:
   ruled that path out. The create cannot be interposed (it is a local symbol,
   measured when the link failed on `_CAMetalContextCreate`), and its internal
   block is what matches `IOAcceleratorES` (the ring's IOKit trace shows
-  `matching ... -> 1 found` in backboardd). The next probe is on that service:
-  `IOAcceleratorES::newUserClient` logs every open, because a service with no
-  user client is where a Metal context create would stop.
+  `matching ... -> 1 found` in backboardd). `0570` logs every
+  `IOAcceleratorES::newUserClient` to test the next step of that path: a boot
+  with the provider in `backboardd` produced **no open at all**, so
+  CoreAnimation does not reach a user client on the accelerator service before
+  it settles on GLES. The remaining candidate is the GLES injector itself
+  (`mondrian_gpu_hook=1` hands backboardd `mondrian-inject.dylib`), which is
+  active in every boot measured so far; the next experiment is a boot with the
+  Metal provider in backboardd and no GLES injector, to see whether
+  `CAMetalContextCreate` then answers and CA composes on Metal.
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
