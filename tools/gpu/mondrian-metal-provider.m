@@ -15,6 +15,7 @@
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -30,6 +31,7 @@ id native_bridge_metal_open(const char *loader, const char *cache, uint64_t regi
 
 static pthread_once_t mondrian_metal_once = PTHREAD_ONCE_INIT;
 static id mondrian_metal_device;
+static id mondrian_metal_default_device(void);
 static int mondrian_metal_console = -1;
 
 /* stderr in a WebKit process goes nowhere: the ring is /dev/console. */
@@ -288,6 +290,93 @@ mondrian_heap_texture(id self, SEL _cmd, id descriptor)
 	return result;
 }
 
+/*
+ * A CAMetalLayer whose device is nil answers nil from nextDrawable, and the
+ * wall paper renderer inserts that nil into its uniform array
+ * ([CAMetalLayer nextDrawable] returning nil because device is nil, measured in
+ * QuartzCore 2026-12-05). CoreAnimation gives the layer its own device only
+ * through the IOGPU path this port lacks, so the layer takes this port's device
+ * instead: -init fills an unset device and -setDevice: refuses nil.
+ */
+static IMP mondrian_orig_layer_init;
+static IMP mondrian_orig_layer_init_with;
+static IMP mondrian_orig_layer_set_device;
+
+static id
+mondrian_layer_device(void)
+{
+	if (mondrian_metal_device != nil) {
+		return mondrian_metal_device;
+	}
+	return mondrian_metal_default_device();
+}
+
+static id
+mondrian_layer_init(id self, SEL _cmd)
+{
+	id result = ((id (*)(id, SEL))mondrian_orig_layer_init)(self, _cmd);
+
+	if (result != nil) {
+		id device = ((id (*)(id, SEL))objc_msgSend)(result, @selector(device));
+
+		if (device == nil) {
+			mondrian_metal_say("mondrian-metal: CAMetalLayer device filled\n");
+			((void (*)(id, SEL, id))objc_msgSend)(result,
+			    @selector(setDevice:), mondrian_layer_device());
+		}
+	}
+	return result;
+}
+
+static id
+mondrian_layer_init_with(id self, SEL _cmd, id layer)
+{
+	id result = ((id (*)(id, SEL, id))mondrian_orig_layer_init_with)(self, _cmd, layer);
+
+	if (result != nil) {
+		id device = ((id (*)(id, SEL))objc_msgSend)(result, @selector(device));
+
+		if (device == nil) {
+			mondrian_metal_say("mondrian-metal: CAMetalLayer device filled (copy)\n");
+			((void (*)(id, SEL, id))objc_msgSend)(result,
+			    @selector(setDevice:), mondrian_layer_device());
+		}
+	}
+	return result;
+}
+
+static void
+mondrian_layer_set_device(id self, SEL _cmd, id device)
+{
+	if (device == nil) {
+		device = mondrian_layer_device();
+	}
+	((void (*)(id, SEL, id))mondrian_orig_layer_set_device)(self, _cmd, device);
+}
+
+static void
+mondrian_metal_watch_layers(void)
+{
+	Class cls = objc_getClass("CAMetalLayer");
+	Method method;
+
+	if (cls == Nil) {
+		return;
+	}
+	if ((method = class_getInstanceMethod(cls, @selector(init))) != NULL) {
+		mondrian_orig_layer_init = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_layer_init);
+	}
+	if ((method = class_getInstanceMethod(cls, @selector(initWithLayer:))) != NULL) {
+		mondrian_orig_layer_init_with = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_layer_init_with);
+	}
+	if ((method = class_getInstanceMethod(cls, @selector(setDevice:))) != NULL) {
+		mondrian_orig_layer_set_device = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_layer_set_device);
+	}
+}
+
 static void
 mondrian_metal_watch_buffers(id device)
 {
@@ -355,6 +444,7 @@ mondrian_metal_make(void)
 		    &mondrian_orig_new_queue);
 		if (mondrian_metal_logging) {
 			mondrian_metal_watch_buffers(mondrian_metal_device);
+			mondrian_metal_watch_layers();
 		}
 	} else {
 		mondrian_metal_say("mondrian-metal: no device for %s\n", getprogname());

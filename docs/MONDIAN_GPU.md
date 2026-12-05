@@ -1989,7 +1989,11 @@ and the pieces this port is missing:
   The next experiment puts the provider inside `backboardd` behind
   `/private/var/vm/mondrian-metal-ca`: if CoreAnimation asks the public factory,
   the ring says `device ... for backboardd`, which decides between "CA wants a
-  factory" and "CA only accepts an IOGPU device".
+  factory" and "CA only accepts an IOGPU device". Measured 2026-12-05: the
+  injector loads the provider into `backboardd` (`mondrian-crash: Metal provider
+  loaded`, `mondrian-metal: loaded into backboardd`) and **no factory call
+  follows**, so CoreAnimation never asks `MTLCreateSystemDefaultDevice`; the
+  IOGPU device is the missing piece.
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
@@ -2074,10 +2078,13 @@ exists, the provider logs every `newBufferWithLength:options:` and
 the array is empty at index 0 and **no** buffer, heap buffer, texture or
 function creation reaches the bridged device before the throw, so the renderer
 is not using the device the provider hands `MTLCreateSystemDefaultDevice`.
-QuartzCore creates the device it gives a `CAMetalLayer` through the accelerator
-service instead, which is the same piece the CoreAnimation path below needs:
-until `IOAcceleratorES` names this port's plugin, the poster's Metal renderer
-draws with a device that answers nil.
+Filling `CAMetalLayer`'s nil device with this port's device
+(`mondrian-metal: CAMetalLayer device filled`) changes nothing: no
+`nextDrawable` call follows, so the layer is not the path either. The nil is
+created by NanoUniverse's renderer with a device it never asks this port for;
+the iOS dyld shared cache that holds its code is not on this workstation (only
+the DriverKit one is), so the next step there is either extracting that cache or
+an instrumented hook on the object the renderer takes from ClockKitUI.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that
