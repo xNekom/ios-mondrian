@@ -225,7 +225,6 @@ mondrian_metal_watch_nil_inserts(void);
  * poster's own Metal objects are made here.
  */
 static IMP mondrian_orig_aegir_init;
-static IMP mondrian_orig_aegir_dealloc;
 static int mondrian_device_kept;
 
 static id
@@ -265,21 +264,6 @@ mondrian_aegir_init(id self, SEL _cmd, id first, id second, id third)
 }
 
 static void
-mondrian_aegir_dealloc(id self, SEL _cmd)
-{
-	if (mondrian_metal_logging) {
-		Ivar ivar = class_getInstanceVariable(object_getClass(self), "_device");
-		id device = ivar != NULL ? object_getIvar(self, ivar) : nil;
-
-		mondrian_metal_say(
-		    "mondrian-metal: AegirRenderer dealloc %s device %s\n",
-		    class_getName(object_getClass(self)),
-		    device != nil ? class_getName(object_getClass(device)) : "nil");
-	}
-	((void (*)(id, SEL))mondrian_orig_aegir_dealloc)(self, _cmd);
-}
-
-static void
 mondrian_metal_watch_aegir(void)
 {
 	Class cls = objc_getClass("NUNIAegirRenderer");
@@ -295,11 +279,6 @@ mondrian_metal_watch_aegir(void)
 	}
 	mondrian_orig_aegir_init = method_getImplementation(method);
 	method_setImplementation(method, (IMP)mondrian_aegir_init);
-	method = class_getInstanceMethod(cls, sel_registerName("dealloc"));
-	if (method != NULL) {
-		mondrian_orig_aegir_dealloc = method_getImplementation(method);
-		method_setImplementation(method, (IMP)mondrian_aegir_dealloc);
-	}
 }
 
 /* NanoUniverse loads after this dylib: hook it when dyld adds it. */
