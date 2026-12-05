@@ -192,6 +192,138 @@ mondrian_metal_new_queue(id self, SEL _cmd)
 static void
 mondrian_metal_watch_nil_inserts(void);
 
+/*
+ * The nil NanoUniverse inserts is a uniform buffer, and no buffer refusal
+ * reaches the ring, so either the creation succeeded or it never used this
+ * device. These two hooks answer which: they log every buffer the bridged
+ * device makes (and its nil), in the process that loads this dylib, while the
+ * GPU log trigger exists.
+ */
+static int mondrian_metal_logging;
+
+static IMP mondrian_orig_buffer_len;
+static IMP mondrian_orig_buffer_bytes;
+static IMP mondrian_orig_texture;
+static IMP mondrian_orig_function;
+static IMP mondrian_orig_heap_buffer;
+static IMP mondrian_orig_heap_texture;
+
+static void
+mondrian_log_made(const char *what, id self, id result)
+{
+	if (mondrian_metal_logging) {
+		mondrian_metal_say("mondrian-metal: %s on %s -> %s\n", what,
+		    class_getName(object_getClass(self)),
+		    result != nil ? "made" : "NIL");
+	}
+}
+
+static id
+mondrian_buffer_len(id self, SEL _cmd, NSUInteger length, MTLResourceOptions options)
+{
+	id result = ((id (*)(id, SEL, NSUInteger, MTLResourceOptions))mondrian_orig_buffer_len)(
+	    self, _cmd, length, options);
+
+	if (mondrian_metal_logging) {
+		mondrian_metal_say("mondrian-metal: buffer %lu on %s -> %s\n",
+		    (unsigned long)length, class_getName(object_getClass(self)),
+		    result != nil ? "made" : "NIL");
+	}
+	return result;
+}
+
+static id
+mondrian_buffer_bytes(id self, SEL _cmd, const void *bytes, NSUInteger length,
+    MTLResourceOptions options)
+{
+	id result = ((id (*)(id, SEL, const void *, NSUInteger, MTLResourceOptions))
+	    mondrian_orig_buffer_bytes)(self, _cmd, bytes, length, options);
+
+	if (mondrian_metal_logging) {
+		mondrian_metal_say("mondrian-metal: buffer %lu%s on %s -> %s\n",
+		    (unsigned long)length, bytes != NULL ? " from bytes" : " from NULL",
+		    class_getName(object_getClass(self)), result != nil ? "made" : "NIL");
+	}
+	return result;
+}
+
+static id
+mondrian_texture(id self, SEL _cmd, id descriptor)
+{
+	id result = ((id (*)(id, SEL, id))mondrian_orig_texture)(self, _cmd, descriptor);
+
+	mondrian_log_made("texture", self, result);
+	return result;
+}
+
+static id
+mondrian_function(id self, SEL _cmd, id name)
+{
+	id result = ((id (*)(id, SEL, id))mondrian_orig_function)(self, _cmd, name);
+
+	mondrian_log_made("function", self, result);
+	return result;
+}
+
+static id
+mondrian_heap_buffer(id self, SEL _cmd, NSUInteger length, MTLResourceOptions options)
+{
+	id result = ((id (*)(id, SEL, NSUInteger, MTLResourceOptions))mondrian_orig_heap_buffer)(
+	    self, _cmd, length, options);
+
+	if (mondrian_metal_logging) {
+		mondrian_metal_say("mondrian-metal: heap buffer %lu on %s -> %s\n",
+		    (unsigned long)length, class_getName(object_getClass(self)),
+		    result != nil ? "made" : "NIL");
+	}
+	return result;
+}
+
+static id
+mondrian_heap_texture(id self, SEL _cmd, id descriptor)
+{
+	id result = ((id (*)(id, SEL, id))mondrian_orig_heap_texture)(self, _cmd, descriptor);
+
+	mondrian_log_made("heap texture", self, result);
+	return result;
+}
+
+static void
+mondrian_metal_watch_buffers(id device)
+{
+	Class cls = object_getClass(device);
+	Method method;
+
+	if ((method = class_getInstanceMethod(cls, @selector(newBufferWithLength:options:))) != NULL) {
+		mondrian_orig_buffer_len = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_buffer_len);
+	}
+	if ((method = class_getInstanceMethod(cls, @selector(newBufferWithBytes:length:options:))) != NULL) {
+		mondrian_orig_buffer_bytes = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_buffer_bytes);
+	}
+	if ((method = class_getInstanceMethod(cls, @selector(newTextureWithDescriptor:))) != NULL) {
+		mondrian_orig_texture = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_texture);
+	}
+	if ((method = class_getInstanceMethod(cls, @selector(newFunctionWithName:))) != NULL) {
+		mondrian_orig_function = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_function);
+	}
+	/* A renderer usually takes its uniforms from a heap, another class. */
+	cls = objc_getClass("NBHeap");
+	if (cls != Nil &&
+	    (method = class_getInstanceMethod(cls, @selector(newBufferWithLength:options:))) != NULL) {
+		mondrian_orig_heap_buffer = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_heap_buffer);
+	}
+	if (cls != Nil &&
+	    (method = class_getInstanceMethod(cls, @selector(newTextureWithDescriptor:))) != NULL) {
+		mondrian_orig_heap_texture = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_heap_texture);
+	}
+}
+
 static void
 mondrian_metal_make(void)
 {
@@ -211,6 +343,7 @@ mondrian_metal_make(void)
 	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
 		setenv("SHENG_LOG_GPU", "1", 1);
 		setenv("NMB_LOG_STDERR", "1", 1);
+		mondrian_metal_logging = 1;
 		mondrian_metal_watch_nil_inserts();
 	}
 	mondrian_metal_device = native_bridge_metal_open(TURNIP, CACHE, 0, mondrian_metal_missing);
@@ -220,6 +353,9 @@ mondrian_metal_make(void)
 		mondrian_metal_hook_class(mondrian_metal_device,
 		    @selector(newCommandQueue), (IMP)mondrian_metal_new_queue,
 		    &mondrian_orig_new_queue);
+		if (mondrian_metal_logging) {
+			mondrian_metal_watch_buffers(mondrian_metal_device);
+		}
 	} else {
 		mondrian_metal_say("mondrian-metal: no device for %s\n", getprogname());
 	}
@@ -252,6 +388,16 @@ mondrian_nil_insert(id self, SEL _cmd, id object, NSUInteger index)
 
 		mondrian_metal_say("mondrian-metal: nil inserted into %s at %lu\n",
 		    cls != Nil ? class_getName(cls) : "?", (unsigned long)index);
+		/* What the array already holds names the object the caller wanted. */
+		if ([(NSArray *)self count] > 0) {
+			id first = [(NSArray *)self objectAtIndex:0];
+
+			mondrian_metal_say("mondrian-metal:   array holds %lu, first %s\n",
+			    (unsigned long)[(NSArray *)self count],
+			    class_getName(object_getClass(first)));
+		} else {
+			mondrian_metal_say("mondrian-metal:   array is empty\n");
+		}
 		for (int i = 0; i < count; i++) {
 			Dl_info info;
 

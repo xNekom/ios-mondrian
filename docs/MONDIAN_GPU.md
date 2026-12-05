@@ -1984,11 +1984,10 @@ and the pieces this port is missing:
   `/System/Library/Extensions` (this root keeps `AGXMetalA11.bundle` there,
   measured). The principal class opens `libmondrianmetal.dylib`, answers
   `native_bridge_metal_open`'s device, and logs which initializer Metal used to
-  `/dev/console`; it is built (Mach-O arm64) but not yet run, and whether the
-  root accepts a write to that directory is unmeasured. `0568` adds
-  `mkdir PATH` to the USB control channel, because `wfile` replaces a file but
-  cannot create the `.bundle` directory that holds it;
-  `make-metal-plugin-bundle.sh --install` uses both.
+  `/dev/console`; it is built (Mach-O arm64). `0568` adds `mkdir PATH` to the
+  USB control channel, because `wfile` replaces a file but cannot create the
+  `.bundle` directory that holds it; `make-metal-plugin-bundle.sh --install`
+  uses both, and on the device `mkdir` answered 0 and both files read back.
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
@@ -2067,11 +2066,16 @@ and Color thumbnails draw and the Astronomy and Unity ones stay blank;
 `AegirPoster` creates its 1440x3200 `A008` surface and throws at the next step.
 
 The next measurement is staged and not yet run: while the GPU log trigger
-exists, the provider also logs every `newBufferWithLength:options:` and
+exists, the provider logs every `newBufferWithLength:options:` and
 `newBufferWithBytes:length:options:` the bridged device makes
-(`mondrian-metal: buffer <len> on <class> -> made|NIL`). A nil or the absence of
-that line right before `nil inserted into` says whether the renderer's device is
-this one.
+(`mondrian-metal: buffer <len> on <class> -> made|NIL`). Measured 2026-12-05:
+the array is empty at index 0 and **no** buffer, heap buffer, texture or
+function creation reaches the bridged device before the throw, so the renderer
+is not using the device the provider hands `MTLCreateSystemDefaultDevice`.
+QuartzCore creates the device it gives a `CAMetalLayer` through the accelerator
+service instead, which is the same piece the CoreAnimation path below needs:
+until `IOAcceleratorES` names this port's plugin, the poster's Metal renderer
+draws with a device that answers nil.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that
