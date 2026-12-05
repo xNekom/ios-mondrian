@@ -398,11 +398,11 @@ MONDRIAN = Board(
              # never calls MTLCreateSystemDefaultDevice nor opens
              # IOAcceleratorES, and the window server falls to its software
              # rasterizer. The stable boot keeps `mondrian_gpu_hook=1` (GLES).
-             'mondrianpostermetal=1 '
+
              # mondrianpostermetal gives the poster only this port's Metal
              # provider: the probe for whether the GL injector is what
              # keeps the extension from checking in (0570).
-             'mondrianunlock=1 mondrianautolock=86400 '
+             'mondrianunlock=1 mondrianautolock=86400 mondrianbt=1 mondrianblfmt=8 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected
              # dylib leaves the hook inert (measured 2026-12-02), and the client
