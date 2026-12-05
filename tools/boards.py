@@ -389,11 +389,15 @@ MONDRIAN = Board(
              # the only way to learn whether WallpaperKit renders through it.
              'mondrian_ui_hook=3342 mondrian_gpu_hook=1 mondriankeepawake=1 '
              # `mondrianmetalca=1` makes the IOAcceleratorES service name this
-             # port's Metal driver bundle (0567), so CoreAnimation can choose
-             # Metal instead of GLES (tools/make-metal-plugin-bundle.sh). It is
-             # an experiment: without the bundle installed the service still
-             # names it and CA may compose nothing.
-             'mondrianmetalca=1 '
+             # port's Metal driver bundle (0567). Measured 2026-12-05: iOS 16's
+             # QuartzCore has no MetalPlugin path, so it changes nothing; kept
+             # out of the stable boot.
+             # `mondrianmetalui=1` gives backboardd only this port's Metal
+             # provider, without the GLES injector (kern_exec.c checks it before
+             # mondrian_gpu_hook). Measured 2026-12-05: the provider loads, CA
+             # never calls MTLCreateSystemDefaultDevice nor opens
+             # IOAcceleratorES, and the window server falls to its software
+             # rasterizer. The stable boot keeps `mondrian_gpu_hook=1` (GLES).
              'mondrianunlock=1 mondrianautolock=86400 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected
