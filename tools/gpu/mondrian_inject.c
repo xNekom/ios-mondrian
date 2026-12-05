@@ -60,6 +60,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 #include <sys/ucontext.h>
 
 /* The kernel rewrites this one at boot (glblob=1); the root itself is mounted
@@ -395,6 +396,20 @@ mondrian_inject(void)
 	    MONDIAN_GL_LIBRARY_WRITABLE : MONDIAN_GL_LIBRARY, RTLD_NOW);
 	gl_hooks(library);
 	say("mondrian-crash: handlers set, GL %s\n", library != NULL ? "loaded" : dlerror());
+	/*
+	 * CoreAnimation only asks for a Metal device when the accelerator can
+	 * give it one. With this port's provider in the window server, a factory
+	 * call answers Turnip's device; the trigger file gates it because the
+	 * compositor's Metal renderer is the experiment, not the stable path.
+	 */
+	if (access("/private/var/vm/mondrian-metal-ca", F_OK) == 0 &&
+	    access("/private/var/vm/libmondrianmetal.dylib", F_OK) == 0) {
+		void *metal = dlopen("/private/var/vm/libmondrianmetal.dylib",
+		    RTLD_NOW | RTLD_GLOBAL);
+
+		say("mondrian-crash: Metal provider %s\n",
+		    metal != NULL ? "loaded" : dlerror());
+	}
 	/*
 	 * No syslog() here, ever: this runs from an image initializer, and
 	 * syslog -> libsystem_asl -> os_log_shim_enabled -> dispatch blocks in

@@ -1974,20 +1974,22 @@ and the pieces this port is missing:
 
 - **CoreAnimation picks its renderer before any Metal factory is called.** It
   asks for the `IOAcceleratorES` service and chooses Metal only when that
-  service carries `MetalPluginName` + `MetalPluginClassName` and the bundle
-  loads; interposing `MTLCreateSystemDefaultDevice` (this port's provider) does
-  not reach it. `0114` publishes that service *empty* on purpose, so the 0562
-  boot cannot turn CA over to Metal until the accelerator port and the bundle
-  exist. That is the first real piece of work, not the provider. `0567` adds
-  both properties behind `mondrianmetalca=1`, and
-  `tools/make-metal-plugin-bundle.sh` builds and installs the bundle in
-  `/System/Library/Extensions` (this root keeps `AGXMetalA11.bundle` there,
-  measured). The principal class opens `libmondrianmetal.dylib`, answers
-  `native_bridge_metal_open`'s device, and logs which initializer Metal used to
-  `/dev/console`; it is built (Mach-O arm64). `0568` adds `mkdir PATH` to the
-  USB control channel, because `wfile` replaces a file but cannot create the
-  `.bundle` directory that holds it; `make-metal-plugin-bundle.sh --install`
-  uses both, and on the device `mkdir` answered 0 and both files read back.
+  service can supply a GPU device; interposing `MTLCreateSystemDefaultDevice`
+  (this port's provider) does not reach that decision. `0114` publishes the
+  service *empty* on purpose, so the stable boot keeps the software/GLES path.
+  `0567` adds `MetalPluginName`/`MetalPluginClassName` behind
+  `mondrianmetalca=1` and `0569` reports them: the kernel log shows
+  `IOAcceleratorES metalca 1 plugin MondrianMetal class MondrianMetalDevice`,
+  but a boot with `MondrianMetal.bundle` installed still produced no plugin
+  load. The reason is in iOS 16's `QuartzCore`: its binary has **no**
+  `MetalPlugin` string at all, so the macOS property path does not exist there;
+  what it does soft-link is `IOGPUDeviceCreate` and `IOGPUDeviceSetDisplayParams`
+  (the IOGPU family, which this root does not ship and this kernel does not
+  implement). So CoreAnimation needs an IOGPU device, not a Metal plugin bundle.
+  The next experiment puts the provider inside `backboardd` behind
+  `/private/var/vm/mondrian-metal-ca`: if CoreAnimation asks the public factory,
+  the ring says `device ... for backboardd`, which decides between "CA wants a
+  factory" and "CA only accepts an IOGPU device".
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
