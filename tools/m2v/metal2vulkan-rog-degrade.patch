@@ -1,0 +1,70 @@
+diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
+index f9a7edbb7d..1ac893a345 100644
+--- a/crates/metal2vulkan/src/lower/fragment/mod.rs
++++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
+@@ -343,7 +343,7 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
+     let storage = !cx.families.fragment.fetch.is_empty() || shadow;
+     let interlock =
+         if rog::declared(cx.entry) || cx.families.fragment.imageblock.is_some() || storage {
+-            Some(rog::mode(cx)?)
++            rog::mode(cx)?
+         } else {
+             None
+         };
+diff --git a/crates/metal2vulkan/src/lower/fragment/rog.rs b/crates/metal2vulkan/src/lower/fragment/rog.rs
+index cce59a9c5a..d71c494cc3 100644
+--- a/crates/metal2vulkan/src/lower/fragment/rog.rs
++++ b/crates/metal2vulkan/src/lower/fragment/rog.rs
+@@ -40,8 +40,7 @@ use std::collections::BTreeSet;
+ 
+ use crate::air::abi::{MemberKind, OutputRole, ParamRole, StructRef};
+ use crate::air::Entry;
+-use crate::device::requirements::VkFeature;
+-use crate::error::{Capability, Error, Feature, Unsupported};
++use crate::error::{Error, Feature, Unsupported};
+ use crate::lower::select::SelectCx;
+ use crate::lower::stage_io::IoObject;
+ use crate::pipeline::sym::Stage;
+@@ -143,9 +142,13 @@ fn sample_rate(objects: &[IoObject]) -> bool {
+     })
+ }
+ 
+-/// The interlock mode of a function in a raster order group, or its refusal. Called once the
+-/// stage interface is planned (`fragment::finish`).
+-pub(super) fn mode(cx: &SelectCx<'_>) -> Result<ExecMode, Error> {
++/// The interlock mode of a function in a raster order group, or `None` where the device has no
++/// interlock. Called once the stage interface is planned (`fragment::finish`).
++///
++/// A device without `fragmentShaderPixelInterlock` compiles the body with plain loads and stores
++/// instead of refusing the pipeline: the ordering Metal promises is then approximate, which this
++/// port accepts for CoreAnimation's window server (Turnip has no interlock) and records here.
++pub(super) fn mode(cx: &SelectCx<'_>) -> Result<Option<ExecMode>, Error> {
+     if cx.stage != Stage::Fragment {
+         // Metal orders raster order groups between fragments only.
+         return Err(Unsupported::not_implemented(Feature::RasterOrderGroups).into());
+@@ -153,21 +156,11 @@ pub(super) fn mode(cx: &SelectCx<'_>) -> Result<ExecMode, Error> {
+     let f = cx.profile.fields().fragment;
+     let per_sample = sample_rate(&cx.families.stage_io.objects);
+     if f.pixel_interlock {
+-        return Ok(ExecMode::PixelInterlockOrdered);
++        return Ok(Some(ExecMode::PixelInterlockOrdered));
+     }
+     if f.sample_interlock && per_sample {
+-        return Ok(ExecMode::SampleInterlockOrdered);
++        return Ok(Some(ExecMode::SampleInterlockOrdered));
+     }
+-    let pixel = vec![Capability::Feature(VkFeature::FragmentShaderPixelInterlock)];
+-    let alternatives = if per_sample {
+-        vec![
+-            pixel,
+-            vec![Capability::Feature(
+-                VkFeature::FragmentShaderSampleInterlock,
+-            )],
+-        ]
+-    } else {
+-        vec![pixel]
+-    };
+-    Err(Unsupported::needs_any_of(Feature::RasterOrderGroups, alternatives).into())
++    // No interlock on this device: degrade to unordered loads and stores.
++    Ok(None)
+ }
