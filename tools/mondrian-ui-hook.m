@@ -8672,11 +8672,23 @@ mondrian_backdrop_fix(void)
 	for (i = 0; i < count && i < 12; i++) {
 		id window = [(NSArray *)windows objectAtIndex:i];
 
-		@try {
-			[window setValue:[NSNumber numberWithBool:NO]
-			    forKey:@"shouldAutoFlattenLayerTree"];
-			flattened++;
-		} @catch (id e) {
+		/*
+		 * KVC throws on a class without the key, and the caught exception
+		 * costs an unwind on every pass (96 of them in one boot, measured
+		 * 2026-12-05). Ask the runtime whether the getter exists first and
+		 * hand the window a BOOL setter only when it does.
+		 */
+		if (class_getInstanceMethod(object_getClass(window),
+		    sel_registerName("shouldAutoFlattenLayerTree")) != NULL) {
+			SEL setter = sel_registerName(
+			    "setShouldAutoFlattenLayerTree:");
+
+			if (class_getInstanceMethod(object_getClass(window),
+			    setter) != NULL) {
+				((void (*)(id, SEL, BOOL))objc_msgSend)(window,
+				    setter, NO);
+				flattened++;
+			}
 		}
 		layer = mondrian_send(window, "layer");
 		(void)mondrian_backdrop_fix_layer(layer, 0, &told, &seen);
@@ -9433,7 +9445,14 @@ mondrian_wallpaint(void)
 		if (made == nil) {
 			return;
 		}
-		((void (*)(id, SEL, CGRect))objc_msgSend)(made, sel_registerName("setFrame:"), bounds);
+		/*
+		 * The home window starts below the status bar, so a layer framed to
+		 * its bounds leaves the top 120 points unpainted (a black band over
+		 * the still, measured 2026-12-05). The still is drawn oversized and
+		 * the screen clips it.
+		 */
+		((void (*)(id, SEL, CGRect))objc_msgSend)(made, sel_registerName("setFrame:"),
+		    CGRectInset(bounds, 0.0, -120.0));
 		((void (*)(id, SEL, CGFloat))objc_msgSend)(made, sel_registerName("setContentsScale:"),
 		    (CGFloat)3.0);
 		((void (*)(id, SEL, id))objc_msgSend)(made, sel_registerName("setContentsGravity:"),
