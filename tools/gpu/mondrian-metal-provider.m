@@ -532,6 +532,8 @@ mondrian_metal_make(void)
 		mondrian_metal_logging = 1;
 		mondrian_metal_watch_nil_inserts();
 	}
+	mondrian_metal_device = nil;
+	mondrian_metal_say("mondrian-metal: device open for %s\n", getprogname());
 	mondrian_metal_device = native_bridge_metal_open(TURNIP, CACHE, 0, mondrian_metal_missing);
 	if (mondrian_metal_device != nil) {
 		mondrian_metal_say("mondrian-metal: device \"%s\" for %s\n",
