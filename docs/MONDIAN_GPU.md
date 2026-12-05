@@ -2099,12 +2099,11 @@ nil insert is gone (`0`), 279 buffers are made on the bridged device, and the
 Astronomy preview draws its black scene with the clock instead of staying
 white. What remains is a SIGTRAP in a NanoUniverse teardown path
 (`NanoUniverse+0x5440`, which is `-[NUNIAstronomyVistaView dealloc]`) on some
-launches, and the starfield/Unity previews still draw nothing visible. Hooking
-`-[NUNIAegirRenderer dealloc]` from the dyld add-image callback to trace that
-teardown is not viable: it took the extension from rendering to 84 check-in
-timeouts in one session, so the diagnostic keeps only the init hook and one
-extra reference on the substituted device (`CFRetain`), which tests whether the
-trap is that device's lifetime.
+launches, and the starfield/Unity previews still draw nothing visible. The
+device replacement is now unconditional (it is the fix, not a probe) and only
+the frontend's pipeline journal stays behind the GPU log trigger: with the
+trigger present, the poster launches began to time out at check-in
+(88 in one session), so the next run removes the trigger and keeps the hook.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that

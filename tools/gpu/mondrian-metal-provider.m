@@ -87,13 +87,11 @@ mondrian_metal_loaded(void)
 	mondrian_metal_say("mondrian-metal: loaded into %s\n", getprogname());
 	/*
 	 * NanoUniverse loads after this image: hook its renderer's device when
-	 * dyld adds it, and name the device the poster keeps.
+	 * dyld adds it. The replacement is the fix, not a diagnostic, so it does
+	 * not depend on the GPU log trigger; only the frontend's journal does.
 	 */
-	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
-		mondrian_metal_logging = 1;
-		_dyld_register_func_for_add_image(mondrian_image_added);
-		mondrian_metal_watch_aegir();
-	}
+	_dyld_register_func_for_add_image(mondrian_image_added);
+	mondrian_metal_watch_aegir();
 }
 
 /*
@@ -288,9 +286,6 @@ mondrian_image_added(const struct mach_header *header, intptr_t slide)
 	Dl_info info;
 
 	(void)slide;
-	if (mondrian_metal_logging == 0) {
-		return;
-	}
 	memset(&info, 0, sizeof(info));
 	if (dladdr(header, &info) && info.dli_fname != NULL &&
 	    strstr(info.dli_fname, "NanoUniverse") != NULL) {
