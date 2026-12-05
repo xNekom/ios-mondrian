@@ -2011,10 +2011,30 @@ and the pieces this port is missing:
   `NSObject` that returns the bridge device, so Metal never accepts it; the
   plug-in has to be an `_MTLDevice` subclass over `native_bridge_metal_open`
   with those methods. The reference is
-  `research/donors/metal/hakios_HakiosMetalCA.m` (MIT, oosexgang/hakios-xnu-kernel
-  at `2631f5d`); its CA shader selection comes from vcvkk/darwin-redwood, and
-  that file's licence stays **to verify**, as the donor marks it: it is a
-  reference to read, not code to copy until its origin is confirmed. The boot without the GLES injector ran too
+  `research/donors/metal/hakios_HakiosMetalCA.m` (MIT tree; its CA shader
+  selection comes from vcvkk/darwin-redwood and that part's licence stays **to
+  verify**: read it, and do not vendor it). The build is reproducible without
+  vendoring: `tools/gpu/build-ca-bundle.sh` fetches the pinned plug-in, patches
+  its loader path to `/private/var/vm/libvulkan_freedreno.dylib`, links it over
+  our frontend and bridge with `tools/gpu/hakios-metal/hakios_stubs.c` standing
+  in for the hakios-metal core (the `metal_m2v=1` branch returns this port's
+  device before any of it runs), and writes
+  `out/gpu/MondrianMetal.bundle`.
+
+  **Measured 2026-12-05: the window server takes the device.** With the bundle
+  installed and `mondrianmetalca=1 metal_m2v=1`, the ring shows
+  `IOAcceleratorES metalca 1 plugin MondrianMetal class HakiosMetalDevice`,
+  then `HakiosMetal[backboardd 57]: device: Turnip Adreno (TM) 725
+  (metal2vulkan over Turnip, class NativeBridgeMetalDevice)` and
+  `CoreAnimation's shaders: 451 labelled variants, 986 pipelines`. CoreAnimation
+  then aborts `backboardd` (SIGABRT in QuartzCore) on every pipeline the
+  translator refuses for `RasterOrderGroups`: Turnip has no
+  `FragmentShaderPixelInterlock`. Selecting CoreAnimation's non-ROG variant
+  (`Xhf` instead of `Xghfc`) fires 39 times, but 41 refusals remain for
+  pipelines CoreAnimation compiles at run time rather than from a precompiled
+  variant. The next step is the lowering: compile a raster-order-group shader
+  without the interlock (plain ordered stores with a degrade note) or choose
+  the non-ROG function for those runtime pipelines too. The boot without the GLES injector ran too
   (`mondrianmetalui=1`, which `kern_exec.c` checks before `mondrian_gpu_hook`):
   the ring shows `backboardd gets Metal over Turnip` and
   `loaded into backboardd`, and still **no** `MTLCreateSystemDefaultDevice`
