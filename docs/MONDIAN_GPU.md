@@ -1993,7 +1993,28 @@ and the pieces this port is missing:
   `IOAcceleratorES::newUserClient` to test the next step of that path: a boot
   with the provider in `backboardd` produced **no open at all**, so
   CoreAnimation does not reach a user client on the accelerator service before
-  it settles on GLES. The boot without the GLES injector ran too
+  it settles on GLES.
+
+  **What Metal requires of the plug-in (the hakios donor's measurements).**
+  Metal.framework reads `MetalPluginName` and `MetalPluginClassName` off the
+  `IOAcceleratorES` service, opens
+  `/System/Library/Extensions/<MetalPluginName>.bundle` with `NSBundle`, takes
+  the class the second property names and sends it
+  `-initWithAcceleratorPort:`. That object is the device, and the class must
+  subclass Metal's private `_MTLDevice` **directly** and conform to
+  `<MTLDeviceSPI>` (declared at runtime with `class_addProtocol`); without the
+  protocol `MTLAddDevice` asserts, and an aborted daemon is relaunched, which is
+  what a silent failure looks like from outside. It must also answer
+  `-featureProfile` (0 is the lowest value whose limits table fills; 2, 3 and
+  10-12 abort inside Apple's `initLimits`), a non-zero `-maxBufferLength` and
+  `-supportsVertexAmplificationCount:`. Our `MondrianMetalDevice` is a plain
+  `NSObject` that returns the bridge device, so Metal never accepts it; the
+  plug-in has to be an `_MTLDevice` subclass over `native_bridge_metal_open`
+  with those methods. The reference is
+  `research/donors/metal/hakios_HakiosMetalCA.m` (MIT, oosexgang/hakios-xnu-kernel
+  at `2631f5d`); its CA shader selection comes from vcvkk/darwin-redwood, and
+  that file's licence stays **to verify**, as the donor marks it: it is a
+  reference to read, not code to copy until its origin is confirmed. The boot without the GLES injector ran too
   (`mondrianmetalui=1`, which `kern_exec.c` checks before `mondrian_gpu_hook`):
   the ring shows `backboardd gets Metal over Turnip` and
   `loaded into backboardd`, and still **no** `MTLCreateSystemDefaultDevice`
@@ -2099,15 +2120,17 @@ nil insert is gone (`0`), 279 buffers are made on the bridged device, and the
 Astronomy preview draws its black scene with the clock instead of staying
 white. What remains is a SIGTRAP in a NanoUniverse teardown path
 (`NanoUniverse+0x5440`, which is `-[NUNIAstronomyVistaView dealloc]`) on some
-launches, and the starfield/Unity previews still draw nothing visible. The
-device replacement works only while the GPU log trigger exists. A cold boot
-after deleting `/private/var/tmp/m2v` and a fresh Settings -> Wallpaper ->
-Astronomy still ends in `extension check-in timeout` (5 in the session, 0
-`AegirRenderer device` and 0 buffers) while the provider loads into the
-extension, so the launch is stuck before NanoUniverse builds its renderer and
-the teardown/starfield measurements must wait for that. Registering the
-add-image callback unconditionally made it worse (86 timeouts in a session), so
-the provider is back on the trigger-gated path.
+launches, and the starfield/Unity previews still draw nothing visible. A cold
+power cycle, a deleted `/private/var/tmp/m2v` and a fresh Settings -> Wallpaper
+-> Astronomy still end in `extension check-in timeout` (31 in the session), and
+the decisive A/B says the provider hook is not the cause: with the GPU log
+trigger removed (so no add-image callback, no swizzle) the extension still
+times out 31 times and reaches neither `AegirRenderer` nor the nil insert. The
+extension loads the GL injector and the Metal provider and then stops inside
+startup; the next probe logs `mondrian-metal: device open` before
+`native_bridge_metal_open`, because a hang in Turnip's device creation would
+leave exactly the silent gap the ring shows (neither `device` nor
+`no device`).
 
 
 WebKit draws DOM content in its GPU process by default. On this port that

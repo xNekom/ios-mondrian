@@ -159,7 +159,13 @@ The files worth reading for that question, with the licence each carries:
   same GPU as ours, and steelbrain's `metal2vulkan` runtime is the userland
   half (`docs/MONDIAN_GPU.md`). `DenialOfGravity/ios-redfin`'s `phone/hmetal/`
   is a complete native Metal driver for a6xx, not a drop-in for the a730; its
-  CoreAnimation plug-in also has a licence that its README says is unverified.
+  `hmetal/upstream/` is MIT (LICENSE + NOTICE). `oosexgang/hakios-xnu-kernel`
+  at `2631f5d`, `userland/src/HakiosMetalCA.m` (MIT) is the Metal plug-in that
+  serves CoreAnimation: a `_MTLDevice` subclass with `<MTLDeviceSPI>`, the CA
+  pipeline selection and the four methods `MTLAddDevice` requires. It is kept
+  at `research/donors/metal/hakios_HakiosMetalCA.m` to read; the CA shader
+  selection in it comes from vcvkk/darwin-redwood, whose licence stays **to
+  verify**, so do not copy that part until its origin is confirmed.
   `open-mapple/mapple_gpu_mali` (viva-gpu, GPL-3.0 with attribution) is a
   native Metal front-end on Mesa for Mali; its Adreno overlay is host-tested
   only and expects the `sweetgpuabi` client, so read the AIR/NIR path, do not
