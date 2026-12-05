@@ -2037,9 +2037,24 @@ and the pieces this port is missing:
   ring has **0** `RasterOrderGroups` refusals, **0** `render pipeline refused`
   and **0** `backboardd` aborts; `backboardd` builds 127 pipelines and submits
   ~212k draws (`metal2vulkan: c2533 ... p127 ... D211989`) through Turnip while
-  the picker draws. The same boot still hands `backboardd` the Mesa injector
-  (`mondrian_gpu_hook=1`), so it does not yet prove the presented UI is Metal's;
-  `mondrianmetalui=1` (no GLES injector) is the boot that decides it.
+  the picker draws. In that boot `backboardd` still had the Mesa injector
+  (`mondrian_gpu_hook=1`), so it did not prove the presented UI was Metal's.
+
+  **Measured 2026-12-05: the window server composes on this port's Metal.**
+  With `mondrianmetalui=1 metal_m2v=1 mondrianmetalca=1` (no Mesa injector in
+  `backboardd`) the ring shows `MONDRIAN HOOK: backboardd gets Metal over
+  Turnip`, **0** `RasterOrderGroups` refusals, **0** `render pipeline refused`
+  and **0** `CRASH backboardd`; CoreAnimation builds 103 pipelines and submits
+  ~11k draws (`metal2vulkan: c153 ... p103 ... D11339`), and the screen shows
+  the home screen with its wallpaper, icons and dock. That is the window server
+  composing through AdrenoMetal/metal2vulkan/Turnip. `mondrian_gpu_hook=1`
+  still gives the apps and the poster extensions the Mesa GLES injector, so
+  this boot changes the window server alone. Off this path remain the
+  IOSurface texture import (`newTextureWithDescriptor:iosurface:plane:` over
+  host pages, where Turnip answers `HostMemory` /
+  `ERROR_INVALID_EXTERNAL_HANDLE`) and the poster process: AegirPoster does not
+  start on a plain home-screen boot, so the picker boot is where it is
+  measured.
 - **Flashing needs the device out of WSL.** `usbipd attach --wsl` hands the
   phone to WSL and the Windows `fastboot` then cannot see it, so a flash step
   that runs while the ring is attached fails without a useful line and the

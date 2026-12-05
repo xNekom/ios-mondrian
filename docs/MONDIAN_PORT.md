@@ -360,10 +360,13 @@ the descriptor (`DEPCFG` on 0x02/0x03/0x83 stalls); `usb=1` probes.
 Settings, Messages, Safari and Photos launch and draw real content. Safari's
 page content is black: WebKit asks for `w30r` surfaces and the GPU process draws
 nothing (`0379`/`0380`; see `docs/REFERENCE_FINDINGS.md` for the 8-bit fix).
-Metal on Vulkan works (`docs/MONDIAN_GPU.md`): device in 125 ms, clear 1.76 ms;
-only the WebKit GPU process is missing. Photos imports and its viewer opens in
-colour, but the render server gets zero pixel data. `assetsd`,
-`PhotosFileProvider` and Phone still fail.
+Metal on Vulkan works (`docs/MONDIAN_GPU.md`): device in 125 ms, clear 1.76 ms,
+and the window server itself composes the UI through it
+(`mondrianmetalui=1 mondrianmetalca=1 metal_m2v=1`, measured 2026-12-05); apps
+and the poster extensions still take the Mesa GLES injector. The WebKit GPU
+process and the WallpaperKit poster are the Metal clients still missing. Photos
+imports and its viewer opens in colour, but the render server gets zero pixel
+data. `assetsd`, `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
 

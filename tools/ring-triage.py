@@ -47,9 +47,17 @@ def load_board_args(board):
 
 
 def deployed_args(ring):
-    """The kernel's own copy of boot-args, from launchd's first notice."""
-    m = re.search(r"boot-args = ([^\r\n]+)", ring)
-    return m.group(1).split() if m else None
+    """The kernel's own copy of boot-args, from launchd's first notice.
+
+    Some early lines carry a truncated copy (`boot-args = console=ttyMSM0,`), so
+    the longest match is the kernel's full line.
+    """
+    best = None
+    for m in re.finditer(r"boot-args = ([^\r\n]+)", ring):
+        line = m.group(1).strip()
+        if best is None or len(line) > len(best):
+            best = line
+    return best.split() if best else None
 
 
 def darwin_banner(ring):
@@ -99,11 +107,13 @@ def main():
             print("ring-triage: no 'boot-args =' line (kernel died before launchd?)")
             failed += 1
         else:
-            got_set = set(got)
+            # `console=ttyMSM0,...` is added by the shim, not tools/boards.py, and
+            # the ring sometimes shows it truncated at the comma.
+            got_set = {t for t in got if not t.startswith("console=")}
             missing = sorted(want - got_set)
             extra = sorted(got_set - want)
-            print(f"{len(got)} bytes of args, {len(missing)} from the board missing, "
-                  f"{len(extra)} on the phone and not in the board")
+            print(f"{len(got_set)} args on the phone, {len(missing)} from the "
+                  f"board missing, {len(extra)} on the phone and not in the board")
             if missing:
                 print("  missing:", " ".join(missing))
                 failed += 1

@@ -357,7 +357,7 @@ MONDRIAN = Board(
              # The hook in SpringBoard (0x4) renders: lock screen, home screen,
              # Control Center, apps; the whole hook in backboardd or
              # runningboardd leaves the glass black, measured 2026-11-16
-             # (docs/MONDIAN_GPU.md). Bit 2 is backboardd, and `mondrian_gpu_hook=1`
+             # (docs/MONDIAN_GPU.md). Bit 2 is backboardd, and `mondrianmetalui=1`
              # gives it the injector instead of the hook, so CoreAnimation's
              # GLES renderer can be used there (xnu/patches-mondrian/0344).
              # Bit 8 (0x100) is MobileSlideShow: the CGImage-to-surface bridge
@@ -387,23 +387,26 @@ MONDRIAN = Board(
              # 3342 = 3334 + 0x8: the poster extensions get the injector and,
              # when the file is in /private/var/vm, this port's Metal. They are
              # the only way to learn whether WallpaperKit renders through it.
-             'mondrian_ui_hook=3342 mondrian_gpu_hook=1 mondriankeepawake=1 '
-             # `mondrianmetalca=1` makes the IOAcceleratorES service name this
-             # port's Metal driver bundle (0567). Measured 2026-12-05: iOS 16's
-             # QuartzCore has no MetalPlugin path, so it changes nothing; kept
-             # out of the stable boot.
-             # `mondrianmetalui=1` gives backboardd only this port's Metal
-             # provider, without the GLES injector (kern_exec.c checks it before
-             # mondrian_gpu_hook). Measured 2026-12-05: the provider loads, CA
-             # never calls MTLCreateSystemDefaultDevice nor opens
-             # IOAcceleratorES, and the window server falls to its software
-             # rasterizer. The stable boot keeps `mondrian_gpu_hook=1` (GLES).
+             'mondrian_ui_hook=3342 mondrianmetalui=1 mondriankeepawake=1 '
+             # `mondrianmetalca=1` names this port's CoreAnimation plug-in
+             # bundle (MondrianMetal.bundle, 0567/0571) in IOAcceleratorES'
+             # `MetalPluginClassName`. Measured 2026-12-05: QuartzCore reads it,
+             # loads the bundle and gives CA a Turnip device; it is what makes
+             # the `metal_m2v=1` CoreAnimation path reachable at all.
+             # `mondrianmetalui=1` gives backboardd this port's Metal instead of
+             # the GLES injector (kern_exec.c checks it before
+             # mondrian_gpu_hook). Measured 2026-12-05 with the CA bundle in
+             # place: the window server composes the home screen through
+             # AdrenoMetal/metal2vulkan/Turnip (no ROG refusals, no aborts). The
+             # apps and poster extensions keep the GLES injector. The fallback
+             # is `mondrian_gpu_hook=1` in place of this argument, which puts
+             # the window server back on Mesa GLES.
 
              # mondrianpostermetal gives the poster only this port's Metal
              # provider: the probe for whether the GL injector is what
              # keeps the extension from checking in (0570).
              'metal_m2v=1 mondrianmetalca=1 '
-             'mondrianunlock=1 mondrianautolock=86400 mondrianblfmt=8 '
+             'mondrianunlock=1 mondrianautolock=86400 mondrianbt=1 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected
              # dylib leaves the hook inert (measured 2026-12-02), and the client
