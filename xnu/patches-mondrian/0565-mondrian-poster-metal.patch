@@ -1,0 +1,36 @@
+xnu 0561: the poster extension gets Metal over Turnip
+
+AegirPoster and PosterBoard trap in WallpaperKit at the same pc and with the
+same backtrace because they build a Metal device and this port binds no Metal
+driver at exec; SpringBoard then relaunched the poster 120 times in one boot
+(measured 2026-12-05). The port carries the Metal provider (AdrenoMetal over
+metal2vulkan over Turnip) and injects it into WebKit's GPU process; the poster
+branch appends it to the injector when libmondrianmetal.dylib is in
+/private/var/vm, which is the boot that gives the real poster a device.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6309,6 +6309,22 @@
+ 			    (int)imgp->ip_ndp->ni_cnd.cn_namelen, name, targets);
+ 		}
+ 		strlcpy(env, injector, size);
++		/*
++		 * The poster renders through Metal: WallpaperKit's AegirPoster
++		 * makes a device and draws the wallpaper. This port's Metal is
++		 * AdrenoMetal over metal2vulkan over Turnip, and it has to arrive
++		 * at exec because dyld binds MTLCreateSystemDefaultDevice then;
++		 * the provider interposes exactly that factory. Without it the
++		 * poster traps in WallpaperKit and is relaunched in a loop.
++		 */
++		if (mondrian_dylib_in_vm(metal_path)) {
++			strlcat(env, ":/private/var/vm/libmondrianmetal.dylib",
++			    size);
++			if (told++ < 12) {
++				printf("MONDRIAN HOOK: the poster gets Metal over "
++				    "Turnip\n");
++			}
++		}
+ 		return true;
+ 	}
+ 	if (wanted == MONDRIAN_HOOK_APP) {

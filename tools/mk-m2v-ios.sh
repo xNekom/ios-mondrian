@@ -18,8 +18,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 B=${M2V_WORK:-$root/out/m2v}
 SDK=${IOS_SDK:-/root/sdks/iPhoneOS16.5.sdk}
 MESA=${MESA_TREE:-$root/out/mesa-turnip/mesa-25.0.7}
-M2V_PIN=624bab3918de5b978e1101517abca2b4fa426565	# steelbrain/metal2vulkan, branch development
-AM_PIN=243d63cf43305a85c8119b66b49cb7df4b30b019		# UniXNU/AdrenoMetal
+M2V_PIN=624bab3918de5b978e1101517abca2b4fa426565	# steelbrain/metal2vulkan, branch development, the build this bridge matches
+AM_PIN=243d63cf43305a85c8119b66b49cb7df4b30b019		# UniXNU/AdrenoMetal , the build this bridge matches
 export PATH=$HOME/.cargo/bin:$PATH
 
 command -v cargo >/dev/null || { echo "no cargo (rustup, target aarch64-apple-ios)" >&2; exit 1; }

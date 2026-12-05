@@ -1963,7 +1963,48 @@ Measured 2026-11-19, two answers that settle what was open:
 So the provider is the wrong lever for the black page until something asks it
 for a device.
 
-### The page is drawn in the wrong process
+### What `stambha` teaches about Core Animation on Metal
+
+`C:\Users\Pedro\Documents\Default Project\stambha` runs an unmodified arm64e
+macOS on x86 by *translating* it and serves its GPU with **Mesa vendor Vulkan**
+(NVK/RADV/ANV) rather than MoltenVK or ANGLE: Metal is lowered to Vulkan, AIR is
+compiled with an AIR-to-NIR compiler, and the Metal objects live in a driver
+bundle, `StelaGPU.bundle`, installed in `/Library/GPUBundles`. Measured there,
+and the pieces this port is missing:
+
+- **CoreAnimation picks its renderer before any Metal factory is called.** It
+  asks for the `IOAcceleratorES` service and chooses Metal only when that
+  service carries `MetalPluginName` + `MetalPluginClassName` and the bundle
+  loads; interposing `MTLCreateSystemDefaultDevice` (this port's provider) does
+  not reach it. `0114` publishes that service *empty* on purpose, so the 0562
+  boot cannot turn CA over to Metal until the accelerator port and the bundle
+  exist. That is the first real piece of work, not the provider.
+- **The device family decides whether anything is drawn.** A device in no Apple
+  family made CA compose nothing and WindowServer die in its first
+  `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
+  needed for RenderBox's icons (blank Dock/Settings icons). This port's bridge
+  answers 1001/1002/1003 + Common1/2 only, so a family bump is the cheapest
+  measurable knob for the first Metal boot.
+- **AIR64 as the device architecture.** stambha makes Metal hand back AIR slices
+  (`targetDeviceArchitecture` = `CPU_TYPE_AIR64`); this port's
+  `native_bridge_metal_variant_hook` exists because iOS 16 QuartzCore seems to
+  ship AGX-only pipelines. Log what `targetDeviceArchitecture` and each
+  `fixed_*` lookup return in backboardd before adding more variants.
+- **Costs to expect on the first CA boot**, all measured there: a sampled
+  IOSurface cost 10-19 ms/frame until it was cached in device memory keyed by
+  its seed (10.4 M texels per command buffer); ~1200-1350 pipeline creations per
+  warm boot, ~2 ms to digest a library per call until the pipeline store was
+  made durable; CA's display timeline sat 5.2 ms after the vblanks until the
+  vsync timestamp was real; a 1.5 GiB Metal heap was too small for Setup's
+  Liquid Glass and WindowServer died, which matches this port's low-4 GiB pool.
+
+The stable path stays: the compositor on Mesa GLES with the painted still (the
+wallpaper, the clock and the freeze fixes above), while Metal is ported on its
+own branch. The bridge against the 2026-12-02/04 donors does not compile yet
+(22 API changes: `worker_start` and the device options were reshaped), so the
+pins in `tools/mk-m2v-ios.sh` stay on the build it matches until that port is
+done.
+
 
 WebKit draws DOM content in its GPU process by default. On this port that
 process creates its surface, locks it, unlocks it and never reaches a single

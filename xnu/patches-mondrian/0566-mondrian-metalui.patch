@@ -1,0 +1,37 @@
+xnu 0562: mondrianmetalui=1 puts the window server on Metal
+
+CoreAnimation chooses Metal first, then OpenGL ES; this port has always given
+backboardd the Mesa injector so CA stayed on GLES. The Metal stack now carries
+the compositor fixes and the frontend has the Core Animation uber-shader variant
+hook, so the other order is worth a boot: `mondrianmetalui=1` hands backboardd
+libmondrianmetal.dylib (AdrenoMetal over metal2vulkan over Turnip) and CA picks
+Metal for the whole UI. The argument is off by default; without it nothing
+changes.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6287,8 +6287,22 @@
+ 		return true;
+ 	}
+ 	if (wanted == MONDRIAN_HOOK_BACKBOARDD) {
+-		int gpu_hook = 0;
++		int gpu_hook = 0, metal_ui = 0;
+ 
++		/*
++		 * CoreAnimation picks its renderer per process: Metal, else
++		 * OpenGL ES, else software. `mondrianmetalui=1` hands the window
++		 * server this port's Metal (AdrenoMetal over metal2vulkan over
++		 * Turnip), so CA chooses Metal; without it backboardd keeps the
++		 * Mesa GLES renderer (mondrian_gpu_hook=1).
++		 */
++		if (PE_parse_boot_argn("mondrianmetalui", &metal_ui,
++		    sizeof(metal_ui)) && metal_ui != 0 &&
++		    mondrian_dylib_in_vm(metal_path)) {
++			printf("MONDRIAN HOOK: backboardd gets Metal over Turnip\n");
++			strlcpy(env, metal, size);
++			return true;
++		}
+ 		if (PE_parse_boot_argn("mondrian_gpu_hook", &gpu_hook,
+ 		    sizeof(gpu_hook)) && gpu_hook != 0) {
+ 			if (!mondrian_dylib_in_vm(injector_path)) {
