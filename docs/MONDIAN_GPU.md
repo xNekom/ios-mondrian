@@ -1277,26 +1277,21 @@ them has Metal. That is the path this port follows.
   dwords, fence waits and their time, doorbell to fence summed against the wall
   clock), which is how "the GPU is 14% busy" and "the frame is still 19 ms" can
   be said in the same breath.
-- **The wallpaper is a killed poster, and its renderer cannot work here.**
-  CollectionsPoster makes the poster surface (`MONDRIAN SURF: CollectionsPoster
-  create id 11 1326x1326 fmt 0x4c303038`) and dies before it draws one frame --
-  no `|CollectionsPoste| mondrian-gl: frame` line ever appears. Which kill
-  depends on how fast the frames are: with the slow frames of `glcopy=1` it is
-  the scene-create watchdog (`reason ns 10 code 0x8badf00d`), and with
-  `gpusyncmapmax=8192` it is `reason ns 7 code 0x3: extension check-in timeout`,
-  after three poster surfaces in a row. Either way the surface is never filled
-  and the panel shows its memory, which is why the wallpaper is black with
-  `gpusurfpat=0` and white with `gpusurfpat=1`. AegirPoster's own crash reports
-  add the second half: `-[NUNIAegirRenderer
-  getOrCreateUniformBufferforFrameBufferIndex:]` throws `-[__NSArrayM
-  insertObject:atIndex:]` (22 of them on the root), a Metal renderer indexing
-  its uniform-buffer array. The root ships one Metal driver, `AGXMetalA11`, so
-  Metal is the A11's GPU and this port draws through Mesa/freedreno OpenGL ES:
-  a Metal poster renderer has nothing to talk to. The home screen's correct
-  answer here is a still image behind the icons, not a live poster; fix the
-  check-in only for the GL extensions. The hook's static wallpaper is that still
-  image and draws on the lock and home screens (measured 2026-11-19); the live
-  poster remains the open part.
+- **The wallpaper poster is the next Metal client.** Measured 2026-12-06 with
+  `metal_all=1`: `AegirPoster` starts, the plug-in gives it
+  `device: Turnip Adreno (TM) 725`, it builds 4 pipelines and submits draws
+  (`metal2vulkan: c0 ... p4 ... D4`) -- the renderer's nil `_device` is gone.
+  Its first Astronomy frame then aborts in `CommandBufferShared::complete`
+  after `MONDRIAN GPU: uc submission of 32768 dwords does not fit in the ring`:
+  the lap-room test (`0266`) sized the ring from the indirect buffer's length
+  instead of the bracket the ring actually receives, so a frame as large as the
+  128 KiB ring was refused. `0572` measures the bracket. The picker also starts
+  `PridePosterExtension`, which dies in MPSCore's `MPSAutoCache` after the
+  bridge answers no `-[NBComputeEncoder globalTraceObjectID]`: a separate gap.
+  Without `metal_all` the donor plug-in shows the device to `backboardd` alone,
+  and `PosterBoard` aborts (sig 6) when Settings asks for the wallpaper
+  previews. The hook's static wallpaper remains the fallback that keeps the
+  lock and home screens drawn.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,
