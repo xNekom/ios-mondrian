@@ -2080,11 +2080,16 @@ function creation reaches the bridged device before the throw, so the renderer
 is not using the device the provider hands `MTLCreateSystemDefaultDevice`.
 Filling `CAMetalLayer`'s nil device with this port's device
 (`mondrian-metal: CAMetalLayer device filled`) changes nothing: no
-`nextDrawable` call follows, so the layer is not the path either. The nil is
-created by NanoUniverse's renderer with a device it never asks this port for;
-the iOS dyld shared cache that holds its code is not on this workstation (only
-the DriverKit one is), so the next step there is either extracting that cache or
-an instrumented hook on the object the renderer takes from ClockKitUI.
+`nextDrawable` call follows, so the layer is not the path either. Disassembling
+NanoUniverse from the iOS 16.7.16 cache names the throw exactly:
+`-[NUNIAegirRenderer getOrCreateUniformBufferforFrameBufferIndex:]` does
+`[self->_device newBufferWithLength:0x1b0 options:1]` and then
+`[self->_renderUniformsBuffers addObject:]` with the result, and
+`initWithPixelFormat:textureSuffix:rendererStyle:` sets `_device` from
+`[<a class> sharedDevice]`, a device this port never made. The provider now
+hooks that init through `_dyld_register_func_for_add_image` (NanoUniverse loads
+after the dylib), logs the device's class and `name`, and replaces it with this
+port's device while the trigger exists.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that

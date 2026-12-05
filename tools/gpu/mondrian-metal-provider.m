@@ -15,6 +15,7 @@
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -32,6 +33,10 @@ id native_bridge_metal_open(const char *loader, const char *cache, uint64_t regi
 static pthread_once_t mondrian_metal_once = PTHREAD_ONCE_INIT;
 static id mondrian_metal_device;
 static id mondrian_metal_default_device(void);
+static int mondrian_metal_logging;
+static void mondrian_metal_watch_aegir(void);
+static void mondrian_image_added(const struct mach_header *header, intptr_t slide);
+static id mondrian_layer_device(void);
 static int mondrian_metal_console = -1;
 
 /* stderr in a WebKit process goes nowhere: the ring is /dev/console. */
@@ -80,6 +85,15 @@ static void
 mondrian_metal_loaded(void)
 {
 	mondrian_metal_say("mondrian-metal: loaded into %s\n", getprogname());
+	/*
+	 * NanoUniverse loads after this image: hook its renderer's device when
+	 * dyld adds it, and name the device the poster keeps.
+	 */
+	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
+		mondrian_metal_logging = 1;
+		_dyld_register_func_for_add_image(mondrian_image_added);
+		mondrian_metal_watch_aegir();
+	}
 }
 
 /*
@@ -201,7 +215,78 @@ mondrian_metal_watch_nil_inserts(void);
  * device makes (and its nil), in the process that loads this dylib, while the
  * GPU log trigger exists.
  */
-static int mondrian_metal_logging;
+/*
+ * The poster's renderer takes its device from [<an external class>
+ * sharedDevice] and inserts nil when that device refuses a buffer
+ * (measured in NanoUniverse 2026-12-05:
+ * -[NUNIAegirRenderer getOrCreateUniformBufferforFrameBufferIndex:] does
+ * [self->_device newBufferWithLength:0x1b0 options:1] then addObject:). This
+ * names that device and, with the trigger, replaces it with this port's so the
+ * poster's own Metal objects are made here.
+ */
+static IMP mondrian_orig_aegir_init;
+
+static id
+mondrian_aegir_init(id self, SEL _cmd, id first, id second, id third)
+{
+	id result = ((id (*)(id, SEL, id, id, id))mondrian_orig_aegir_init)(
+	    self, _cmd, first, second, third);
+
+	if (result != nil) {
+		Ivar ivar = class_getInstanceVariable(object_getClass(result), "_device");
+
+		if (ivar != NULL) {
+			id device = object_getIvar(result, ivar);
+			id ours = mondrian_layer_device();
+
+			mondrian_metal_say(
+			    "mondrian-metal: AegirRenderer device %s (%s)\n",
+			    device != nil ? class_getName(object_getClass(device)) : "nil",
+			    device != nil ? [[device name] UTF8String] : "-");
+			if (device != ours) {
+				object_setIvarWithStrongDefault(result, ivar, ours);
+				mondrian_metal_say(
+				    "mondrian-metal: AegirRenderer device replaced\n");
+			}
+		}
+	}
+	return result;
+}
+
+static void
+mondrian_metal_watch_aegir(void)
+{
+	Class cls = objc_getClass("NUNIAegirRenderer");
+	Method method;
+
+	if (cls == Nil || mondrian_orig_aegir_init != NULL) {
+		return;
+	}
+	method = class_getInstanceMethod(cls,
+	    @selector(initWithPixelFormat:textureSuffix:rendererStyle:));
+	if (method == NULL) {
+		return;
+	}
+	mondrian_orig_aegir_init = method_getImplementation(method);
+	method_setImplementation(method, (IMP)mondrian_aegir_init);
+}
+
+/* NanoUniverse loads after this dylib: hook it when dyld adds it. */
+static void
+mondrian_image_added(const struct mach_header *header, intptr_t slide)
+{
+	Dl_info info;
+
+	(void)slide;
+	if (mondrian_metal_logging == 0) {
+		return;
+	}
+	memset(&info, 0, sizeof(info));
+	if (dladdr(header, &info) && info.dli_fname != NULL &&
+	    strstr(info.dli_fname, "NanoUniverse") != NULL) {
+		mondrian_metal_watch_aegir();
+	}
+}
 
 static IMP mondrian_orig_buffer_len;
 static IMP mondrian_orig_buffer_bytes;
