@@ -1,0 +1,53 @@
+xnu 0572: the lap's room is the bracket, not the indirect buffer
+
+WallpaperKit's AegirPoster draws its first frame through this port's Metal and
+aborts with `uc submission of 32768 dwords does not fit in the ring`, then
+`fatal runtime error: Rust cannot catch foreign exceptions`. The submission is
+one INDIRECT_BUFFER (patch 0201's IB1LIST bracket, 0229's a725 quirk IB and the
+fence): the command stream lives in the client's buffer and the CP fetches it,
+so the ring itself receives about thirty dwords whatever the stream's length.
+Patch 0266 sized the wrap test from `dwords`, the indirect buffer's length, and
+therefore refused any command stream as large as the ring -- 128 KiB, exactly
+what the poster's first Astronomy frame is.
+
+Measure the bracket, not the stream: `need = 64` (the largest bracket, with the
+markers and the quirk IB) and wrap when it does not fit at the end of a lap.
+The stream may be any length the CP can fetch.
+
+diff --git a/bsd/dev/mondrian_gpu.c b/bsd/dev/mondrian_gpu.c
+index 068bee6..9d5b52d 100644
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -5213,24 +5213,16 @@ mondrian_gpu_uc_submit(uint64_t ib, uint32_t dwords, uint32_t *fence)
+ 		}
+ 	}
+ 	/*
+-	 * Does the whole packet fit? The submission is not its indirect
+-	 * buffer: the markers, the IB1LIST bracket, the fence and the
+-	 * a725 quirk IB add about twenty dwords on top, and the buffers
+-	 * measured here run from 8 to 1223 dwords. The test used to assume
+-	 * 26 dwords total, so the last submission of a lap could start at
+-	 * 0x1fe6 with a 242-dword packet, run past the end of the ring and
+-	 * publish a wptr beyond it: that is what stopped the CP a few
+-	 * submissions before the lap end in every boot (ring209/210, the
+-	 * fence gate stuck on 1019 while the cursor was at 0x1fc7).
++	 * Does the bracket fit? The submission is an INDIRECT_BUFFER: the
++	 * command stream is the client's buffer, fetched by the CP, so the
++	 * ring receives the markers, the IB1LIST bracket, the fence and the
++	 * a725 quirk IB -- about thirty dwords -- whatever the stream's
++	 * length. Sizing this test from the stream refused every submission
++	 * as large as the ring, and WallpaperKit's AegirPoster sends one:
++	 * 32768 dwords in its first Astronomy frame (measured 2026-12-06).
+ 	 */
+-	need = dwords + 32u;
++	need = 64u;
+ 	if (at + need > MONDRIAN_UC_RING_DWORDS) {
+-		if (need > MONDRIAN_UC_RING_DWORDS) {
+-			printf("MONDRIAN GPU: uc submission of %u dwords does not"
+-			    " fit in the ring\n", dwords);
+-			mondrian_log_flush_now();
+-			return -1;
+-		}
+ 		if (mondrian_uc_wrap(ring) != 0) {
+ 			return -1;
+ 		}
