@@ -1972,28 +1972,26 @@ compiled with an AIR-to-NIR compiler, and the Metal objects live in a driver
 bundle, `StelaGPU.bundle`, installed in `/Library/GPUBundles`. Measured there,
 and the pieces this port is missing:
 
-- **CoreAnimation picks its renderer before any Metal factory is called.** It
-  asks for the `IOAcceleratorES` service and chooses Metal only when that
-  service can supply a GPU device; interposing `MTLCreateSystemDefaultDevice`
-  (this port's provider) does not reach that decision. `0114` publishes the
-  service *empty* on purpose, so the stable boot keeps the software/GLES path.
-  `0567` adds `MetalPluginName`/`MetalPluginClassName` behind
-  `mondrianmetalca=1` and `0569` reports them: the kernel log shows
-  `IOAcceleratorES metalca 1 plugin MondrianMetal class MondrianMetalDevice`,
-  but a boot with `MondrianMetal.bundle` installed still produced no plugin
-  load. The reason is in iOS 16's `QuartzCore`: its binary has **no**
-  `MetalPlugin` string at all, so the macOS property path does not exist there;
-  what it does soft-link is `IOGPUDeviceCreate` and `IOGPUDeviceSetDisplayParams`
-  (the IOGPU family, which this root does not ship and this kernel does not
-  implement). So CoreAnimation needs an IOGPU device, not a Metal plugin bundle.
-  The next experiment puts the provider inside `backboardd` behind
-  `/private/var/vm/mondrian-metal-ca`: if CoreAnimation asks the public factory,
-  the ring says `device ... for backboardd`, which decides between "CA wants a
-  factory" and "CA only accepts an IOGPU device". Measured 2026-12-05: the
-  injector loads the provider into `backboardd` (`mondrian-crash: Metal provider
-  loaded`, `mondrian-metal: loaded into backboardd`) and **no factory call
-  follows**, so CoreAnimation never asks `MTLCreateSystemDefaultDevice`; the
-  IOGPU device is the missing piece.
+- **CoreAnimation picks its renderer before any Metal factory is called.** Its
+  `CA::WindowServer::EAGLServer::renderer()` calls `CAMetalContextCreate()`
+  first and builds `CA::OGL::new_metal_context` + `CA::OGL::Renderer` only when
+  that returns non-nil; otherwise it takes the GLES path. On this port the ring
+  shows the provider loaded in `backboardd` and **no**
+  `MTLCreateSystemDefaultDevice` call, so the question is what
+  `CAMetalContextCreate` does before it would ask for a device. The macOS
+  `MetalPluginName`/`MetalPluginClassName` path does not exist in iOS 16's
+  QuartzCore (no such string, measured), and `IOGPUDeviceCreate` is a red
+  herring: with symbols, its only two callers are inside
+  `CA::WindowServer::IOMFBDisplay::hint_agx_timing(...)`, i.e. display timing,
+  not the renderer. `0567`'s properties and the plugin bundle therefore do not
+  turn CoreAnimation over to Metal; the gate is `CAMetalContextCreate`.
+  `0569` still reports that the kernel publishes the properties, which is what
+  ruled that path out. The create cannot be interposed (it is a local symbol,
+  measured when the link failed on `_CAMetalContextCreate`), and its internal
+  block is what matches `IOAcceleratorES` (the ring's IOKit trace shows
+  `matching ... -> 1 found` in backboardd). The next probe is on that service:
+  `IOAcceleratorES::newUserClient` logs every open, because a service with no
+  user client is where a Metal context create would stop.
 - **The device family decides whether anything is drawn.** A device in no Apple
   family made CA compose nothing and WindowServer die in its first
   `InPlaceSover` pipeline; **Apple3** made the desktop compose; **Apple4** was
