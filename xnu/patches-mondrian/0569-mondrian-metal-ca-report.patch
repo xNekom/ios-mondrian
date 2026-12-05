@@ -1,0 +1,21 @@
+xnu 0569: report whether the accelerator names the Metal plugin
+
+0567 sets MetalPluginName and MetalPluginClassName on IOAcceleratorES from
+`mondrianmetalca=1`, and a boot with the bundle installed still produced no
+plugin-load line, so the next boot has to say whether the properties were
+published at all. One printf at publish time answers it: `metalca 0` means the
+boot argument did not parse, and a nonzero one puts the question in CoreAnimation
+and in the bundle path instead.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -702,6 +702,9 @@
+ 			accelerator->setProperty("MetalPluginName", "MondrianMetal");
+ 			accelerator->setProperty("MetalPluginClassName", "MondrianMetalDevice");
+ 		}
++		printf("MONDRIAN FB: IOAcceleratorES metalca %d plugin %s class %s\n",
++		    metal, metal != 0 ? "MondrianMetal" : "-",
++		    metal != 0 ? "MondrianMetalDevice" : "-");
+ 		accelerator->registerService();
+ 	}
+ 	OSSafeReleaseNULL(accelerator);
