@@ -384,7 +384,10 @@ MONDRIAN = Board(
              # minute. The sampler (`mondriansample=`) is a diagnostic and is
              # added per experiment, not carried here: with it the line is
              # 608 bytes and the kernel refuses every reader.
-             'mondrian_ui_hook=3334 mondrian_gpu_hook=1 mondriankeepawake=1 '
+             # 3342 = 3334 + 0x8: the poster extensions get the injector and,
+             # when the file is in /private/var/vm, this port's Metal. They are
+             # the only way to learn whether WallpaperKit renders through it.
+             'mondrian_ui_hook=3342 mondrian_gpu_hook=1 mondriankeepawake=1 '
              'mondrianunlock=1 mondrianautolock=86400 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected
@@ -448,7 +451,7 @@ MONDRIAN = Board(
              # move (28-30/min either way). A refused exec is a SIGKILL the
              # crash reporter counts, so the list is a net loss now that the
              # UI runs; keep it as a switch and leave it off.
-             'mondrianwallpaper=1 mondriankill=none '
+             'mondriankill=none '
              # glblob=1: the kernel carries the UI hook and the CoreAnimation
              # dylibs and writes them into /private/var/vm at boot, so a hook
              # change costs one kernel build and one `fastboot boot` instead of

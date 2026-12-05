@@ -2013,6 +2013,19 @@ outside to hide three fast failures is worse than the failures, so it stays and
 is documented; a crash counter that reads more than `driverkitd` is the signal
 that something in this list regressed.
 
+**The poster renders through Metal once Turnip is present (measured
+2026-12-05).** With `mondrian_ui_hook` bit `0x8` set, the poster extensions get
+the injector plus `libmondrianmetal.dylib`, the provider logs
+`mondrian-metal: loaded into ...` and then `no device for AegirPoster` - the
+device factory fails because it opens
+`/private/var/vm/libvulkan_freedreno.dylib`, which was never installed. With
+Turnip in place the same line turns into
+`device "Turnip Adreno (TM) 725" for AegirPoster` and Settings -> Wallpaper
+draws the real poster (the editor shows its colour bands and clock). That is the
+first real client the Metal stack has served. `tools/install-mondrian-metal.sh`
+pushes the three files (`libmondrianmetal`, Turnip, the still) and verifies each;
+`PosterBoard` still aborts, so the host process is the next crash to chase.
+
 
 WebKit draws DOM content in its GPU process by default. On this port that
 process creates its surface, locks it, unlocks it and never reaches a single
