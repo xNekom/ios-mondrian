@@ -13,11 +13,14 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 id native_bridge_metal_open(const char *loader, const char *cache, uint64_t registryID, void (*missing)(const char *, const char *));
@@ -187,6 +190,9 @@ mondrian_metal_new_queue(id self, SEL _cmd)
 }
 
 static void
+mondrian_metal_watch_nil_inserts(void);
+
+static void
 mondrian_metal_make(void)
 {
 	/*
@@ -205,6 +211,7 @@ mondrian_metal_make(void)
 	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
 		setenv("SHENG_LOG_GPU", "1", 1);
 		setenv("NMB_LOG_STDERR", "1", 1);
+		mondrian_metal_watch_nil_inserts();
 	}
 	mondrian_metal_device = native_bridge_metal_open(TURNIP, CACHE, 0, mondrian_metal_missing);
 	if (mondrian_metal_device != nil) {
@@ -224,6 +231,57 @@ mondrian_metal_default_device(void)
 	pthread_once(&mondrian_metal_once, mondrian_metal_make);
 	return mondrian_metal_device;
 }
+
+/*
+ * WallpaperKit's poster renderer keeps its uniforms in an array and inserts
+ * the frame's buffer without checking it: a creation that answers nil throws
+ * -[__NSArrayM insertObject:atIndex:] and the extension dies, with the
+ * reason lost (measured 2026-12-05). This logs the nil insert from inside the
+ * process, with a backtrace whose image-relative offsets name the caller in
+ * the extension; it only runs while the GPU log trigger exists.
+ */
+static IMP mondrian_orig_nil_insert;
+
+static void
+mondrian_nil_insert(id self, SEL _cmd, id object, NSUInteger index)
+{
+	if (object == nil && mondrian_orig_nil_insert != NULL) {
+		void *frames[20];
+		int count = backtrace(frames, 20);
+		Class cls = object_getClass(self);
+
+		mondrian_metal_say("mondrian-metal: nil inserted into %s at %lu\n",
+		    cls != Nil ? class_getName(cls) : "?", (unsigned long)index);
+		for (int i = 0; i < count; i++) {
+			Dl_info info;
+
+			memset(&info, 0, sizeof(info));
+			if (dladdr(frames[i], &info) && info.dli_fname != NULL) {
+				mondrian_metal_say("  %2d %p %s+0x%lx\n", i, frames[i],
+				    info.dli_fname,
+				    (unsigned long)((uintptr_t)frames[i] - (uintptr_t)info.dli_fbase));
+			} else {
+				mondrian_metal_say("  %2d %p ?\n", i, frames[i]);
+			}
+		}
+	}
+	((void (*)(id, SEL, id, NSUInteger))mondrian_orig_nil_insert)(self, _cmd, object, index);
+}
+
+static void
+mondrian_metal_watch_nil_inserts(void)
+{
+	Class cls = objc_getClass("__NSArrayM");
+	Method method;
+
+	if (cls == Nil ||
+	    (method = class_getInstanceMethod(cls, @selector(insertObject:atIndex:))) == NULL) {
+		return;
+	}
+	mondrian_orig_nil_insert = method_getImplementation(method);
+	method_setImplementation(method, (IMP)mondrian_nil_insert);
+}
+
 
 __attribute__((used, section("__DATA,__interpose")))
 static const struct {

@@ -2050,9 +2050,17 @@ be nil`, and the slide-adjusted backtrace of the SIGABRT is
 `__aligned_malloc_with_fallback`. So WallpaperKit builds an array of Metal
 objects and inserts one that a failed creation returned as nil (a pipeline or a
 texture); the Emoji/Color previews and the editor's bands draw, which means the
-device, the queues and most pipelines work. The next measurement is in the
-provider: log every nil function/pipeline/texture it returns to the poster
-process, and the poster that still blanks (Astronomy, Unity) names its shader.
+device, the queues and most pipelines work. From Settings -> Wallpaper -> Add
+New Wallpaper the Emoji and Color thumbnails draw and the Astronomy and Unity
+ones stay blank; `AegirPoster` creates its 1440x3200 `A008` surface and throws
+at the next step, with no texture, buffer, library or pipeline refusal in the
+ring first, so the nil object is not one the bridge refused visibly.
+
+The next measurement is staged and not yet run: the provider swizzles
+`-[__NSArrayM insertObject:atIndex:]` while the GPU log trigger exists and logs
+the array's class and a backtrace with each image's relative offset
+(`mondrian-metal: nil inserted into ...`). That names the caller in the
+extension instead of guessing which creation returned nil.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that
