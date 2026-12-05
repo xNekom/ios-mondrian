@@ -108,3 +108,24 @@ index aec500d..b6ee810 100644
  #endif
  #endif
   if(!base)base=[NSObject class];
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+index ccea667..8d872ad 100644
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -48,10 +48,16 @@ fn guard<T>(fallback: T, body: impl FnOnce() -> Result<T, String>) -> T {
+     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+         Ok(Ok(value)) => value,
+         Ok(Err(why)) => {
++            if std::env::var_os("SHENG_LOG_GPU").is_some() {
++                eprintln!("mondrian-metal: refused: {why}");
++            }
+             set_error(why);
+             fallback
+         }
+         Err(_) => {
++            if std::env::var_os("SHENG_LOG_GPU").is_some() {
++                eprintln!("mondrian-metal: panic in the Metal runtime");
++            }
+             set_error("panic in the Metal runtime".into());
+             fallback
+         }

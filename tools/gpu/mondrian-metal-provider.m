@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 id native_bridge_metal_open(const char *loader, const char *cache, uint64_t registryID, void (*missing)(const char *, const char *));
@@ -194,6 +195,17 @@ mondrian_metal_make(void)
 	 * a refused command buffer inside the GPU process says nothing.
 	 */
 	(void)freopen("/dev/console", "w", stderr);
+	/*
+	 * The frontend keeps a per-process journal of every pipeline it built,
+	 * with the reason it refused one, but only when SHENG_LOG_GPU is set, and
+	 * it writes it under the device's cache. A trigger file turns it on for
+	 * one boot without changing the boot arguments: the poster extensions are
+	 * where a nil pipeline hides.
+	 */
+	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
+		setenv("SHENG_LOG_GPU", "1", 1);
+		setenv("NMB_LOG_STDERR", "1", 1);
+	}
 	mondrian_metal_device = native_bridge_metal_open(TURNIP, CACHE, 0, mondrian_metal_missing);
 	if (mondrian_metal_device != nil) {
 		mondrian_metal_say("mondrian-metal: device \"%s\" for %s\n",

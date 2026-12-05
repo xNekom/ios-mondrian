@@ -2000,10 +2000,27 @@ and the pieces this port is missing:
 
 The stable path stays: the compositor on Mesa GLES with the painted still (the
 wallpaper, the clock and the freeze fixes above), while Metal is ported on its
-own branch. The bridge against the 2026-12-02/04 donors does not compile yet
-(22 API changes: `worker_start` and the device options were reshaped), so the
-pins in `tools/mk-m2v-ios.sh` stay on the build it matches until that port is
-done.
+own branch.
+
+**The pinned pair builds again (measured 2026-12-05).** The panic in the build
+was a half-restored port: the donor tree carries the runtime's newer code, and
+the frontend calls three items the port adds (`metal2vulkan_runtime::stage_trace`,
+`CommandBuffer::diagnostic_id`, `Device::release_kept_memory`). The port lives
+now in `tools/m2v/metal2vulkan-runtime-port.patch`, which `tools/mk-m2v-ios.sh`
+applies after the HakiOS patch; a reverse `git apply --check` on the built tree
+matches it exactly. The device's room keeper (`device/room.rs`) was dropped in
+favour of the donor's `memory::keep_room`: the keeper needs `memory::reap_retired`,
+which the donor does not have, and the room thread is a latency optimisation, not
+a correctness one. `release_kept_memory` releases every kept empty pooled block.
+
+**The frontend logs every refusal it hands an app (measured 2026-12-05).** The
+provider sets `SHENG_LOG_GPU` and `NMB_LOG_STDERR` when
+`/private/var/vm/mondrian-gpu-log` exists, and `guard()` in
+`bridge/NativeMetalObjects.rs` prints `mondrian-metal: refused: <why>` to
+stderr, which the provider has already pointed at `/dev/console`. The frontend
+separately keeps one journal line per render pipeline in the runtime cache
+(`/private/var/tmp/m2v/pipelines-<pid>.log`). That is the measurement for the
+poster's nil object: the ring names the creation call without another boot.
 
 **`driverkitd` traps three times per boot and nothing uses it.** The daemon
 dies with SIGTRAP at its own first frame (`pc == lr`, `reason ns 2 code 0x5`)
