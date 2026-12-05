@@ -11,6 +11,19 @@ and no rebuild.
 
 ## When the screen stops presenting
 
+**The device clock is 1970 and every elapsed-time gate was dead (measured
+2026-12-05).** `CFAbsoluteTimeGetCurrent()` returns about -978307080 s, so
+`now - last > 5.0` is never true and every "every N seconds" pass in the hook
+was skipped: the home wallpaper was never asked for (the layer kept the
+gradient), the live App Library backdrop never refreshed and the relabel
+cache never re-read its trigger. The wallpaper fix, the stock PNG staged at
+`/private/var/vm/mondrian-wallpaper.png` and the `mondrian-wallpaint` trigger
+were all in place and had been working, which is why the regression looked like
+a missing feature. Elapsed-time gates use `clock_gettime(CLOCK_MONOTONIC)` now
+(`mondrian_mono()`), which advances from boot whatever the wall clock says, and
+the Clownfish wallpaper decoded from the iOS root's own HEIC renders behind the
+icons. Any new gate must not be written against `CFAbsoluteTime`.
+
 **The driver's blank froze the compositor (measured 2026-12-05).** With the
 board's `mondrianfb_blank=30` the panel blanks after thirty seconds without a
 frame, but the blank is the driver's own DCS write: iOS never sees its display

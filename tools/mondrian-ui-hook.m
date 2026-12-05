@@ -7022,6 +7022,23 @@ mondrian_card_tree(id view, unsigned depth, unsigned *dumped)
  * that is worth here: a black backdrop behind the icons, and one number that
  * says whether freezing the wallpaper is the next thing worth building.
  */
+/*
+ * The device clock is not set (CFAbsoluteTime says 1970), so an elapsed-time
+ * gate written against it never opens: `now - last` is negative and every
+ * "every five seconds" pass is skipped. The monotonic clock advances from
+ * boot regardless and is what these gates actually mean.
+ */
+static double
+mondrian_mono(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		return 0.0;
+	}
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+}
+
 static volatile int mondrian_wallpaper_done;
 
 static void
@@ -9331,12 +9348,26 @@ mondrian_wallpaint(void)
 		return;
 	}
 	if (mondrian_wall_layer != nil) {
+		{
+			static unsigned traced;
+
+			if (traced++ < 6) {
+				char line[160];
+
+				snprintf(line, sizeof(line),
+				    "MONDRIAN WALL: paint branch layer=%p lib=%u "
+				    "age=%.1f\n", (void *)mondrian_wall_layer,
+				    mondrian_library_open(),
+				    mondrian_mono() - last_picture);
+				say(line);
+			}
+		}
 		/*
 		 * In place: the picture is taken again now and then while the App
 		 * Library is closed, because that is when the wallpaper is on the
 		 * glass, and it is kept for when it opens.
 		 */
-		double now = (double)CFAbsoluteTimeGetCurrent();
+		double now = mondrian_mono();
 
 		if (!mondrian_library_open() && now - last_picture > 5.0) {
 			CGImageRef stock = mondrian_wallpaper_image();
@@ -9857,7 +9888,7 @@ mondrian_live_paint(void)
 	if (!mondrian_file_on("/private/var/vm/mondrian-live") || method == NULL) {
 		return;
 	}
-	now = (double)CFAbsoluteTimeGetCurrent();
+	now = mondrian_mono();
 	if (now - looked_at < 3.0) {
 		return;
 	}
@@ -10101,7 +10132,7 @@ mondrian_relabel_on(void)
 {
 	static CFAbsoluteTime looked;
 	static int on;
-	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	CFAbsoluteTime now = mondrian_mono();
 
 	if (now - looked > 1.0 || looked == 0.0) {
 		looked = now;
@@ -10398,6 +10429,13 @@ mondrian_wallpaper_image(void)
 	if (mondrian_wallpaper != NULL) {
 		return mondrian_wallpaper;
 	}
+	{
+		static unsigned asked;
+
+		if (asked++ < 4) {
+			say("MONDRIAN WALLPAPER: asked for the still\n");
+		}
+	}
 	/*
 	 * The stock iOS 16 wallpaper is staged at this path by the host (its HEIC
 	 * layers cannot be decoded here without the A11's HEVC block). Prefer it
@@ -10406,6 +10444,18 @@ mondrian_wallpaper_image(void)
 	{
 		const char *path = "/private/var/vm/mondrian-wallpaper.png";
 		CGDataProviderRef provider = CGDataProviderCreateWithFilename(path);
+		{
+			static unsigned said_provider;
+
+			if (said_provider++ < 4) {
+				char line[160];
+
+				snprintf(line, sizeof(line),
+				    "MONDRIAN WALLPAPER: provider %p for %s\n",
+				    (void *)provider, path);
+				say(line);
+			}
+		}
 
 		if (provider != NULL) {
 			mondrian_wallpaper = CGImageCreateWithPNGDataProvider(
