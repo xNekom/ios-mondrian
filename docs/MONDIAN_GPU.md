@@ -2100,15 +2100,16 @@ Astronomy preview draws its black scene with the clock instead of staying
 white. What remains is a SIGTRAP in a NanoUniverse teardown path
 (`NanoUniverse+0x5440`, which is `-[NUNIAstronomyVistaView dealloc]`) on some
 launches, and the starfield/Unity previews still draw nothing visible. The
-device replacement is now unconditional (it is the fix, not a probe) and only
-the frontend's pipeline journal stays behind the GPU log trigger. `0570`'s
-print on every accelerator open stalled the poster's extension check-in (108
-timeouts in one session, measured 2026-12-05); `0571` logs the first open and
-delegates to `IOService`. In the sessions after that probe the extension loads
-the dylib (`loaded into AegirPoster`) but no longer reaches `AegirRenderer
-device`, so the teardown crash and the extra reference it was meant to test are
-not yet re-measured; the rendering result above is from the boot before
-`0570`.
+device replacement works only while the GPU log trigger exists: registering the
+add-image callback unconditionally (with or without the journal) left the
+extension at check-in on every launch (86 timeouts, 419 crashes in one session,
+measured 2026-12-05), while the trigger-gated build rendered. The provider is
+back on the trigger-gated path with one extra reference on the substituted
+device, but every launch measured after the 0570/0571 kernel detour now ends in
+`extension check-in timeout` (107 in one session) even with that gated build and
+the trigger present, so the poster has to be brought back to a clean launch
+before the teardown and starfield measurements can continue. The rendering
+result above is from the boot before that detour.
 
 
 WebKit draws DOM content in its GPU process by default. On this port that
