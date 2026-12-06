@@ -17,9 +17,6 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
-#include <mach/mach.h>
-#include <libkern/OSCacheControl.h>
-#include <mach/vm_map.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -199,62 +196,6 @@ mondrian_metal_exc_probe(void)
 	    getprogname(), getpid());
 }
 
-/*
- * ModelIO's client refuses to call its AssetLoader when the sandbox token is
- * nil: the token issue returns nil in this root for every process (measured
- * 2026-12-06), so the asset never reaches the service even though the service
- * binary is present. The `cbz x0, error` at ModelIO.__TEXT +0x508a4 is the
- * decision; turn it into a nop in the poster extension only, so the client
- * calls the loader with a nil token and the service opens the path itself.
- * Switch: /private/var/vm/mondrian-mdl.
- */
-static void
-mondrian_patch_modelio(void)
-{
-	void *library;
-	void *symbol;
-	Dl_info info;
-	uintptr_t base;
-	uint32_t *insn;
-	uint32_t was;
-
-	if (access("/private/var/vm/mondrian-mdl", F_OK) != 0 ||
-	    getprogname() == NULL ||
-	    strcmp(getprogname(), "PridePosterExtension") != 0) {
-		return;
-	}
-	library = dlopen("/System/Library/Frameworks/ModelIO.framework/ModelIO",
-	    RTLD_LAZY);
-	if (library == NULL) {
-		mondrian_metal_say("mondrian-mdl: no ModelIO\n");
-		return;
-	}
-	symbol = dlsym(library, "OBJC_CLASS_$_MDLAsset");
-	if (symbol == NULL || dladdr(symbol, &info) == 0 ||
-	    info.dli_fbase == NULL) {
-		mondrian_metal_say("mondrian-mdl: no ModelIO base\n");
-		return;
-	}
-	base = (uintptr_t)info.dli_fbase;
-	insn = (uint32_t *)(base + 0x508a4);
-	was = *insn;
-	if (was != 0x34000580) {
-		mondrian_metal_say(
-		    "mondrian-mdl: %p holds 0x%08x, not the expected cbz\n",
-		    insn, was);
-		return;
-	}
-	if (vm_protect(mach_task_self(), (vm_address_t)(base + 0x50800),
-	    0x1000, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) !=
-	    KERN_SUCCESS) {
-		mondrian_metal_say("mondrian-mdl: vm_protect refused\n");
-		return;
-	}
-	*insn = 0xd503201f; /* nop */
-	sys_icache_invalidate(insn, 4);
-	mondrian_metal_say("mondrian-mdl: nop at %p (was 0x%08x)\n", insn, was);
-}
-
 __attribute__((constructor))
 static void
 mondrian_metal_loaded(void)
@@ -283,7 +224,6 @@ mondrian_metal_loaded(void)
 	if (access("/private/var/vm/mondrian-usd", F_OK) == 0) {
 		mondrian_metal_usd_probe();
 	}
-	mondrian_patch_modelio();
 	if (access("/private/var/vm/mondrian-exc", F_OK) == 0) {
 		mondrian_metal_exc_probe();
 	}
