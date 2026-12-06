@@ -18707,6 +18707,8 @@ mondrian_library_mode_log(id self, SEL _cmd)
  * manager's own URL and the one the bundle asks for, with the caller's address
  * for `tools/dsc-va.py`.
  */
+static void mondrian_install_pl_getters(void);
+
 static void (*mondrian_seturl_original)(id, SEL, id);
 
 static void
@@ -18756,6 +18758,96 @@ mondrian_plbundle_log(id self, SEL _cmd, id url)
 	    url != nil ? [[(NSObject *)url description] UTF8String] : "(nil)",
 	    result);
 	return result;
+}
+
+static BOOL (*mondrian_pl_obtainable_original)(id, SEL);
+static id (*mondrian_pl_system_original)(id, SEL);
+static id (*mondrian_pl_shared_original)(id, SEL);
+
+static BOOL
+mondrian_pl_obtainable(id self, SEL _cmd)
+{
+	BOOL result = mondrian_pl_obtainable_original != NULL ?
+	    mondrian_pl_obtainable_original(self, _cmd) : NO;
+
+	mondrian_probe_fmt(
+	    "MONDRIAN PLGET[%d]: systemPhotoLibraryIsObtainable -> %d\n",
+	    getpid(), result ? 1 : 0);
+	return result;
+}
+
+static id
+mondrian_pl_system(id self, SEL _cmd)
+{
+	id result = mondrian_pl_system_original != NULL ?
+	    mondrian_pl_system_original(self, _cmd) : nil;
+
+	mondrian_probe_fmt("MONDRIAN PLGET[%d]: systemPhotoLibrary -> %p\n",
+	    getpid(), result);
+	return result;
+}
+
+static id
+mondrian_pl_shared(id self, SEL _cmd)
+{
+	id result = mondrian_pl_shared_original != NULL ?
+	    mondrian_pl_shared_original(self, _cmd) : nil;
+
+	mondrian_probe_fmt("MONDRIAN PLGET[%d]: sharedPhotoLibrary -> %p\n",
+	    getpid(), result);
+	return result;
+}
+
+/*
+ * NOT WIRED, measured 2026-12-06: swizzling +[PLPhotoLibrary
+ * systemPhotoLibraryIsObtainable], +systemPhotoLibrary and +sharedPhotoLibrary
+ * (installed from the first setOrCompareLibraryURL: because the class loads
+ * after this constructor) made MobileSlideShow die with SIGSEGV the first time
+ * they were called, so the three class methods do not have the ABI these
+ * wrappers assume. The library getters named in the strings are still the place
+ * to instrument; it needs the real method types, not a guess.
+ */
+/*
+ * PLPhotoLibrary is not loaded yet when this dylib's constructor runs (the
+ * framework comes in with the app's first PhotoLibraryServices use), so the
+ * getters are installed from the first setOrCompareLibraryURL: instead, which
+ * only runs once those classes exist (measured 2026-12-06: installed from the
+ * constructor, no PLGET line ever appeared).
+ */
+static void
+mondrian_install_pl_getters(void)
+{
+	static int done;
+	Class pl;
+	Method ob, sys, sh;
+
+	if (done) {
+		return;
+	}
+	pl = objc_getClass("PLPhotoLibrary");
+	if (pl == Nil) {
+		return;
+	}
+	done = 1;
+	ob = class_getClassMethod(pl,
+	    sel_registerName("systemPhotoLibraryIsObtainable"));
+	sys = class_getClassMethod(pl, sel_registerName("systemPhotoLibrary"));
+	sh = class_getClassMethod(pl, sel_registerName("sharedPhotoLibrary"));
+	if (ob != NULL) {
+		mondrian_pl_obtainable_original = (BOOL (*)(id, SEL))
+		    method_setImplementation(ob, (IMP)mondrian_pl_obtainable);
+	}
+	if (sys != NULL) {
+		mondrian_pl_system_original = (id (*)(id, SEL))
+		    method_setImplementation(sys, (IMP)mondrian_pl_system);
+	}
+	if (sh != NULL) {
+		mondrian_pl_shared_original = (id (*)(id, SEL))
+		    method_setImplementation(sh, (IMP)mondrian_pl_shared);
+	}
+	mondrian_probe_fmt(
+	    "MONDRIAN PLGET[%d]: installed ob %d sys %d shared %d\n",
+	    getpid(), ob != NULL, sys != NULL, sh != NULL);
 }
 
 static void
