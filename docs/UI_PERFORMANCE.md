@@ -69,6 +69,16 @@ number, measure below 55 °C (level 0) or with `mondriantherm=0`, and treat the
 governor's row-0 cap as a performance bug of its own, not as a Metal
 regression.
 
+**The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
+switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
+`SBMainSwitcherControllerCoordinator`, see `docs/MONDIAN_PORT.md`) a horizontal
+card drag measures `present` 19-25 then 12-19 a second, `copy avg` 1.8-4.5 ms
+and `gpuwait avg` 0.7-3.3 ms, with present gaps up to 78-113 ms. A switcher that
+is not being dragged presents **0**: command-mode iOS keeps the last frame, and
+`present 0` on a still switcher is not a freeze. The Settings card is black
+because its snapshot was never captured (the missing `snapshottool`), not
+because of the compositor.
+
 ## When the screen stops presenting
 
 **The device clock is 1970 and every elapsed-time gate was dead (measured

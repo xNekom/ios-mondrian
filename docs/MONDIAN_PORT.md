@@ -425,6 +425,19 @@ from the stock IPSW (or a root that has it) is the next step and needs the
 image.
 `PhotosFileProvider` and Phone still fail.
 
+The app switcher's cards are the same root-image gap: the snapshot helper is
+absent at every usual path (`/usr/local/bin/snapshottool` and
+`/usr/libexec/snapshottool` answer ENOENT, and the kernel's exec hook logs
+`MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`). Opened
+noninteractively on `SBMainSwitcherControllerCoordinator` -
+`-activateMainSwitcherNoninteractivelyWithSource:animated:`, source 0, animated
+YES (`B28@0:8q16B24`), is what shows it; `-handleHomeButtonDoublePress` fires
+but leaves the home screen - SpringBoard creates the snapshot surfaces
+(1080×2400 BGRA, 10 371 072 bytes each, ids 221-229, and a 1380×1812 card) and
+the Settings card's icon and title draw over a **black body**: nothing fills the
+surface. Restoring `snapshottool` with `opendirectoryd` from the stock IPSW is
+therefore one dependency, not two separate bugs.
+
 ### 8. Video, HEVC and audio
 
 `0420` accepts the iris2 path on `vpu20_4v.mbn`: `START` succeeds on both ports

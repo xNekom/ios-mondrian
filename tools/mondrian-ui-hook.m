@@ -3983,11 +3983,14 @@ keyboard_probe_once(void)
  */
 #define MONDRIAN_SWITCHER_MARKER	"/private/var/vm/mondrian-switcher"
 /*
- * The marker is taken by unlink so one write is one action: two copies of the
- * hook (measured 2026-12-06: the same write printed two "fired" lines) opened
- * and closed the switcher in one pass, and the capture showed the home screen.
+ * One write is one action. The marker cannot be unlinked from SpringBoard
+ * (mobile cannot unlink in the root-owned /private/var/vm: measured
+ * 2026-12-06, the action never ran), so the content is the token: the host
+ * writes a new one each time and a copy that sees the token it last acted on
+ * does nothing.
  */
 static char switcher_cmd[16];
+static char switcher_last[16];
 
 static void
 switcher_methods(Class cls, BOOL meta, unsigned *printed)
@@ -4116,6 +4119,30 @@ switcher_open(void)
 		if (shared == nil) {
 			continue;
 		}
+		/*
+		 * The noninteractive activation is the one that actually shows the
+		 * switcher: -handleHomeButtonDoublePress fires and leaves the home
+		 * screen on the glass (measured 2026-12-06). Its signature is
+		 * printed before the call so a build with a different source type
+		 * says so instead of passing garbage.
+		 */
+		{
+			SEL act = sel_registerName(
+			    "activateMainSwitcherNoninteractivelyWithSource:animated:");
+
+			if ([shared respondsToSelector:act]) {
+				Method m = class_getInstanceMethod([shared class], act);
+
+				snprintf(line, sizeof(line),
+				    "MONDRIAN SWITCHER: %s -activate source:%s\n",
+				    classes[i],
+				    m != NULL ? method_getTypeEncoding(m) : "?");
+				say(line);
+				((void (*)(id, SEL, long long, BOOL))objc_msgSend)(
+				    shared, act, 0, YES);
+				return;
+			}
+		}
 		for (j = 0; j < sizeof(ends) / sizeof(ends[0]); j++) {
 			SEL sel = sel_registerName(ends[j]);
 
@@ -4162,10 +4189,11 @@ switcher_probe_once(void)
 			close(fd);
 		}
 	}
-	/* One reader takes it: the other copy of the hook reads a deleted file. */
-	if (unlink(MONDRIAN_SWITCHER_MARKER) != 0) {
+	/* One token is acted on once by each copy of the hook. */
+	if (strncmp(switcher_cmd, switcher_last, sizeof(switcher_last)) == 0) {
 		return;
 	}
+	memcpy(switcher_last, switcher_cmd, sizeof(switcher_last));
 	say("MONDRIAN SWITCHER: marker\n");
 	dispatch_async(dispatch_get_main_queue(), ^{
 		if (strncmp(switcher_cmd, "open", 4) == 0) {
