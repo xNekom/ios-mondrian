@@ -18707,6 +18707,25 @@ mondrian_library_mode_log(id self, SEL _cmd)
  * manager's own URL and the one the bundle asks for, with the caller's address
  * for `tools/dsc-va.py`.
  */
+static id (*mondrian_plnew_original)(id, SEL, const char *, id, id, id *);
+
+static id
+mondrian_plnew_log(id self, SEL _cmd, const char *name, id bundle, id options,
+    id *error)
+{
+	id result = mondrian_plnew_original(self, _cmd, name, bundle, options,
+	    error);
+	id err = error != NULL ? *error : nil;
+
+	mondrian_probe_fmt(
+	    "MONDRIAN PLNEW[%d]: name %s -> %p err %s/%ld %s\n", getpid(),
+	    name != NULL ? name : "(null)", result, err != nil ?
+	    [[err domain] UTF8String] : "(nil)",
+	    err != nil ? (long)[err code] : 0L,
+	    err != nil ? [[err localizedDescription] UTF8String] : "");
+	return result;
+}
+
 static void
 mondrian_newpl_probe(void)
 {
@@ -18727,10 +18746,22 @@ mondrian_newpl_probe(void)
 	for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
 		Class c = objc_getClass(classes[i]);
 		Method m = c != Nil ? class_getInstanceMethod(c, sel) : NULL;
+		Method mc = c != Nil ? class_getClassMethod(c, sel) : NULL;
 
-		mondrian_probe_fmt("MONDRIAN NEWPL[%d]: %s %s\n", getpid(),
+		mondrian_probe_fmt(
+		    "MONDRIAN NEWPL[%d]: %s instance %s class %s\n", getpid(),
 		    classes[i], m != NULL ? method_getTypeEncoding(m) :
+		    "(missing)", mc != NULL ? method_getTypeEncoding(mc) :
 		    "(missing)");
+		if (mc != NULL && mondrian_plnew_original == NULL) {
+			mondrian_probe_fmt("MONDRIAN PLNEW[%d]: hook %s %s\n",
+			    getpid(), classes[i],
+			    method_getTypeEncoding(mc));
+			mondrian_plnew_original =
+			    (id (*)(id, SEL, const char *, id, id, id *))
+			    method_setImplementation(mc,
+			    (IMP)mondrian_plnew_log);
+		}
 	}
 	count = objc_getClassList(NULL, 0);
 	list = count > 0 ? malloc((size_t)count * sizeof(Class)) : NULL;
