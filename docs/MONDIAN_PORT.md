@@ -376,8 +376,17 @@ library daemon is the reason: `assetsd` ships at
 `com.apple.photos.service` and friends, `UserName=mobile`), but the ring never
 prints `exec assetsd` (only `axassetsd` runs) and
 `/private/var/mobile/Media/PhotoData/Photos.sqlite` does not exist, so the app's
-library init throws before the database can be opened. `PhotosFileProvider` and
-Phone still fail.
+library init throws before the database can be opened. The gate is not the
+library object's own getters: `PLPhotoLibrary` answers `-managedObjectContext`
+but has no `-isObtainable`/`-libraryURL`/`-isSystemPhotoLibrary`,
+`PLPhotoLibraryBundle` only answers `-libraryURL`, and the app calls none of
+them (nor `-persistentStoreCoordinator` on `PLManagedObjectContext`, nor the
+class getters) before the throw, whose real encodings the hook prints
+(`+systemPhotoLibraryIsObtainable` is `B16@0:8`, `-initWithName:libraryBundle:
+options:` is `@40@0:8r*16@24@32`). Replacing those getters with guessed
+prototypes made the app SIGSEGV, and a connection to `com.apple.photos.service`
+resumes but does not make launchd exec `assetsd`, so neither the check nor the
+daemon has been fixed. `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
 
