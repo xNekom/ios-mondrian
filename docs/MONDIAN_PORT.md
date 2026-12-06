@@ -390,8 +390,11 @@ daemon has been fixed. The throw site is symbolized: Photos `+0x31b68` calls
 the library load at `0x19aa02400`; when it returns nil the app logs `failed to
 load photo library %{public}s with url %@, %@`, and PhotoLibraryServices raises
 the exception from its helper at `0x19aa1c4fc` (the CFString at
-`0x1d6f69948`). The failing condition is therefore the library **load**
-returning nil, before any getter the hook has instrumented.
+`0x1d6f69948`). That call is the `__objc_stubs` entry for
+`-newPhotoLibraryWithName:loadedFromBundle:options:error:` (its selref at
+`0x1d6f43788` resolves to that string in the shared cache), so the load that
+returns nil is that method; instrumenting it (signature first, from
+`method_getTypeEncoding`, not guessed) is the next step.
 `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
