@@ -22,6 +22,36 @@ staged in `/private/var/vm` for the boot that gives the poster a device instead
 (0561 appends it to the poster's injection). `driverkitd` still traps three
 times per boot on its own; nothing in this port uses DriverKit.
 
+## The Metal window server: 120 Hz tick, 36-52 frames produced (measured 2026-12-06)
+
+The window server runs on this port's Metal (`mondrianmetalui=1
+mondrianmetalca=1 metal_m2v=1`: CoreAnimation's plug-in over
+AdrenoMetal/metal2vulkan/Turnip) and the panel takes its 120 Hz timing. With
+`mondrianfb_fps=1` and a CA animation on screen (`mondriananim=1`) the
+per-second line reads `vsync 8333 us`, `intf +110..+116` and `present 36..52`
+(`out/ring-fps2.txt`). **The tick and the interface are at 120; the compositor
+produces 36-52 unique frames a second, so the UI is not at 120.**
+
+| | measured |
+| --- | --- |
+| tick and panel timing | 120 Hz (`vsync 8325-8336 us`, `intf +110..+116`) |
+| frames the compositor produced | 36-52/s (`fps` and `present`, same count) |
+| ticks that found no frame | 68-84 of 120 (`tick 69 51 0 0`) |
+| gap between presents | 19.3-27.7 ms average, 43.7-53.6 ms max |
+| copy into the panel | 1.4-3.0 ms average (4.1-8.5 ms max) |
+| fence wait in present | 0.3-1.8 ms |
+| GPU per submission (`gpuacct`) | 3.0 ms of GPU, 2.7 ms of wait, top OPP |
+| the hook's display link | 120/s (`MONDRIAN DL: early 600` in 5 s, `iv[1]` 594) |
+
+The GPU is not the limit: `gpuacct` reports 25.9 s of GPU time and 23.9 s of
+fence waits across 214 s at `perf 13` (900 MHz), and the panel copy plus its
+fence stay under 5 ms. The missing 15-20 ms per frame is CPU on the render
+server's side, so the next instrument is the CA plug-in's own `ca_prof=US`,
+which samples every thread of the window server and prints the dominant stacks
+per named thread. Do not read `tools/usb-ring.py fps` as the frame rate: it
+samples eight rows over USB at about 26 Hz and only counts the rows that
+change, so it under-reports a moving animation.
+
 ## When the screen stops presenting
 
 **The device clock is 1970 and every elapsed-time gate was dead (measured

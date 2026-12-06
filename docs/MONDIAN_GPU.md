@@ -1355,8 +1355,14 @@ them has Metal. That is the path this port follows.
   home-page transition: a capture taken immediately after a page swipe shows the
   strip of the *previous* frame around a third of the way down, and the next
   capture two seconds later is clean (`out/home-nav2.png` vs `home-nav3.png`).
-  That is a one-frame present tear during a transition, not a steady compositor
-  fault; the fix belongs in the present/flip path, not in the drawing code.
+  **That strip is the capture, not the glass.** `mondrian_fb_capture_row`
+  (`0291`) reads `fPixels`, the canvas `present()` copies the compositor's
+  surface into (`0085`, `0282`, `0410`), and a full 3200-row capture takes
+  seconds over the USB row protocol. A capture that spans a transition is
+  therefore a temporal collage of two instants; the panel is command-mode and
+  receives each frame whole after the copy, so it cannot show that mix. Capture
+  a settled screen when the image is evidence, and treat a band as a capture
+  artifact until a second capture of the same instant shows it.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,
