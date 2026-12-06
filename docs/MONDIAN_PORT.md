@@ -362,11 +362,14 @@ page content is black: WebKit asks for `w30r` surfaces and the GPU process draws
 nothing (`0379`/`0380`; see `docs/REFERENCE_FINDINGS.md` for the 8-bit fix).
 Metal on Vulkan works (`docs/MONDIAN_GPU.md`): device in 125 ms, clear 1.76 ms,
 and the window server itself composes the UI through it
-(`mondrianmetalui=1 mondrianmetalca=1 metal_m2v=1`, measured 2026-12-05); apps
-and the poster extensions still take the Mesa GLES injector. The WebKit GPU
-process and the WallpaperKit poster are the Metal clients still missing. Photos
-imports and its viewer opens in colour, but the render server gets zero pixel
-data. `assetsd`, `PhotosFileProvider` and Phone still fail.
+(`mondrianmetalui=1 mondrianmetalca=1 metal_m2v=1`, measured 2026-12-05). With
+`metal_all=1` the poster extensions and apps get the device too: AegirPoster
+draws the Astronomy previews, and `com.apple.WebKit.GPU` asks for the device,
+resolves CoreAnimation's shaders and submits draws (measured 2026-12-06); its
+page content is untested here because the phone has no internet. MobileSlideShow
+now aborts at launch (sig 6, after `MONDRIAN PLPRIV` answers allowed) and
+crash-loops, so Photos is the open app; `assetsd`, `PhotosFileProvider` and
+Phone still fail.
 
 ### 8. Video, HEVC and audio
 
