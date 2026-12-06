@@ -1311,7 +1311,15 @@ them has Metal. That is the path this port follows.
   `sandbox_extension_issue_file("com.apple.app-sandbox.read", path, 0)` returns
   `nil` with `errno 2` (same for `read-write`). Reading is not the problem; the
   extension ModelIO's AssetLoader XPC needs cannot be issued by this process, so
-  the asset never reaches the loader. Without `metal_all` the donor plug-in shows
+  the asset never reaches the loader. Interposing
+  `sandbox_extension_issue_file` to see the class ModelIO passes does not work
+  here: the provider's own USD probe calls the same symbol through
+  `dlsym(RTLD_DEFAULT)`, so the interpose resolves back to itself and recurses
+  until `backboardd` dies with a repeating PC (`sig 11`, 2026-12-06; both the
+  `RTLD_NEXT` and the `dlopen("libsystem_sandbox")` forms recursed and were
+  removed). The caller has to be instrumented inside ModelIO's asset loader
+  instead (its message is at `ModelIO.__TEXT` `0x1cfcff970` area, string at
+  `0x1cfe4057c`). Without `metal_all` the donor plug-in shows
   the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.
