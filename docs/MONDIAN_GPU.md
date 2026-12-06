@@ -1305,9 +1305,13 @@ them has Metal. That is the path this port follows.
   opens instead of crashing. Its poster still draws nothing because ModelIO
   refuses `PridePoster.framework/particle.usdc`
   (`Unable to issue extension for path`, `Could not load asset with unknown
-  extension`); the file exists and starts with `PXR-USDC`, so the failure is
-  ModelIO's `com.apple.ModelIO.AssetLoader` XPC refusing the read (sandbox
-  extension), not a missing asset. Without `metal_all` the donor plug-in shows
+  extension`). The probe gated by `/private/var/vm/mondrian-usd` answers the
+  question: inside `PridePosterExtension` the file **opens and reads**
+  (`open 5 errno 0 read 4 magic PXR-`), and then
+  `sandbox_extension_issue_file("com.apple.app-sandbox.read", path, 0)` returns
+  `nil` with `errno 2` (same for `read-write`). Reading is not the problem; the
+  extension ModelIO's AssetLoader XPC needs cannot be issued by this process, so
+  the asset never reaches the loader. Without `metal_all` the donor plug-in shows
   the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.

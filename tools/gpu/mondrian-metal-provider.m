@@ -97,7 +97,7 @@ mondrian_metal_usd_probe(void)
 	char magic[5] = {0};
 	ssize_t got = -1;
 	int fd, err;
-	typedef long long (*issue_t)(const char *, const char *, uint64_t);
+	typedef char *(*issue_t)(const char *, const char *, uint64_t);
 	issue_t issue;
 	int i;
 
@@ -135,6 +135,43 @@ mondrian_metal_usd_probe(void)
 	}
 }
 
+/*
+ * The launch exception an app dies of is not in the ring: launchd gives the
+ * process no console. An uncaught-exception handler installed at load prints
+ * the name, the reason and the symbols, so the next MobileSlideShow abort names
+ * itself. Switch: /private/var/vm/mondrian-exc.
+ */
+static void
+mondrian_metal_uncaught(NSException *exception)
+{
+	NSArray *symbols = [exception callStackSymbols];
+	NSUInteger i;
+
+	mondrian_metal_say("mondrian-exc[%s %d]: %s: %s\n", getprogname(), getpid(),
+	    exception.name != nil ? [exception.name UTF8String] : "(nil)",
+	    exception.reason != nil ? [exception.reason UTF8String] : "(nil)");
+	for (i = 0; i < symbols.count && i < 32; i++) {
+		NSString *line = symbols[i];
+
+		mondrian_metal_say("mondrian-exc[%s]: %s\n", getprogname(),
+		    [line UTF8String]);
+	}
+}
+
+static void
+mondrian_metal_exc_probe(void)
+{
+	static int done;
+
+	if (done) {
+		return;
+	}
+	done = 1;
+	NSSetUncaughtExceptionHandler(mondrian_metal_uncaught);
+	mondrian_metal_say("mondrian-exc[%s %d]: handler installed\n",
+	    getprogname(), getpid());
+}
+
 __attribute__((constructor))
 static void
 mondrian_metal_loaded(void)
@@ -162,6 +199,9 @@ mondrian_metal_loaded(void)
 	 */
 	if (access("/private/var/vm/mondrian-usd", F_OK) == 0) {
 		mondrian_metal_usd_probe();
+	}
+	if (access("/private/var/vm/mondrian-exc", F_OK) == 0) {
+		mondrian_metal_exc_probe();
 	}
 	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
 		mondrian_metal_logging = 1;
