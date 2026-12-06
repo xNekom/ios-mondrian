@@ -1335,10 +1335,14 @@ them has Metal. That is the path this port follows.
   the client token is missing; patching the client to send a nil token is not
   enough: nop'ing ModelIO's `cbz x0` at `+0x508a4` makes Pride continue with the
   nil token and die with SIGBUS inside ModelIO (`+0x516c0`, measured
-  2026-12-06), so the token is a hard precondition. The remaining route is to
-  skip the XPC path entirely (load the USD in-process with ModelIO's own pxr
-  code) or to give the appex a real sandbox with the issuing entitlement.
-  Without `metal_all` the donor plug-in shows
+  2026-12-06), so the token is a hard precondition. Asking the service directly
+  over NSXPC from `PridePosterExtension` (a probe on
+  `loadURL:extensionToken:withReply:` with a nil token) answers `sent` then
+  `invalidated` and `Couldn't communicate with a helper application`: the
+  AssetLoader is not reachable from this appex either, so a nil-token client
+  would still fail. The remaining route is to load the USD in-process with
+  ModelIO's own pxr code (a patch of Pride/ModelIO, not a hook) or to give the
+  appex a real sandbox with the issuing entitlement. Without `metal_all` the donor plug-in shows
   the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.
