@@ -1332,8 +1332,13 @@ them has Metal. That is the path this port follows.
   runtime interpose of `sandbox_extension_issue_file` is not viable (it recurses
   with this probe). The AssetLoader service itself is present
   (`ModelIO.framework/XPCServices/AssetLoader.xpc/AssetLoader` exists), so only
-  the client token is missing; patching the client to send a nil token would
-  make the service open a path it is not allowed to read either. Without `metal_all` the donor plug-in shows
+  the client token is missing; patching the client to send a nil token is not
+  enough: nop'ing ModelIO's `cbz x0` at `+0x508a4` makes Pride continue with the
+  nil token and die with SIGBUS inside ModelIO (`+0x516c0`, measured
+  2026-12-06), so the token is a hard precondition. The remaining route is to
+  skip the XPC path entirely (load the USD in-process with ModelIO's own pxr
+  code) or to give the appex a real sandbox with the issuing entitlement.
+  Without `metal_all` the donor plug-in shows
   the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.
