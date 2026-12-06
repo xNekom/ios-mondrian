@@ -18986,6 +18986,31 @@ mondrian_xpc_lookup(void)
 	if (done || access("/private/var/vm/mondrian-pxpc", F_OK) != 0) {
 		return;
 	}
+	/*
+	 * opendirectoryd resolves getpwuid, which is what CoreFoundation's shared
+	 * resources lookup needs; it is not running in this root, so assetsd's
+	 * CPSharedResourcesDirectory gets NULL for uid 501 and assetsd dies
+	 * before creating Media/PhotoData/Photos.sqlite (measured 2026-12-06).
+	 * Any hooked process asks launchd for it once, before its own init.
+	 */
+	{
+		static int od_done;
+		xpc_connection_t od;
+
+		if (!od_done) {
+			od_done = 1;
+			od = xpc_connection_create_mach_service(
+			    "com.apple.system.opendirectoryd.api", NULL, 0);
+			if (od != NULL) {
+				xpc_connection_set_event_handler(od,
+				    ^(xpc_object_t event) { (void)event; });
+				xpc_connection_resume(od);
+				mondrian_probe_fmt(
+				    "MONDRIAN PXPC[%d]: opendirectoryd api resumed\n",
+				    getpid());
+			}
+		}
+	}
 	/* assetsd carries this hook now (kernel mask, 0573): it must not look
 	 * up its own service, or every instance asks launchd for another. */
 	if (getprogname() == NULL ||

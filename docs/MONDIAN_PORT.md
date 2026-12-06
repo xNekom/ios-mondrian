@@ -411,9 +411,18 @@ second crash adds `couldn't dlopen libobjc-trampolines.dylib ... errno=24`
 makes dyld abort every hooked process with `symbol not found in flat namespace
 '_CPSharedResourcesDirectory'` (measured 2026-12-06), so that interpose was
 removed. The kernel mask now gives assetsd the UI hook as well
-(`0573`, `mondrian_ui_hook=3358`; the ring shows `armed prog assetsd`), but the
-NULL shared path still ends assetsd and `Media/PhotoData/Photos.sqlite` is never
-created.
+(`0573`, `mondrian_ui_hook=3358`; the ring shows `armed prog assetsd`). The
+reason the path is NULL is the root: **opendirectoryd is missing**
+(`/usr/sbin/opendirectoryd` and `/usr/libexec/opendirectoryd` both answer
+ENOENT, while `com.apple.opendirectoryd.plist` is installed), and the directory
+service is what answers `getpwuid` for CoreFoundation. Disassembling AppSupport
+shows its `CPSharedResourcesDirectory` (`0x1914d1980`) asking CF with the uid
+(`0x194916070`) and taking the NULL branch that logs. `assetsd` can carry the
+hook (a lookup of `com.apple.system.opendirectoryd.api` is made now), but
+launchd cannot start a daemon whose binary is absent, so
+`Media/PhotoData/Photos.sqlite` is never created. Restoring `opendirectoryd`
+from the stock IPSW (or a root that has it) is the next step and needs the
+image.
 `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
