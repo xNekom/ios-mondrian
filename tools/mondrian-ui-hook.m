@@ -18707,6 +18707,51 @@ mondrian_library_mode_log(id self, SEL _cmd)
  * manager's own URL and the one the bundle asks for, with the caller's address
  * for `tools/dsc-va.py`.
  */
+static void
+mondrian_newpl_probe(void)
+{
+	static int told;
+	static const char *const classes[] = {
+		"PLPhotoLibrary", "PLPhotoLibraryBundle",
+		"PLPhotoLibraryPathManager", "PLPhotoLibraryBundleController",
+	};
+	SEL sel = sel_registerName(
+	    "newPhotoLibraryWithName:loadedFromBundle:options:error:");
+	unsigned i;
+	int count;
+	Class *list;
+
+	if (told++) {
+		return;
+	}
+	for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
+		Class c = objc_getClass(classes[i]);
+		Method m = c != Nil ? class_getInstanceMethod(c, sel) : NULL;
+
+		mondrian_probe_fmt("MONDRIAN NEWPL[%d]: %s %s\n", getpid(),
+		    classes[i], m != NULL ? method_getTypeEncoding(m) :
+		    "(missing)");
+	}
+	count = objc_getClassList(NULL, 0);
+	list = count > 0 ? malloc((size_t)count * sizeof(Class)) : NULL;
+	if (list == NULL) {
+		return;
+	}
+	count = objc_getClassList(list, count);
+	for (i = 0; i < (unsigned)count; i++) {
+		Method m;
+
+		if (!class_respondsToSelector(list[i], sel)) {
+			continue;
+		}
+		m = class_getInstanceMethod(list[i], sel);
+		mondrian_probe_fmt("MONDRIAN NEWPL[%d]: class %s %s\n",
+		    getpid(), class_getName(list[i]), m != NULL ?
+		    method_getTypeEncoding(m) : "(no method)");
+	}
+	free(list);
+}
+
 static void mondrian_install_pl_getters(void);
 
 static BOOL mondrian_pl_obtainable(id, SEL);
@@ -18763,6 +18808,7 @@ static void (*mondrian_seturl_original)(id, SEL, id);	{
 				}
 			}
 		}
+		mondrian_newpl_probe();
 	}
 	mondrian_seturl_original(self, _cmd, url);
 }
