@@ -393,14 +393,16 @@ the exception from its helper at `0x19aa1c4fc` (the CFString at
 `0x1d6f69948`). That call is the `__objc_stubs` entry for
 `-newPhotoLibraryWithName:loadedFromBundle:options:error:` (its selref at
 `0x1d6f43788` resolves to that string in the shared cache), so the load that
-returns nil is that method. Its implementer is not one of the obvious classes:
-`PLPhotoLibrary`, `PLPhotoLibraryBundle`, `PLPhotoLibraryPathManager` and
-`PLPhotoLibraryBundleController` do not declare it, and a scan of every loaded
-class at the first `setOrCompareLibraryURL:` finds no real responder (the only
-two hits carry the `v@:` encoding and are not this method). That points at
-dynamic method resolution (`+resolveInstanceMethod:`) or a class loaded later,
-so the next probe must catch the resolution or the first message, not the
-method table.
+returns nil is that method. It is a **class method**, which the first probes
+missed: `+[PLPhotoLibrary newPhotoLibraryWithName:loadedFromBundle:options:
+error:]` answers `@48@0:8r*16@24@32^@40` (the name is a C string, then bundle,
+options and an `NSError **`). The hook installs a wrapper with exactly that
+signature and prints the returned object and the error, but the app never sends
+it in-process (installed on every launch, never called), so the caller is a peer
+(assetsd/photolibraryd) or another class. `assetsd` can be started from the hook
+(`exec assetsd`, `spawn rc 0`) but exits with status 0xf, and unguarded the hook
+it inherits makes every assetsd spawn another (EMFILE), so it must be spawned
+only from MobileSlideShow.
 `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
