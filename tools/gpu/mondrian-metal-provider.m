@@ -196,6 +196,63 @@ mondrian_metal_exc_probe(void)
 	    getprogname(), getpid());
 }
 
+/*
+ * Does the AssetLoader service itself accept a nil token? The client refuses to
+ * send one (ModelIO +0x508a4 is a hard check), so ask the service directly:
+ * if it loads the framework file by path, the token is a client-side refusal
+ * and the client can be patched to call it with nil; if it answers an error,
+ * the service needs the token too. Switch: /private/var/vm/mondrian-xpc.
+ */
+/* The single-argument initializer is the one iOS exposes to system apps. */
+@interface NSXPCConnection (MondrianMachService)
+- (instancetype)initWithMachServiceName:(NSString *)name;
+@end
+
+@protocol MondrianMDLAssetLoader
+- (void)loadURL:(NSURL *)url extensionToken:(NSData *)token
+    withReply:(void (^)(id asset))reply;
+@end
+
+static void
+mondrian_probe_assetloader(void)
+{
+	NSXPCConnection *connection;
+	id proxy;
+
+	if (access("/private/var/vm/mondrian-xpc", F_OK) != 0 ||
+	    getprogname() == NULL ||
+	    strcmp(getprogname(), "PridePosterExtension") != 0) {
+		return;
+	}
+	connection = [[NSXPCConnection alloc] initWithMachServiceName:
+	    @"com.apple.ModelIO.AssetLoader"];
+	if (connection == nil) {
+		mondrian_metal_say("mondrian-xpc: no connection\n");
+		return;
+	}
+	connection.remoteObjectInterface = [NSXPCInterface
+	    interfaceWithProtocol:@protocol(MondrianMDLAssetLoader)];
+	[connection setInvalidationHandler:^{
+		mondrian_metal_say("mondrian-xpc: invalidated\n");
+	}];
+	[connection setInterruptionHandler:^{
+		mondrian_metal_say("mondrian-xpc: interrupted\n");
+	}];
+	[connection resume];
+	proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
+		mondrian_metal_say("mondrian-xpc: error %s\n",
+		    error != nil ? [[error localizedDescription] UTF8String] :
+		    "(nil)");
+	}];
+	[proxy loadURL:[NSURL fileURLWithPath:
+	    @"/System/Library/PrivateFrameworks/PridePoster.framework/particle.usdc"]
+	    extensionToken:nil withReply:^(id asset) {
+		mondrian_metal_say("mondrian-xpc: reply %p %s\n", asset,
+		    asset != nil ? [[asset description] UTF8String] : "(nil)");
+	}];
+	mondrian_metal_say("mondrian-xpc: sent\n");
+}
+
 __attribute__((constructor))
 static void
 mondrian_metal_loaded(void)
@@ -227,6 +284,7 @@ mondrian_metal_loaded(void)
 	if (access("/private/var/vm/mondrian-exc", F_OK) == 0) {
 		mondrian_metal_exc_probe();
 	}
+	mondrian_probe_assetloader();
 	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
 		mondrian_metal_logging = 1;
 		_dyld_register_func_for_add_image(mondrian_image_added);
