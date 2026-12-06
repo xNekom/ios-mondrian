@@ -42,6 +42,11 @@ extern xpc_object_t xpc_connection_send_message_with_reply_sync(
 extern xpc_connection_t xpc_connection_create_mach_service(const char *name,
     dispatch_queue_t targetq, uint64_t flags);
 extern void xpc_connection_resume(xpc_connection_t connection);
+extern void xpc_connection_send_message(xpc_connection_t connection,
+    xpc_object_t message);
+extern void xpc_connection_set_event_handler(xpc_connection_t connection,
+    void (^handler)(xpc_object_t event));
+extern char *xpc_copy_description(xpc_object_t object);
 extern xpc_object_t xpc_dictionary_create(const char *const *keys,
     xpc_object_t *values, size_t count);
 extern void xpc_dictionary_set_string(xpc_object_t dictionary, const char *key,
@@ -19001,6 +19006,56 @@ mondrian_install_pl_getters(void)
 	    getpid(), ob != NULL, sys != NULL, sh != NULL);
 }
 
+/*
+ * assetsd's MachServices are on-demand and nothing looks them up here, so the
+ * job never execs and the library load gets nil. Ask launchd for the service
+ * and print the event the connection delivers; assetsd itself then dies on a
+ * null CPSharedResourcesDirectory, which the interpose above answers
+ * (measured 2026-12-06). Switch: /private/var/vm/mondrian-pxpc.
+ */
+static void
+mondrian_xpc_lookup(void)
+{
+	static int done;
+	static const char *const services[] = {
+		"com.apple.photos.service",
+		"com.apple.assetsd.keepDaemonAlive",
+	};
+	unsigned i;
+
+	if (done || access("/private/var/vm/mondrian-pxpc", F_OK) != 0) {
+		return;
+	}
+	done = 1;
+	for (i = 0; i < sizeof(services) / sizeof(services[0]); i++) {
+		const char *service = services[i];
+		xpc_connection_t c = xpc_connection_create_mach_service(service,
+		    NULL, 0);
+		xpc_object_t message;
+
+		if (c == NULL) {
+			mondrian_probe_fmt("MONDRIAN PXPC[%d]: %s nil\n",
+			    getpid(), service);
+			continue;
+		}
+		xpc_connection_set_event_handler(c, ^(xpc_object_t event) {
+			char *desc = xpc_copy_description(event);
+
+			mondrian_probe_fmt("MONDRIAN PXPC[%d]: %s event %s\n",
+			    getpid(), service, desc != NULL ? desc : "(null)");
+			if (desc != NULL) {
+				free(desc);
+			}
+		});
+		xpc_connection_resume(c);
+		message = xpc_dictionary_create(NULL, NULL, 0);
+		xpc_dictionary_set_string(message, "probe", "1");
+		xpc_connection_send_message(c, message);
+		mondrian_probe_fmt("MONDRIAN PXPC[%d]: %s sent\n", getpid(),
+		    service);
+	}
+}
+
 static void
 mondrian_install_library_hook(void)
 {
@@ -19009,6 +19064,8 @@ mondrian_install_library_hook(void)
 		"PLPhotoLibraryPathManager",
 	};
 	unsigned i;
+
+	mondrian_xpc_lookup();
 
 	for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
 		Class cls = objc_getClass(classes[i]);
