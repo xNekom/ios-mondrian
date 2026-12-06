@@ -406,9 +406,11 @@ Its crash log names the reason: `Returning NULL path from
 CPSharedResourcesDirectory for uid 501`; after the unguarded spawn storm a
 second crash adds `couldn't dlopen libobjc-trampolines.dylib ... errno=24`
 (EMFILE). The hook interposes `CPSharedResourcesDirectory` to answer
-`/private/var/mobile` when it is NULL, but the next clean boot logged no such
-call and still did not exec assetsd, so the trigger and the crash both remain
-open.
+`/private/var/mobile` when it is NULL. With the lookup restored inside the
+library hook the ring shows both sends and launchd execs assetsd
+(`exec assetsd`), but the connection still reports `Connection interrupted`,
+the interpose never logs, and `Media/PhotoData/Photos.sqlite` does not appear,
+so assetsd's own failure is still open.
 `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
