@@ -69,6 +69,16 @@ number, measure below 55 °C (level 0) or with `mondriantherm=0`, and treat the
 governor's row-0 cap as a performance bug of its own, not as a Metal
 regression.
 
+**Direct scanout does not engage on this build (measured 2026-12-07).** With
+`mfs=6` the per-second line still reads `mode copy` and the scan report is
+`frames 0 surface 0 src0 0xb8000000 fsr 0x400 far 0x892001080204`: SRC0 still
+carries the physical carve-out instead of the compositor's surface, and the
+fault address names the SMMU, so the copy stays. At 83.7 °C with
+`mondriantherm=0` the same swipes measured `copy avg` 14.9-16.7 ms and
+`gpuwait avg` 13.8-15.5 ms (13-24 fps): turning the governor off does not make a
+hot SoC fast, so let the unit cool below 55 °C between runs and record the
+temperature with the frame rate.
+
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
 `SBMainSwitcherControllerCoordinator`, see `docs/MONDIAN_PORT.md`) a horizontal
