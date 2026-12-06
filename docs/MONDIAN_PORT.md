@@ -405,12 +405,15 @@ and the connection then reports `Connection interrupted` because assetsd dies.
 Its crash log names the reason: `Returning NULL path from
 CPSharedResourcesDirectory for uid 501`; after the unguarded spawn storm a
 second crash adds `couldn't dlopen libobjc-trampolines.dylib ... errno=24`
-(EMFILE). The hook interposes `CPSharedResourcesDirectory` to answer
-`/private/var/mobile` when it is NULL. With the lookup restored inside the
-library hook the ring shows both sends and launchd execs assetsd
-(`exec assetsd`), but the connection still reports `Connection interrupted`,
-the interpose never logs, and `Media/PhotoData/Photos.sqlite` does not appear,
-so assetsd's own failure is still open.
+(EMFILE). The lookup lands (launchd execs assetsd) but the connection reports
+`Connection interrupted`. `CPSharedResourcesDirectory` itself lives in
+`AppSupport.framework` and is **not an exported symbol**: interposing it by name
+makes dyld abort every hooked process with `symbol not found in flat namespace
+'_CPSharedResourcesDirectory'` (measured 2026-12-06), so that interpose was
+removed. The kernel mask now gives assetsd the UI hook as well
+(`0573`, `mondrian_ui_hook=3358`; the ring shows `armed prog assetsd`), but the
+NULL shared path still ends assetsd and `Media/PhotoData/Photos.sqlite` is never
+created.
 `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
