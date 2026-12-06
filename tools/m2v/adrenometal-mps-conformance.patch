@@ -1,0 +1,35 @@
+gpu: log and add the mps protocol conformance of the command buffer
+
+MPSCommandBufferImageCache's init returns nil for a command buffer it cannot
+see as an MTLCommandBuffer, and the bridge already adds that conformance;
+this prints whether the protocol and the conformance are there, and adds
+the MPS* protocols so a caller that checks those does not get nil back
+(measured 2026-12-06, PridePosterExtension).
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index aec500d..8e21453 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4569,7 +4625,21 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+    {"NBQueue","MTLCommandQueue"},{"NBCommandBuffer","MTLCommandBuffer"},{"NBEncoder","MTLCommandEncoder"},
+    {"NBComputeEncoder","MTLComputeCommandEncoder"},{"NBRenderEncoder","MTLRenderCommandEncoder"},{"NBBlitEncoder","MTLBlitCommandEncoder"},
+    {"NBHeap","MTLHeap"},{"NBBinaryArchive","MTLBinaryArchive"}};
+-  for(const auto &c:conformances){Class k=objc_getClass(c[0]);Protocol *pr=objc_getProtocol(c[1]);if(k&&pr)class_addProtocol(k,pr);}}
++  for(const auto &c:conformances){Class k=objc_getClass(c[0]);Protocol *pr=objc_getProtocol(c[1]);
++   if(k&&pr)class_addProtocol(k,pr);
++   else fprintf(stderr,"MONDRIAN CONF missing class %s protocol %s\n",c[0],c[1]);}
++  // MPS asks whether a Metal object conforms to its own protocols (MPSCommandBuffer, ...) before it will use it as one.
++  // Nothing here implements those methods, so the answer costs nothing but the missing-selector path answers nil; add the
++  // conformance so the caller takes its own path instead of returning nil (PridePosterExtension, MPSAutoCache, 2026-12-06).
++  {unsigned np=0;Protocol **list=objc_copyProtocolList(&np);
++   Class cb=objc_getClass("NBCommandBuffer");
++   Protocol *mtl=objc_getProtocol("MTLCommandBuffer");
++   fprintf(stderr,"MONDRIAN CONF cb %p mtl %p conforms %d protocols %u\n",cb,mtl,
++       cb&&mtl?class_conformsToProtocol(cb,mtl):-1,np);
++   if(cb){for(unsigned i=0;i<np;i++){const char *pn=protocol_getName(list[i]);
++       if(pn&&strncmp(pn,"MPS",3)==0){class_addProtocol(cb,list[i]);
++           fprintf(stderr,"MONDRIAN CONF cb + %s\n",pn);}}}
++   free(list);}}
+  objc_registerClassPair(cls);
+  gDeviceObject=[cls new];
+  return gDeviceObject;

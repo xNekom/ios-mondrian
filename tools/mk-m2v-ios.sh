@@ -46,7 +46,7 @@ fetch() {	# repository, revision, directory, patches...
 		fi
 	done
 }
-fetch https://github.com/UniXNU/AdrenoMetal.git "$AM_PIN" AdrenoMetal "$root/tools/m2v/adrenometal-ios16.patch" "$root/tools/m2v/adrenometal-globaltraceobjectid.patch" "$root/tools/m2v/adrenometal-device-query-log.patch"
+fetch https://github.com/UniXNU/AdrenoMetal.git "$AM_PIN" AdrenoMetal "$root/tools/m2v/adrenometal-ios16.patch" "$root/tools/m2v/adrenometal-globaltraceobjectid.patch" "$root/tools/m2v/adrenometal-device-query-log.patch" "$root/tools/m2v/adrenometal-mps-conformance.patch"
 A=$B/AdrenoMetal
 fetch https://github.com/steelbrain/metal2vulkan.git "$M2V_PIN" metal2vulkan "$A/bridge/patches/00"*.patch "$root/tools/m2v/metal2vulkan-hakios.patch" "$root/tools/m2v/metal2vulkan-runtime-port.patch" "$root/tools/m2v/metal2vulkan-rog-degrade.patch"
 S=$B/metal2vulkan
