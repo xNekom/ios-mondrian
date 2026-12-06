@@ -3982,6 +3982,12 @@ keyboard_probe_once(void)
  * moved.
  */
 #define MONDRIAN_SWITCHER_MARKER	"/private/var/vm/mondrian-switcher"
+/*
+ * The marker is taken by unlink so one write is one action: two copies of the
+ * hook (measured 2026-12-06: the same write printed two "fired" lines) opened
+ * and closed the switcher in one pass, and the capture showed the home screen.
+ */
+static char switcher_cmd[16];
 
 static void
 switcher_methods(Class cls, BOOL meta, unsigned *printed)
@@ -3997,7 +4003,7 @@ switcher_methods(Class cls, BOOL meta, unsigned *printed)
 	if (list == NULL) {
 		return;
 	}
-	for (i = 0; i < count && *printed < 120; i++) {
+	for (i = 0; i < count && *printed < 200; i++) {
 		char line[160];
 
 		snprintf(line, sizeof(line), "MONDRIAN SWITCHER: %c%s\n",
@@ -4053,8 +4059,8 @@ switcher_dump(void)
 		snprintf(line, sizeof(line), "MONDRIAN SWITCHER: %s methods\n",
 		    wanted[i]);
 		say(line);
-		switcher_methods(cls, NO, &printed);
 		switcher_methods(cls, YES, &printed);
+		switcher_methods(cls, NO, &printed);
 	}
 }
 
@@ -4066,33 +4072,48 @@ switcher_open(void)
 		"SBSwitcherController",
 	};
 	/*
+	 * The coordinator has no plain +sharedInstance on this build (measured
+	 * 2026-12-06: the dump reached the instance list without one), so the
+	 * usual singletons are tried in order.
+	 */
+	static const char *const getters[] = {
+		"sharedInstance", "sharedInstanceIfExists", "_sharedInstance",
+		"mainSwitcherControllerCoordinator",
+	};
+	/*
 	 * Only zero-argument ends: `activateSwitcherFromSource:` and friends take
 	 * an argument that a wrong guess would pass as garbage to SpringBoard.
+	 * `handleHomeButtonDoublePress` is the coordinator's own home-button
+	 * handler, which is what opens the switcher on a double press.
 	 */
 	static const char *const ends[] = {
-		"toggleSwitcherNoninteractively", "toggleSwitcher",
-		"_toggleSwitcher", "dismissSwitcherNoninteractively",
+		"handleHomeButtonDoublePress", "toggleSwitcherNoninteractively",
+		"toggleSwitcher", "_toggleSwitcher",
+		"dismissSwitcherNoninteractively",
 	};
 	char line[200];
-	unsigned i, j;
+	unsigned i, j, k;
 
 	for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
 		Class cls = objc_getClass(classes[i]);
-		id shared;
-		SEL shared_sel = sel_registerName("sharedInstance");
+		id shared = nil;
 
 		if (cls == Nil) {
 			continue;
 		}
-		if (![(id)cls respondsToSelector:shared_sel]) {
-			continue;
-		}
-		shared = ((id (*)(id, SEL))objc_msgSend)((id)cls, shared_sel);
-		if (shared == nil) {
+		for (k = 0; k < sizeof(getters) / sizeof(getters[0]) && shared == nil; k++) {
+			SEL getter = sel_registerName(getters[k]);
+
+			if (![(id)cls respondsToSelector:getter]) {
+				continue;
+			}
+			shared = ((id (*)(id, SEL))objc_msgSend)((id)cls, getter);
 			snprintf(line, sizeof(line),
-			    "MONDRIAN SWITCHER: %s sharedInstance nil\n",
-			    classes[i]);
+			    "MONDRIAN SWITCHER: +%s -> %d\n", getters[k],
+			    shared != nil);
 			say(line);
+		}
+		if (shared == nil) {
 			continue;
 		}
 		for (j = 0; j < sizeof(ends) / sizeof(ends[0]); j++) {
@@ -4130,23 +4151,24 @@ switcher_probe_once(void)
 		return;
 	}
 	seen = now;
-	say("MONDRIAN SWITCHER: marker\n");
-	/*
-	 * The marker is read on the main queue, where the call runs: a block
-	 * cannot capture a C array, and reading a 16-byte file there costs
-	 * nothing next to starting the animation.
-	 */
-	dispatch_async(dispatch_get_main_queue(), ^{
-		char cmd[16] = { 0 };
+	{
 		int fd = open(MONDRIAN_SWITCHER_MARKER, O_RDONLY);
 
+		memset(switcher_cmd, 0, sizeof(switcher_cmd));
 		if (fd >= 0) {
-			ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+			ssize_t n = read(fd, switcher_cmd, sizeof(switcher_cmd) - 1);
 
 			(void)n;
 			close(fd);
 		}
-		if (strncmp(cmd, "open", 4) == 0) {
+	}
+	/* One reader takes it: the other copy of the hook reads a deleted file. */
+	if (unlink(MONDRIAN_SWITCHER_MARKER) != 0) {
+		return;
+	}
+	say("MONDRIAN SWITCHER: marker\n");
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (strncmp(switcher_cmd, "open", 4) == 0) {
 			switcher_open();
 		} else {
 			switcher_dump();
