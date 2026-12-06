@@ -13,6 +13,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -80,6 +81,60 @@ mondrian_metal_missing(const char *class, const char *selector)
  * client that never asks for a device says nothing either way. The line this
  * prints at load is what tells the two apart from the ring.
  */
+/*
+ * Why PridePoster's particle.usdc fails: two candidates, one probe. The file
+ * exists and starts with PXR-USDC, so either this process cannot open it (the
+ * appex's sandbox) or it can, and the failure is the sandbox extension the
+ * ModelIO AssetLoader XPC needs (issue returns nil). Switch:
+ * /private/var/vm/mondrian-usd. Prints once per process, the poster only.
+ */
+static void
+mondrian_metal_usd_probe(void)
+{
+	static int done;
+	const char *path =
+	    "/System/Library/PrivateFrameworks/PridePoster.framework/particle.usdc";
+	char magic[5] = {0};
+	ssize_t got = -1;
+	int fd, err;
+	typedef long long (*issue_t)(const char *, const char *, uint64_t);
+	issue_t issue;
+	int i;
+
+	if (done) {
+		return;
+	}
+	done = 1;
+	errno = 0;
+	fd = open(path, O_RDONLY);
+	err = errno;
+	if (fd >= 0) {
+		got = read(fd, magic, 4);
+		close(fd);
+	}
+	mondrian_metal_say("mondrian-usd[%s %d]: open %d errno %d read %ld magic %.4s\n",
+	    getprogname(), getpid(), fd, err, (long)got, magic);
+	issue = (issue_t)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file");
+	if (issue == NULL) {
+		mondrian_metal_say("mondrian-usd: no sandbox_extension_issue_file\n");
+		return;
+	}
+	for (i = 0; i < 2; i++) {
+		const char *cls = i == 0 ? "com.apple.app-sandbox.read"
+		    : "com.apple.app-sandbox.read-write";
+		char *token;
+
+		errno = 0;
+		token = issue(cls, path, 0);
+		err = errno;
+		mondrian_metal_say("mondrian-usd: issue %s -> %s errno %d\n",
+		    cls, token != NULL ? "ok" : "nil", err);
+		if (token != NULL) {
+			free(token);
+		}
+	}
+}
+
 __attribute__((constructor))
 static void
 mondrian_metal_loaded(void)
@@ -105,6 +160,9 @@ mondrian_metal_loaded(void)
 	 * both the journal and the hook because the unconditional registration
 	 * left the extension at check-in on every launch (measured 2026-12-05).
 	 */
+	if (access("/private/var/vm/mondrian-usd", F_OK) == 0) {
+		mondrian_metal_usd_probe();
+	}
 	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
 		mondrian_metal_logging = 1;
 		_dyld_register_func_for_add_image(mondrian_image_added);
