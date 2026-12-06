@@ -1330,7 +1330,10 @@ them has Metal. That is the path this port follows.
   Pride therefore means giving the appex a real sandbox with the issuing
   entitlement, or bypassing ModelIO's XPC so the asset loads in-process; a
   runtime interpose of `sandbox_extension_issue_file` is not viable (it recurses
-  with this probe). Without `metal_all` the donor plug-in shows
+  with this probe). The AssetLoader service itself is present
+  (`ModelIO.framework/XPCServices/AssetLoader.xpc/AssetLoader` exists), so only
+  the client token is missing; patching the client to send a nil token would
+  make the service open a path it is not allowed to read either. Without `metal_all` the donor plug-in shows
   the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.
