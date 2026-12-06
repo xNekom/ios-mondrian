@@ -367,8 +367,10 @@ and the window server itself composes the UI through it
 draws the Astronomy previews, and `com.apple.WebKit.GPU` asks for the device,
 resolves CoreAnimation's shaders and submits draws (measured 2026-12-06); its
 page content is untested here because the phone has no internet. MobileSlideShow
-now aborts at launch (sig 6, after `MONDRIAN PLPRIV` answers allowed) and
-crash-loops, so Photos is the open app; `assetsd`, `PhotosFileProvider` and
+aborts at launch with sig 6 and its uncaught exception names the cause: `Access
+to the photo library is not allowed until the photo library is obtainable`
+(from PhotoLibraryServices, after `MONDRIAN PLPRIV` answers allowed), so the
+library itself is not obtainable to the app; `assetsd`, `PhotosFileProvider` and
 Phone still fail.
 
 ### 8. Video, HEVC and audio
