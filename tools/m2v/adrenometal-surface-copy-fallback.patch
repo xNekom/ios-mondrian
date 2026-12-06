@@ -1,0 +1,40 @@
+gpu: copy an iosurface whose pages turnip will not import
+
+Turnip refuses the host-memory import of IOSurface pages (HostMemory not
+representable, ERROR_INVALID_EXTERNAL_HANDLE), so surfaceBuffer returned nil
+and every client asking for that surface got a nil texture - the app switcher
+snapshots are the visible corruption (2026-12-06). Copy the surface once and
+hand back a plain buffer; a read-only snapshot is then correct and a render
+target loses only its live update instead of the frame.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index aec500d..8c8ed33 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1005,8 +1020,25 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
+  NBBuffer *buffer=key?[gSurfaceImports objectForKey:key]:nil;
+  if(buffer){if(key)holdImport(value.identity,value.address,value.bytes,buffer,gone);return buffer;}
+  // The surface keeps its CPU mapping (the imported pages) until the import is freed.
++ tellHostSurface(surface,base,bytes);
+  NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,releaseSurface,(void *)CFRetain(surface));
+- if(!handle){CFRelease(surface);NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
++ if(!handle){
++  /*
++   * Turnip refuses to import these pages (HostMemory not representable), and a
++   * nil buffer here means a nil texture for every client that asked - the app
++   * switcher's snapshot cards are the visible case. Copy the surface once and
++   * hand back a plain buffer: correct for a read-only snapshot, and a render
++   * into it loses only that surface's live update rather than the frame.
++   */
++  static std::atomic<unsigned> copies;
++  NmbBuffer *copy=nmb_buffer_new(gDevice,bytes,MTLResourceStorageModeShared,(const void *)base);
++  CFRelease(surface);
++  if(!copy){NBLOG(@"native-metal: surface import and copy refused: %@",lastError());return nil;}
++  unsigned n=copies.fetch_add(1);
++  if(n<4)NBLOG(@"native-metal: surface copied (%llu bytes) for the refused import",(unsigned long long)bytes);
++  buffer=[NBBuffer new];buffer.handle=copy;buffer.options=MTLResourceStorageModeShared;
++  return buffer;
++ }
+  gSurfaceImportsMade++;buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;buffer.importedSurface=surface;
+  if(key) {
+   // Associations whose import is gone are pruned whenever the table has doubled since the last pruning; a live one is never evicted.
