@@ -730,50 +730,10 @@ mondrian_metal_watch_nil_inserts(void)
 }
 
 
-/*
- * Why PridePoster's particle.usdc never reaches ModelIO: this dylib runs in the
- * poster extension, and the appex's own sandbox_extension_issue_file call is
- * the step that fails (the file itself reads PXR-). Log the class, the path and
- * errno of every issue, which names the missing entitlement instead of leaving
- * nil/errno 2 (measured 2026-12-06).
- */
-extern char *sandbox_extension_issue_file(const char *extension_class,
-    const char *path, uint64_t flags);
-
-static char *(*mondrian_sbx_issue_original)(const char *, const char *,
-    uint64_t);
-
-static char *
-mondrian_sbx_issue(const char *extension_class, const char *path,
-    uint64_t flags)
-{
-	char *result = NULL;
-	int error;
-
-	if (mondrian_sbx_issue_original == NULL) {
-		mondrian_sbx_issue_original = (char *(*)(const char *,
-		    const char *, uint64_t))dlsym(RTLD_NEXT,
-		    "sandbox_extension_issue_file");
-	}
-	if (mondrian_sbx_issue_original != NULL) {
-		errno = 0;
-		result = mondrian_sbx_issue_original(extension_class, path,
-		    flags);
-	}
-	error = errno;
-	mondrian_metal_say(
-	    "mondrian-sbx[%s %d]: issue %s %s flags %llu -> %s errno %d\n",
-	    getprogname(), getpid(), extension_class != NULL ?
-	    extension_class : "(null)", path != NULL ? path : "(null)",
-	    (unsigned long long)flags, result != NULL ? "ok" : "nil", error);
-	return result;
-}
-
 __attribute__((used, section("__DATA,__interpose")))
 static const struct {
 	const void *replacement;
 	const void *replaced;
 } mondrian_metal_interpose[] = {
 	{ (const void *)mondrian_metal_default_device, (const void *)MTLCreateSystemDefaultDevice },
-	{ (const void *)mondrian_sbx_issue, (const void *)sandbox_extension_issue_file },
 };
