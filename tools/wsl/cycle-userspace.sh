@@ -62,37 +62,38 @@ echo "== reboot"
 # first step), so the system boot after this push needs a host `fastboot
 # reboot`: waiting for the ring straight after it waits forever.
 python3 tools/usb-ring.py reboot || exit 1
-sleep 8
 FB=${FB:-/mnt/c/platform-tools/fastboot.exe}
-detach=0
-for _ in $(seq 1 20); do
-	b=$(usbipd.exe list 2>/dev/null | grep -aE '18d1:d00d|1209:0001' | awk '{print $1}' | head -1)
-	[ -n "$b" ] && usbipd.exe detach --busid "$b" >/dev/null 2>&1
+# The bootloader is only reachable from Windows fastboot while the device is
+# *not* attached to WSL, so every round detaches it; the running shim
+# (1209:0001) is the only id attach.sh may be given, because attaching the
+# bootloader is what left the phone sitting in fastboot with no ring.
+sleep 8
+booted=0
+asked=0
+for _ in $(seq 1 40); do
+	b=$(usbipd.exe list 2>/dev/null | grep -a '18d1:d00d' | awk '{print $1}' | head -1)
+	if [ -n "$b" ]; then
+		usbipd.exe detach --busid "$b" >/dev/null 2>&1
+		sleep 1
+	fi
 	if "$FB" devices 2>/dev/null | grep -q fastboot; then
-		detach=1
-		break
+		if [ "$asked" = 0 ]; then
+			"$FB" reboot >/dev/null 2>&1
+			asked=1
+			sleep 5
+		fi
 	fi
-	sleep 3
-done
-if [ "$detach" = 1 ]; then
-	"$FB" reboot >/dev/null 2>&1
-else
-	echo "cycle-userspace: fastboot never appeared after the BCB reboot" >&2
-fi
-
-# The ring's USB device comes and goes with the reboot; wait for a `pos`
-# answer rather than for a fixed sleep, and re-attach when WSL lost the device.
-up=0
-for _ in $(seq 1 48); do
+	if usbipd.exe list 2>/dev/null | grep -qa '1209:0001'; then
+		bash tools/wsl/attach.sh >/dev/null 2>&1 || true
+		if timeout 10 python3 tools/usb-ring.py pos >/dev/null 2>&1; then
+			booted=1
+			break
+		fi
+	fi
 	sleep 5
-	bash tools/wsl/attach.sh >/dev/null 2>&1 || continue
-	if timeout 10 python3 tools/usb-ring.py pos >/dev/null 2>&1; then
-		up=1
-		break
-	fi
 done
-if [ "$up" != 1 ]; then
-	echo "cycle-userspace: the ring never answered (dead boot? see $RING)" >&2
+if [ "$booted" != 1 ]; then
+	echo "cycle-userspace: the ring never answered (see $RING)" >&2
 	exit 1
 fi
 sleep 45     # let launchd/backboardd reach the state under test
