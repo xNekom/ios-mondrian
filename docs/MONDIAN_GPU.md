@@ -1321,8 +1321,16 @@ them has Metal. That is the path this port follows.
   instead (its message is at `ModelIO.__TEXT` `0x1cfcff970` area, string at
   `0x1cfe4057c`). ModelIO's own strings name the API it drives,
   `loadURL:extensionToken:withReply:`: the client has to hand the AssetLoader
-  XPC a sandbox *token*, and this root's processes cannot obtain one for the
-  framework path, which is the step to instrument. Without `metal_all` the donor plug-in shows
+  XPC a sandbox *token*. The probe now compares the framework path with a file
+  the process creates in `/private/var/tmp`: **both** answer
+  `nil errno 2` (`issue tmp com.apple.app-sandbox.read -> nil errno 2`,
+  measured 2026-12-06), so the failure is not the path or the file: no process
+  in this root can issue a sandbox extension at all (the appex has no sandbox
+  profile/entitlement to issue one, which the AssetLoader XPC requires). Fixing
+  Pride therefore means giving the appex a real sandbox with the issuing
+  entitlement, or bypassing ModelIO's XPC so the asset loads in-process; a
+  runtime interpose of `sandbox_extension_issue_file` is not viable (it recurses
+  with this probe). Without `metal_all` the donor plug-in shows
   the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.
