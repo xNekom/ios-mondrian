@@ -58,7 +58,27 @@ for pair in "${PAIRS[@]}"; do
 done
 
 echo "== reboot"
+# `usb-ring reboot` points the BCB at the bootloader (it is the flash chain's
+# first step), so the system boot after this push needs a host `fastboot
+# reboot`: waiting for the ring straight after it waits forever.
 python3 tools/usb-ring.py reboot || exit 1
+sleep 8
+FB=${FB:-/mnt/c/platform-tools/fastboot.exe}
+detach=0
+for _ in $(seq 1 20); do
+	b=$(usbipd.exe list 2>/dev/null | grep -aE '18d1:d00d|1209:0001' | awk '{print $1}' | head -1)
+	[ -n "$b" ] && usbipd.exe detach --busid "$b" >/dev/null 2>&1
+	if "$FB" devices 2>/dev/null | grep -q fastboot; then
+		detach=1
+		break
+	fi
+	sleep 3
+done
+if [ "$detach" = 1 ]; then
+	"$FB" reboot >/dev/null 2>&1
+else
+	echo "cycle-userspace: fastboot never appeared after the BCB reboot" >&2
+fi
 
 # The ring's USB device comes and goes with the reboot; wait for a `pos`
 # answer rather than for a fixed sleep, and re-attach when WSL lost the device.

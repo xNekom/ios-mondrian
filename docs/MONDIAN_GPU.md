@@ -1288,14 +1288,18 @@ them has Metal. That is the path this port follows.
   128 KiB ring was refused. `0572` measures the bracket: with it the ring shows
   **no** `does not fit in the ring`, no `AegirPoster` crash and no check-in
   timeout; `AegirPoster` builds 14 pipelines, submits 12 draws, creates five
-  1440x3200 poster surfaces and the Astronomy preview draws its globe (the
-  picker's Astronomy tile shows the Earth). The picker also starts
-  `PridePosterExtension`, which dies in MPSCore's `MPSAutoCache` after the
-  bridge answers no `-[NBComputeEncoder globalTraceObjectID]`: a separate gap.
-  Without `metal_all` the donor plug-in shows the device to `backboardd` alone,
-  and `PosterBoard` aborts (sig 6) when Settings asks for the wallpaper
-  previews. The hook's static wallpaper remains the fallback that keeps the
-  lock and home screens drawn.
+  1440x3200 poster surfaces and the picker's Astronomy tiles show the Earth and
+  the Moon. `PridePosterExtension` still dies in MPSCore's `MPSAutoCache`: the
+  ctor's `[[MPSCommandBufferImageCache alloc] initWithCommandBuffer:]` returns
+  nil and the cache dereferences it at +0x18. Answering the missing
+  `globalTraceObjectID` SPI (the bridge had logged
+  `no -[NBComputeEncoder globalTraceObjectID]`) removes that log but not the
+  nil, so the init refuses for another reason; the bridge now logs every device
+  query (`MONDRIAN DEVQ <pid> <selector> <arg> -> <answer>`) to name it. Without
+  `metal_all` the donor plug-in shows the device to `backboardd` alone, and
+  `PosterBoard` aborts (sig 6) when Settings asks for the wallpaper previews.
+  The hook's static wallpaper remains the fallback that keeps the lock and home
+  screens drawn.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,

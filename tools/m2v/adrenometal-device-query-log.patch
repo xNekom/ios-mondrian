@@ -1,0 +1,49 @@
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+index ccea667..8bf6093 100644
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -616,6 +629,24 @@ pub extern "C" fn nmb_device_family_waivers(device: *const NmbDevice, out: *mut
+     })
+ }
+ 
++/// Every device query a process makes, with the answer, capped per process (a
++/// crashing Metal client asks a handful before it dies; a running one would
++/// fill the ring). `MONDRIAN DEVQ <pid> <selector> <arg> -> <value>`.
++fn device_query_log(selector: &str, arg: u64, value: u64) {
++    use std::sync::Mutex;
++    use std::collections::HashMap;
++    unsafe extern "C" { fn getpid() -> i32; }
++    static CALLS: Mutex<Option<HashMap<i32, u32>>> = Mutex::new(None);
++    let pid = unsafe { getpid() };
++    let mut guard = match CALLS.lock() { Ok(g) => g, Err(_) => return };
++    let map = guard.get_or_insert_with(HashMap::new);
++    let n = map.entry(pid).or_insert(0);
++    if *n < 250 {
++        *n += 1;
++        eprintln!("MONDRIAN DEVQ {} {} {} -> {}", pid, selector, arg, value);
++    }
++}
++
+ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, String> {
+     let d = &device.0;
+     let p = d.properties();
+@@ -628,7 +659,7 @@ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, St
+     }
+     let gap = |r: Result<bool, metal2vulkan_runtime::RuntimeGap>| r.map(u64::from).map_err(|g| format!("{selector}: {g:?}"));
+     let format_supported = |f: PixelFormat| d.pixel_format_capabilities(f) != metal2vulkan_runtime::FormatCapabilities::NONE;
+-    Ok(match selector {
++    let value = match selector {
+         "maxThreadgroupMemoryLength" => p.max_threadgroup_memory_length,
+         "argumentBuffersSupport" => p.argument_buffers_support.as_raw() as u64,
+         "readWriteTextureSupport" => p.read_write_texture_support.as_raw() as u64,
+@@ -668,7 +699,9 @@ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, St
+         "supportsPrimitiveType:" => p.supports_primitive_type(arg) as u64,
+         "supportsTextureWriteRoundingMode:" => p.supports_texture_write_rounding_mode(arg) as u64,
+         _ => return Err(format!("{selector} is not a device query of the bridge")),
+-    })
++    };
++    device_query_log(selector, arg, value);
++    Ok(value)
+ }
+ 
+ /// The runtime's answer on the device to `selector` (one `nmb_device_answer_selector` lists), with `arg` for a selector that takes one.
