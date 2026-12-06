@@ -386,7 +386,13 @@ class getters) before the throw, whose real encodings the hook prints
 options:` is `@40@0:8r*16@24@32`). Replacing those getters with guessed
 prototypes made the app SIGSEGV, and a connection to `com.apple.photos.service`
 resumes but does not make launchd exec `assetsd`, so neither the check nor the
-daemon has been fixed. `PhotosFileProvider` and Phone still fail.
+daemon has been fixed. The throw site is symbolized: Photos `+0x31b68` calls
+the library load at `0x19aa02400`; when it returns nil the app logs `failed to
+load photo library %{public}s with url %@, %@`, and PhotoLibraryServices raises
+the exception from its helper at `0x19aa1c4fc` (the CFString at
+`0x1d6f69948`). The failing condition is therefore the library **load**
+returning nil, before any getter the hook has instrumented.
+`PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
 
