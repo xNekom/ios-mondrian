@@ -52,6 +52,23 @@ per named thread. Do not read `tools/usb-ring.py fps` as the frame rate: it
 samples eight rows over USB at about 26 Hz and only counts the rows that
 change, so it under-reports a moving animation.
 
+**Every frame rate above is a throttled one, and the throttle is the first
+thing to rule out (measured 2026-12-06).** The kernel's thermal loop at 72 °C
+capped every CPU domain to row 0 (`MONDRIAN THERM: 72.0 C level 2 capped`,
+`domain 0 -> 300 MHz`, `domain 1 -> 633`, `domain 2 -> 787`), and the same page
+swipes then measured **10-11 fps** with `copy avg 11970 us` and `gpuwait avg
+10318 us`; the 36-52 fps boot was at level 1 (62.6 °C), and the 24-31 fps boot
+reached level 2. The Metal renderer itself is not the cost: the runtime's own
+histograms read `H frame-enc <1=2974` (2974 of 3045 frames encode in under a
+millisecond) and the kernel's `gpuacct` puts the GPU at 24.2 s of work in 297 s
+(8%, 1.2 ms a submission), so `G commit-to-complete` (~30 ms) is queue and
+present waiting, not GPU time. The phone reaches 72-78 °C after a few minutes
+of UI work at 120 Hz, and the governor then makes 120 fps impossible whatever
+the driver does: record the `MONDRIAN THERM` line next to every frame-rate
+number, measure below 55 °C (level 0) or with `mondriantherm=0`, and treat the
+governor's row-0 cap as a performance bug of its own, not as a Metal
+regression.
+
 ## When the screen stops presenting
 
 **The device clock is 1970 and every elapsed-time gate was dead (measured
