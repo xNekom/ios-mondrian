@@ -18495,46 +18495,6 @@ static const struct mondrian_interpose mondrian_mg_copy_interpose = {
 	(const void *)MGCopyAnswer,
 };
 
-/*
- * assetsd dies in this root with `Returning NULL path from
- * CPSharedResourcesDirectory for uid 501`, before it can create
- * Media/PhotoData/Photos.sqlite; the mobile user's shared resources directory
- * is /private/var/mobile and CoreFoundation answers NULL here (measured
- * 2026-12-06, assetsd crash log in the ring). Answer the path it should have.
- */
-extern CFStringRef CPSharedResourcesDirectory(void);
-
-static CFStringRef
-mondrian_shared_resources(void)
-{
-	typedef CFStringRef (*csr_t)(void);
-	static csr_t original;
-	static CFStringRef fallback;
-	CFStringRef result;
-
-	if (original == NULL) {
-		original = (csr_t)dlsym(RTLD_NEXT, "CPSharedResourcesDirectory");
-	}
-	result = original != NULL ? original() : NULL;
-	if (result == NULL) {
-		if (fallback == NULL) {
-			fallback = CFStringCreateCopy(NULL,
-			    CFSTR("/private/var/mobile"));
-		}
-		mondrian_probe_fmt(
-		    "MONDRIAN URL[%d]: CPSharedResourcesDirectory NULL -> "
-		    "/private/var/mobile\n", getpid());
-		return fallback;
-	}
-	return result;
-}
-
-__attribute__((used, section("__DATA,__interpose")))
-static const struct mondrian_interpose mondrian_shared_resources_interpose = {
-	(const void *)mondrian_shared_resources,
-	(const void *)CPSharedResourcesDirectory,
-};
-
 __attribute__((used, section("__DATA,__interpose")))
 static const struct mondrian_interpose mondrian_sbx_interpose = {
 	(const void *)mondrian_sbx_path,
