@@ -730,10 +730,60 @@ mondrian_metal_watch_nil_inserts(void)
 }
 
 
+/*
+ * Which sandbox extension PridePoster asks for, and what the sandbox answers.
+ * The original is resolved through a handle on libsystem_sandbox, not
+ * RTLD_NEXT: the RTLD_NEXT form resolved back to this interpose and recursed
+ * until backboardd died with a stack overflow (measured 2026-12-06).
+ */
+extern char *sandbox_extension_issue_file(const char *extension_class,
+    const char *path, uint64_t flags);
+
+static char *(*mondrian_sbx_issue_original)(const char *, const char *,
+    uint64_t);
+
+static char *
+mondrian_sbx_issue(const char *extension_class, const char *path,
+    uint64_t flags)
+{
+	static void *sandbox_library;
+	char *result = NULL;
+	int error;
+
+	if (mondrian_sbx_issue_original == NULL) {
+		if (sandbox_library == NULL) {
+			sandbox_library = dlopen(
+			    "/usr/lib/system/libsystem_sandbox.dylib",
+			    RTLD_LAZY | RTLD_LOCAL);
+		}
+		if (sandbox_library != NULL) {
+			mondrian_sbx_issue_original =
+			    (char *(*)(const char *, const char *, uint64_t))
+			    dlsym(sandbox_library,
+			    "sandbox_extension_issue_file");
+		}
+	}
+	if (mondrian_sbx_issue_original != NULL) {
+		errno = 0;
+		result = mondrian_sbx_issue_original(extension_class, path,
+		    flags);
+		error = errno;
+	} else {
+		error = ENOSYS;
+	}
+	mondrian_metal_say(
+	    "mondrian-sbx[%s %d]: issue %s %s flags %llu -> %s errno %d\n",
+	    getprogname(), getpid(), extension_class != NULL ?
+	    extension_class : "(null)", path != NULL ? path : "(null)",
+	    (unsigned long long)flags, result != NULL ? "ok" : "nil", error);
+	return result;
+}
+
 __attribute__((used, section("__DATA,__interpose")))
 static const struct {
 	const void *replacement;
 	const void *replaced;
 } mondrian_metal_interpose[] = {
 	{ (const void *)mondrian_metal_default_device, (const void *)MTLCreateSystemDefaultDevice },
+	{ (const void *)mondrian_sbx_issue, (const void *)sandbox_extension_issue_file },
 };
