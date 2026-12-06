@@ -256,7 +256,7 @@ diff --git a/bsd/dev/mondrian_thermal.c b/bsd/dev/mondrian_thermal.c
 new file mode 100644
 --- /dev/null
 +++ b/bsd/dev/mondrian_thermal.c
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,179 @@
 +/*
 + * Thermal pressure, from the SoC's own sensors to the CPU's p-states.
 + *
