@@ -420,6 +420,12 @@ def fps(seconds):
     question -- `fps` counts swaps, `present` counts the driver's own
     presents, and the compositor's rate only counts frames that end in the GL
     shim's flush -- so this is the only one that reads the glass.
+
+    The sample rate is a few tens a second over the row requests, so this
+    cannot resolve 120 fps: it proves the panel's contents change and how long
+    they ever stand still. The 120 number is the driver's own per-second line
+    (`MONDRIAN FB: fps ... present N intf +N`), which counts the frames the
+    panel interface was handed.
     """
     rows = (160, 400, 800, 1200, 1600, 2000, 2400, 2800)
     s = open_socket(1.0)
@@ -428,6 +434,8 @@ def fps(seconds):
     last = None
     changes = 0
     samples = 0
+    partial = 0
+    empty = 0
     worst = 0.0
     last_change = None
     try:
@@ -449,10 +457,18 @@ def fps(seconds):
                         continue
                     got[struct.unpack("<H", data[4:6])[0]] = data[6:]
             if len(got) < len(rows):
-                # (a lost row is retried above; a gadget that answers none is
-                # a real fault and would never leave this loop)
-                print("no screen rows (is the gadget up?)", file=sys.stderr)
-                return 1
+                # A busy panel (a transition, a drag) drops a row request now
+                # and then, and one lost row used to throw the whole window
+                # away and fail the run. Skip this sample instead, and only
+                # an answer of nothing at all is the gadget being down.
+                partial += 1
+                if not got:
+                    empty += 1
+                    if samples == 0 and empty >= 200:
+                        print("no screen rows (is the gadget up?)",
+                              file=sys.stderr)
+                        return 1
+                continue
             sig = hash(tuple(got[row] for row in rows))
             now = time.monotonic()
             samples += 1
@@ -464,10 +480,13 @@ def fps(seconds):
             last = sig
     finally:
         s.close()
+    if samples == 0:
+        print("no screen rows (is the gadget up?)", file=sys.stderr)
+        return 1
     span = time.monotonic() - start
     print(f"{changes} panel changes in {span:.2f} s, "
           f"{changes / span:.1f} a second, {samples / span:.0f} samples a second, "
-          f"longest still {worst * 1000:.0f} ms")
+          f"longest still {worst * 1000:.0f} ms, {partial} partial")
     return 0
 
 
