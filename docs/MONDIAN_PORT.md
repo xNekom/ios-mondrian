@@ -393,8 +393,14 @@ the exception from its helper at `0x19aa1c4fc` (the CFString at
 `0x1d6f69948`). That call is the `__objc_stubs` entry for
 `-newPhotoLibraryWithName:loadedFromBundle:options:error:` (its selref at
 `0x1d6f43788` resolves to that string in the shared cache), so the load that
-returns nil is that method; instrumenting it (signature first, from
-`method_getTypeEncoding`, not guessed) is the next step.
+returns nil is that method. Its implementer is not one of the obvious classes:
+`PLPhotoLibrary`, `PLPhotoLibraryBundle`, `PLPhotoLibraryPathManager` and
+`PLPhotoLibraryBundleController` do not declare it, and a scan of every loaded
+class at the first `setOrCompareLibraryURL:` finds no real responder (the only
+two hits carry the `v@:` encoding and are not this method). That points at
+dynamic method resolution (`+resolveInstanceMethod:`) or a class loaded later,
+so the next probe must catch the resolution or the first message, not the
+method table.
 `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
