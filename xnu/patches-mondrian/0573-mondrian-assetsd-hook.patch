@@ -1,0 +1,38 @@
+xnu 0573: give assetsd the UI hook so it can answer its shared path
+
+assetsd is the photo library daemon and it dies before creating
+Media/PhotoData/Photos.sqlite with `Returning NULL path from
+CPSharedResourcesDirectory for uid 501`. The UI hook interposes
+CPSharedResourcesDirectory to answer /private/var/mobile, but kern_exec's target
+mask matches only containermanagerd, backboardd, SpringBoard and names
+containing "Poster", so the launchd-spawned assetsd never carries the hook; a
+copy started from the app (which inherits it) exits 0xf because it is not the
+launchd instance (measured 2026-12-06).
+
+Match `assetsd` to a new mask bit (0x10) and inject the plain UI hook, which
+patch 0264 already redirects to /private/var/vm/mondrian-ui-hook.dylib. The
+boot argument becomes mondrian_ui_hook=3358 (0xd1e).
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index e2736b4..71e2f68 100755
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5624,6 +5624,8 @@ bad:
+  * of those names carries "Poster".
+  */
+ #define MONDRIAN_HOOK_POSTER            0x8
++/* assetsd: the library daemon needs the same hook (shared resources path). */
++#define MONDRIAN_HOOK_ASSETSD           0x10
+ /*
+  * runningboardd answers a launch request by asking launchd to spawn the
+  * app; when an app never appears, this is the process that either never
+@@ -6212,6 +6214,9 @@ mondrian_ui_hook_env(struct image_params *imgp, char *env, size_t size)
+ 	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("SpringBoard") - 1 &&
+ 	    strncmp(name, "SpringBoard", sizeof("SpringBoard") - 1) == 0) {
+ 		wanted = MONDRIAN_HOOK_SPRINGBOARD;
++	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("assetsd") - 1 &&
++	    strncmp(name, "assetsd", sizeof("assetsd") - 1) == 0) {
++		wanted = MONDRIAN_HOOK_ASSETSD;
+ 	} else if (strnstr(name, "Poster", (size_t)imgp->ip_ndp->ni_cnd.cn_namelen) != NULL) {
+ 		wanted = MONDRIAN_HOOK_POSTER;
+ 	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("runningboardd") - 1 &&

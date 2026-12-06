@@ -387,7 +387,7 @@ MONDRIAN = Board(
              # 3342 = 3334 + 0x8: the poster extensions get the injector and,
              # when the file is in /private/var/vm, this port's Metal. They are
              # the only way to learn whether WallpaperKit renders through it.
-             'mondrian_ui_hook=3342 mondrianmetalui=1 mondriankeepawake=1 '
+             'mondrian_ui_hook=3358 mondrianmetalui=1 mondriankeepawake=1 '
              # `mondrianmetalca=1` names this port's CoreAnimation plug-in
              # bundle (MondrianMetal.bundle, 0567/0571) in IOAcceleratorES'
              # `MetalPluginClassName`. Measured 2026-12-05: QuartzCore reads it,
@@ -405,7 +405,7 @@ MONDRIAN = Board(
              # mondrianpostermetal gives the poster only this port's Metal
              # provider: the probe for whether the GL injector is what
              # keeps the extension from checking in (0570).
-             'metal_m2v=1 mondrianmetalca=1 '
+             'metal_m2v=1 mondrianmetalca=1 metal_all=1 '
              'mondrianunlock=1 mondrianautolock=86400 mondrianbt=1 '
              # The media client is a process of its own, spawned by the hook
              # (tools/mondrian-ui-hook.m): CoreAudio linked into the injected

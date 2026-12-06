@@ -19026,6 +19026,12 @@ mondrian_xpc_lookup(void)
 	if (done || access("/private/var/vm/mondrian-pxpc", F_OK) != 0) {
 		return;
 	}
+	/* assetsd carries this hook now (kernel mask, 0573): it must not look
+	 * up its own service, or every instance asks launchd for another. */
+	if (getprogname() == NULL ||
+	    strcmp(getprogname(), "MobileSlideShow") != 0) {
+		return;
+	}
 	done = 1;
 	for (i = 0; i < sizeof(services) / sizeof(services[0]); i++) {
 		const char *service = services[i];
