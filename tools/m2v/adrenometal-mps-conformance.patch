@@ -7,7 +7,7 @@ the MPS* protocols so a caller that checks those does not get nil back
 (measured 2026-12-06, PridePosterExtension).
 
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
-index aec500d..8e21453 100644
+index aec500d..7b3a0b5 100644
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
 @@ -4569,7 +4625,21 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
@@ -21,7 +21,7 @@ index aec500d..8e21453 100644
 +  // MPS asks whether a Metal object conforms to its own protocols (MPSCommandBuffer, ...) before it will use it as one.
 +  // Nothing here implements those methods, so the answer costs nothing but the missing-selector path answers nil; add the
 +  // conformance so the caller takes its own path instead of returning nil (PridePosterExtension, MPSAutoCache, 2026-12-06).
-+  {unsigned np=0;Protocol **list=objc_copyProtocolList(&np);
++  {unsigned np=0;Protocol * __unsafe_unretained *list=objc_copyProtocolList(&np);
 +   Class cb=objc_getClass("NBCommandBuffer");
 +   Protocol *mtl=objc_getProtocol("MTLCommandBuffer");
 +   fprintf(stderr,"MONDRIAN CONF cb %p mtl %p conforms %d protocols %u\n",cb,mtl,
