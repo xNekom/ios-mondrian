@@ -369,8 +369,14 @@ resolves CoreAnimation's shaders and submits draws (measured 2026-12-06); its
 page content is untested here because the phone has no internet. MobileSlideShow
 aborts at launch with sig 6 and its uncaught exception names the cause: `Access
 to the photo library is not allowed until the photo library is obtainable`
-(from PhotoLibraryServices, after `MONDRIAN PLPRIV` answers allowed), so the
-library itself is not obtainable to the app; `assetsd`, `PhotosFileProvider` and
+(from PhotoLibraryServices, after `MONDRIAN PLPRIV` answers allowed). The
+library daemon is the reason: `assetsd` ships at
+`/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd` and its job
+`/System/Library/LaunchDaemons/com.apple.assetsd.plist` is there (services
+`com.apple.photos.service` and friends, `UserName=mobile`), but the ring never
+prints `exec assetsd` (only `axassetsd` runs) and
+`/private/var/mobile/Media/PhotoData/Photos.sqlite` does not exist, so the app's
+library init throws before the database can be opened. `PhotosFileProvider` and
 Phone still fail.
 
 ### 8. Video, HEVC and audio
