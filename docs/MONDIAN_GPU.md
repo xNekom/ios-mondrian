@@ -1351,9 +1351,12 @@ them has Metal. That is the path this port follows.
   transition show a 25-pixel horizontal band of the wallpaper (about a third of
   the way down) frozen in a different frame. A settled home screen does not
   reproduce it: three consecutive captures two seconds apart are clean
-  (`out/band-1..3.png`, measured 2026-12-06). Treat it as a present/transition
-  race (or the ring reading the panel mid-swap), not a steady compositor fault;
-  reproduce it by capturing while the picker closes before calling it a bug.
+  (`out/band-1..3.png`, measured 2026-12-06). It does reproduce right after a
+  home-page transition: a capture taken immediately after a page swipe shows the
+  strip of the *previous* frame around a third of the way down, and the next
+  capture two seconds later is clean (`out/home-nav2.png` vs `home-nav3.png`).
+  That is a one-frame present tear during a transition, not a steady compositor
+  fault; the fix belongs in the present/flip path, not in the drawing code.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,
@@ -2111,7 +2114,14 @@ and the pieces this port is missing:
   host pages, where Turnip answers `HostMemory` /
   `ERROR_INVALID_EXTERNAL_HANDLE`) and the poster process: AegirPoster does not
   start on a plain home-screen boot, so the picker boot is where it is
-  measured.
+  measured. **Measured 2026-12-06: a refused import is answered with a copy.**
+  `tools/m2v/adrenometal-surface-copy-fallback.patch` and
+  `adrenometal-no-copy-copy.patch` copy the bytes into a plain buffer (the
+  no-copy form keeps the client's deallocator until that buffer dies) instead
+  of returning nil. In the boot with both, `backboardd` logs
+  `no-copy buffer copied (65536 bytes)` / `(147456 bytes)` (29 times in one
+  page transition), no client is left without its surface, the App Library page
+  draws its folders and icons, and `ring-nocopy` has no crashes.
 - **Flashing needs the device out of WSL.** `usbipd attach --wsl` hands the
   phone to WSL and the Windows `fastboot` then cannot see it, so a flash step
   that runs while the ring is attached fails without a useful line and the
