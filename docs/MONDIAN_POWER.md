@@ -166,15 +166,23 @@ gates a thermal decision, not a calibrated degree.
 ### Thermal pressure
 
 The sensors drive something. A thread samples the hottest block-0 sensor twice
-a second and caps the CPU through the EPSS governor: at 62 °C every domain is
-held to three fifths of its rows, at 72 °C to the lowest row, and below 55 °C
+a second and caps the CPU through the EPSS governor: at 72 °C every domain is
+held to three fifths of its rows, at 84 °C to the lowest row, and below 65 °C
 the ceiling is released, with the same band as hysteresis so a phone sitting on
 the threshold does not flap. The governor keeps running underneath, so releasing
 gives the frequency back to the load instead of to a value chosen here.
 
+The thresholds started at 62/72 °C with the release at 55 °C and that was too
+early: the SoC throttles itself at 83-86 °C (measured 2026-12-07, with this loop
+off: at 84 °C the panel copy doubled from 3.7 to 15 ms and the fence wait from
+2.7 to 15 ms), so a 72 °C hard cap took a usable UI down to its lowest row 12 °C
+before the hardware would have asked. 84 °C is where the hardware's own limit
+is; the CPU is not the phone's only heat source and the unit still gets hot to
+hold, which is the price of the dedicated-test-unit policy.
+
 `tools/usb-ring.py thermal` prints the decision and the p-states behind it
 (`thermal 45.1 C level 0 d0 4/14 806 MHz …`) and each change is one ring line
-(`MONDRIAN THERM: 63.4 C level 1 capped`). `mondriantherm=0` turns the loop off
+(`MONDRIAN THERM: 73.4 C level 1 capped`). `mondriantherm=0` turns the loop off
 and `thermalthr=N` moves the first threshold to N °C (hard cap at N+10, release
 at N-7), which is how the mechanism is exercised on a phone at 40 °C.
 

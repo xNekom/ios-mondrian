@@ -268,7 +268,11 @@ new file mode 100644
 + *
 + * The estimate is a fit, not a calibration (0.1 C per code and 1.6 C of offset,
 + * residual 2 C -- see mondrian_tsens.c), so the thresholds are conservative and
-+ * the hysteresis is wide: cap at 62 C, cap hard at 72 C, release below 55 C.
++ * the hysteresis is wide: cap at 72 C, cap hard at 84 C, release below 65 C.
++ * The SoC throttles itself at 83-86 C (measured 2026-12-07: at that temperature
++ * the panel copy and the fence wait doubled even with this loop off), so the
++ * hard cap now arrives where the hardware's own limit is instead of 12 C early,
++ * when it took a usable UI down to its lowest row.
 + *
 + * mondriantherm=0 turns the loop off and thermalthr=N moves the first threshold
 + * to N C (the second follows 10 C above, the release 7 C below), which is how
@@ -291,8 +295,8 @@ new file mode 100644
 +extern void delay(int us);
 +
 +#define MONDRIAN_THERM_HZ	2	/* samples a second */
-+#define MONDRIAN_THERM_L1	62000	/* mC: three fifths of the rows */
-+#define MONDRIAN_THERM_L2	72000	/* mC: the lowest row */
++#define MONDRIAN_THERM_L1	72000	/* mC: three fifths of the rows */
++#define MONDRIAN_THERM_L2	84000	/* mC: the lowest row */
 +#define MONDRIAN_THERM_HYST	7000	/* mC below L1 that releases */
 +#define MONDRIAN_THERM_BURN_MAX	300	/* seconds */
 +
