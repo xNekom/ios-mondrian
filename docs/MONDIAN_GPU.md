@@ -1288,8 +1288,10 @@ them has Metal. That is the path this port follows.
   128 KiB ring was refused. `0572` measures the bracket: with it the ring shows
   **no** `does not fit in the ring`, no `AegirPoster` crash and no check-in
   timeout; `AegirPoster` builds 14 pipelines, submits 12 draws, creates five
-  1440x3200 poster surfaces and the picker's Astronomy tiles show the Earth and
-  the Moon. `PridePosterExtension` died in MPSCore's `MPSAutoCache`: the ctor's
+  1440x3200 poster surfaces and the picker's Astronomy tiles show the Earth, the
+  Earth globe and the Moon. The picker's Emoji, Collections, Color and Unity
+  tiles draw as well (Unity's are bundled snapshots: no UnityPosterExtension
+  process starts for them); only Pride's two tiles stay black. `PridePosterExtension` died in MPSCore's `MPSAutoCache`: the ctor's
   `[[MPSCommandBufferImageCache alloc] initWithCommandBuffer:]` returned nil and
   the cache dereferenced it at +0x18. The bridge's every device query logged
   (`MONDRIAN DEVQ <pid> <selector> <arg> -> <answer>`) shows the init asks
