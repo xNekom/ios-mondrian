@@ -19066,6 +19066,43 @@ mondrian_install_library_hook(void)
 	unsigned i;
 
 	mondrian_xpc_lookup();
+	/*
+	 * assetsd started by launchd does not carry this dylib (the hook mask
+	 * matches Poster/SpringBoard/backboardd only), so the shared-resources
+	 * interpose above cannot help it there. Start a child from the app
+	 * that inherits DYLD_INSERT_LIBRARIES, and it does; the spawn is gated
+	 * by name so assetsd's own copy never spawns another. Switch:
+	 * /private/var/vm/mondrian-assetsd.
+	 */
+	if (access("/private/var/vm/mondrian-assetsd", F_OK) == 0 &&
+	    getprogname() != NULL &&
+	    strcmp(getprogname(), "MobileSlideShow") == 0) {
+		static int spawned;
+		posix_spawn_file_actions_t actions;
+		pid_t child = 0;
+		int rc;
+
+		if (!spawned) {
+			char *const argv[] = {
+			    "/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd",
+			    NULL,
+			};
+			extern char **environ;
+
+			spawned = 1;
+			(void)posix_spawn_file_actions_init(&actions);
+			(void)posix_spawn_file_actions_addopen(&actions,
+			    STDOUT_FILENO, "/dev/console", O_WRONLY, 0);
+			(void)posix_spawn_file_actions_addopen(&actions,
+			    STDERR_FILENO, "/dev/console", O_WRONLY, 0);
+			rc = posix_spawn(&child, argv[0], &actions, NULL, argv,
+			    environ);
+			(void)posix_spawn_file_actions_destroy(&actions);
+			mondrian_probe_fmt(
+			    "MONDRIAN ASSETSD[%d]: spawn rc %d pid %d\n",
+			    getpid(), rc, (int)child);
+		}
+	}
 
 	for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
 		Class cls = objc_getClass(classes[i]);
