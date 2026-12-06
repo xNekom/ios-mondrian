@@ -1,0 +1,116 @@
+xnu 0574: present a record once its GPU work has retired
+
+The tick waits for the GPU's fence before it copies a surface into the panel
+(mondrian_gpu_retire, a spin bounded at 100 ms). Under a page transition that
+wait measured 10-15 ms a present (ring-therm, ring-mfs6, 2026-12-07), inside the
+tick, while the panel went on holding the frame it had. Leave the record queued
+until the fence has retired: the next tick asks once, without spinning
+(mondrian_gpu_retired), and presents it then, or after two periods so a fence
+that never lands cannot freeze the glass. The cost is one period of latency; the
+copy stops paying the GPU's wait.
+
+diff --git a/bsd/dev/mondrian_gpu.c b/bsd/dev/mondrian_gpu.c
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -5757,6 +5757,27 @@
+ 	}
+ }
+ 
++/*
++ * The retire check once, without waiting: 0 when everything the compositor
++ * has submitted has retired, -1 while any of it is in flight. The display tick
++ * asks this before it copies a surface into the panel and, while the answer is
++ * no, leaves the record queued for the next tick: the panel holds the frame it
++ * has, and the tick does not spend the period in the spin below.
++ */
++int
++mondrian_gpu_retired(void)
++{
++	volatile uint32_t *view = (volatile uint32_t *)mondrian_cp_memptr_view;
++	uint32_t fence = mondrian_uc_fence;
++
++	if (view == NULL || fence == 0) {
++		return -1;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	return ((int32_t)(view[mondrian_uc_fence_word(fence)] - fence) >= 0)
++	    ? 0 : -1;
++}
++
+ int
+ mondrian_gpu_uc_wait(uint32_t fence, uint32_t timeout_ms)
+ {
+@@ -5955,6 +5976,12 @@
+ {
+ 	return -1;
+ }
++
++int
++mondrian_gpu_retired(void)
++{
++	return -1;
++}
+ 
+ int
+ mondrian_gpu_uc_wait(uint32_t fence, uint32_t timeout_ms)
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -213,6 +213,7 @@
+ extern "C" uint32_t mondrian_touch_repeat_count(void);
+ /* the GPU's fence wait: this file is C++, the driver is C */
+ extern "C" int mondrian_gpu_retire(void);
++extern "C" int mondrian_gpu_retired(void);
+ extern "C" uint32_t mondrian_touch_poll_count(void);
+ extern "C" uint32_t mondrian_touch_event_count(void);
+ extern "C" void mondrian_touch_event_gap_report(void);
+@@ -978,6 +979,8 @@
+ 	 * period away when the tick fires between the queue and the read.
+ 	 */
+ 	uint32_t      fQueueSeq[MONDRIAN_FB_QUEUE];
++	/* the tick serial each queued record was made in */
++	uint32_t      fQueueTick[MONDRIAN_FB_QUEUE];
+ 	uint32_t      fSwapSeq;
+ 	uint32_t      fPresentedSeq;
+ 	/* When in the second the empty ticks fell, and how late the swaps were. */
+@@ -1613,6 +1616,7 @@
+ 	fSecondStart = 0;
+ 	for (unsigned i = 0; i < MONDRIAN_FB_QUEUE; i++) {
+ 		fQueueSeq[i] = 0;
++		fQueueTick[i] = 0;
+ 	}
+ 	fSwapWait = NULL;
+ 	for (unsigned i = 0; i < MONDRIAN_INTF_N; i++) {
+@@ -2052,7 +2056,23 @@
+ 		}
+ 
+ 		IOLockLock(fb->fLock);
+-		have = fb->fQueueCount != 0;
++		/*
++		 * One period of grace: a record enqueued during this period is not
++		 * copied yet, and one whose GPU work has not retired waits for the
++		 * next period even when it is a tick old. The panel holds the frame
++		 * it has, which costs a period of latency and keeps the copy's
++		 * fence wait (10-15 ms under load) out of the tick; after two
++		 * periods the record is presented anyway, so a fence that never
++		 * lands cannot freeze the glass.
++		 */
++		have = false;
++		if (fb->fQueueCount != 0) {
++			uint32_t age = (uint32_t)count -
++			    fb->fQueueTick[fb->fQueueHead];
++
++			have = age >= 2 || (age >= 1 &&
++			    mondrian_gpu_retired() == 0);
++		}
+ 		if (have) {
+ 			memcpy(rec, fb->fQueue[fb->fQueueHead], sizeof(rec));
+ 			seq = fb->fQueueSeq[fb->fQueueHead];
+@@ -2787,6 +2807,7 @@
+ 
+ 	memcpy(fQueue[tail], rec, sizeof(fQueue[0]));
+ 	fQueueSeq[tail] = seq;
++	fQueueTick[tail] = (uint32_t)fVsyncCount;
+ 	fQueueCount++;
+ 	IOLockUnlock(fLock);
+ 	/*
