@@ -1,0 +1,57 @@
+gpu: copy a no-copy buffer whose pages turnip will not import
+
+backboardd counts thousands of `no-copy buffer refused` (HostMemory not
+representable) for newBufferWithBytesNoCopy, and the nil that follows is a
+missing surface or a black element (2026-12-06). Copy the bytes into a plain
+buffer and run the client deallocator when that buffer dies, which is what
+Metal promises for the no-copy form.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index aec500d..da4d615 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -892,6 +896,11 @@ static void waitForResource(id resource);
+ @property(nonatomic) NSUInteger heapOffset;
+ // A surface import's own surface object, which the runtime buffer retains until it is freed (surfaceBuffer); nullptr otherwise.
+ @property(nonatomic) IOSurfaceRef importedSurface;
++// A no-copy request whose pages the driver would not import, answered with a copy: the
++// client's deallocator still runs when this buffer dies, as it would have with the import.
++@property(nonatomic,copy) void (^copiedDeallocator)(void *, NSUInteger);
++@property(nonatomic) void *copiedPointer;
++@property(nonatomic) NSUInteger copiedLength;
+ @end
+ @interface NBTexture : NBObject
+ @property(nonatomic) NmbTexture *handle;
+@@ -925,6 +934,7 @@ static void releaseSurface(void *context,void *,uint64_t) {DetailSpan timing(7,(
+ - (void)dealloc {
+  DetailSpan timing(4,(uintptr_t)_handle);
+  nmb_buffer_release(_handle);
++ if(_copiedDeallocator){_copiedDeallocator(_copiedPointer,_copiedLength);_copiedDeallocator=nil;}
+ }
+ - (NSUInteger)length {return nmb_buffer_length(_handle);}
+ - (void *)contents {return nmb_buffer_contents(_handle);}
+@@ -4150,6 +4221,24 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+  void *context=deallocator?(__bridge_retained void *)[deallocator copy]:nullptr;
+  NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,pointer,length,options,context?releaseBlock:nullptr,context);
+  if(!handle) {
++  /*
++   * Turnip will not import these pages (HostMemory not representable; the
++   * ring counts thousands of these in backboardd), so the client used to get
++   * nil - which is a missing surface or a black element. Copy the bytes and
++   * keep the client's deallocator for when this buffer dies: the GPU never
++   * reads the client's pages, so the copy is correct for every use Metal
++   * allows a no-copy buffer to have.
++   */
++  static std::atomic<unsigned> copied;
++  NmbBuffer *copy=nmb_buffer_new(gDevice,length,options,pointer);
++  if(copy){
++   NBBuffer *buffer=[NBBuffer new];buffer.handle=copy;buffer.options=options;
++   buffer.copiedPointer=pointer;buffer.copiedLength=length;
++   if(context)buffer.copiedDeallocator=(__bridge_transfer void (^)(void *,NSUInteger))context;
++   unsigned n=copied.fetch_add(1);
++   if(n<4)NBLOG(@"native-metal: no-copy buffer copied (%llu bytes) for the refused import",(unsigned long long)length);
++   return (id<MTLBuffer>)buffer;
++  }
+   if(context)(void)(__bridge_transfer id)context;
+   NBLOG(@"native-metal: no-copy buffer refused: %@",lastError());return nil;
+  }
