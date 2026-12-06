@@ -1,0 +1,23 @@
+gpu: answer globalTraceObjectID, the key MPS caches command buffers by
+
+PridePosterExtension crashes in MPSCore's MPSAutoCache: the constructor looks
+the command buffer up in MPSCommandBufferImageCache, whose key is Metal's
+globalTraceObjectID SPI, and the bridge answered nil for it (the ring says
+`no -[NBComputeEncoder globalTraceObjectID]`), so the lookup returned nil and
+the cache dereferenced it at +0x18 (measured 2026-12-06). Answer the object's
+address: stable and unique for its lifetime, which is what the key needs.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -870,6 +870,10 @@ static void answerMissing(NSInvocation *invocation) {
+ - (void)forwardInvocation:(NSInvocation *)invocation {answerMissing(invocation);}
+ // SPI that attributes a resource's memory to another process (iPadOS 27 QuartzCore sends it for every buffer and texture). Nothing to attribute.
+ - (void)setResponsibleProcess:(int)pid {(void)pid;}
++// Metal's GPU-trace identity (MTLCommandBuffer/MTLCommandEncoder SPI), asked by MetalPerformanceShaders'
++// MPSCommandBufferImageCache as the key of its per-command-buffer cache. Answering nil made the cache
++// constructor dereference the nil key (PridePosterExtension, MPSCore MPSAutoCache, 2026-12-06).
++- (uint64_t)globalTraceObjectID {return (uint64_t)(uintptr_t)self;}
+ @end
+ 
+ // ---- resources ----
