@@ -1319,7 +1319,10 @@ them has Metal. That is the path this port follows.
   `RTLD_NEXT` and the `dlopen("libsystem_sandbox")` forms recursed and were
   removed). The caller has to be instrumented inside ModelIO's asset loader
   instead (its message is at `ModelIO.__TEXT` `0x1cfcff970` area, string at
-  `0x1cfe4057c`). Without `metal_all` the donor plug-in shows
+  `0x1cfe4057c`). ModelIO's own strings name the API it drives,
+  `loadURL:extensionToken:withReply:`: the client has to hand the AssetLoader
+  XPC a sandbox *token*, and this root's processes cannot obtain one for the
+  framework path, which is the step to instrument. Without `metal_all` the donor plug-in shows
   the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.
