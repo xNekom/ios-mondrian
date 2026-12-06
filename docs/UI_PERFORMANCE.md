@@ -79,6 +79,16 @@ fault address names the SMMU, so the copy stays. At 83.7 °C with
 hot SoC fast, so let the unit cool below 55 °C between runs and record the
 temperature with the frame rate.
 
+**0574 takes the GPU's wait out of the tick (measured 2026-12-07).** With the
+governor off and the phone at 83-86 °C, the same eight page swipes measured
+`gpuwait avg` 2.5-3.1 ms and `copy avg` 3.5-4.1 ms, against 10-15 ms and
+14.9-16.7 ms on the previous build at the same temperature; the present count
+stayed 18-21/s. The present path is no longer the frame's cap: at about 7 ms of
+copy plus fence it fits inside the 8.3 ms period, and what limits the swipe is
+the renderer's own frame. The patch queues a record until its fence has retired
+(or for two periods), so the panel shows each frame one period later; that
+latency is the price of the wait leaving the tick.
+
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
 `SBMainSwitcherControllerCoordinator`, see `docs/MONDIAN_PORT.md`) a horizontal
