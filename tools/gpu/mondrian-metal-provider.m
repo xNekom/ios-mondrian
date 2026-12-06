@@ -84,7 +84,21 @@ __attribute__((constructor))
 static void
 mondrian_metal_loaded(void)
 {
-	mondrian_metal_say("mondrian-metal: loaded into %s\n", getprogname());
+	/* The executable's own path: the poster extensions' bundles are not where
+	 * a guessed path puts them, and the ring's exec line carries the basename
+	 * only (measured 2026-12-06). */
+	{
+		char path[1024];
+		uint32_t size = sizeof(path);
+
+		if (_NSGetExecutablePath(path, &size) == 0) {
+			mondrian_metal_say("mondrian-metal: loaded into %s (%s)\n",
+			    getprogname(), path);
+		} else {
+			mondrian_metal_say("mondrian-metal: loaded into %s\n",
+			    getprogname());
+		}
+	}
 	/*
 	 * NanoUniverse loads after this image: hook its renderer's device when
 	 * dyld adds it, and name the device the poster keeps. The trigger gates

@@ -1303,11 +1303,19 @@ them has Metal. That is the path this port follows.
   opens instead of crashing. Its poster still draws nothing because ModelIO
   refuses `PridePoster.framework/particle.usdc`
   (`Unable to issue extension for path`, `Could not load asset with unknown
-  extension`): the USD file-extension UTI is not registered in this root.
-  Without `metal_all` the donor plug-in shows the device to `backboardd` alone,
-  and `PosterBoard` aborts (sig 6) when Settings asks for the wallpaper
-  previews. The hook's static wallpaper remains the fallback that keeps the
-  lock and home screens drawn.
+  extension`); the file exists and starts with `PXR-USDC`, so the failure is
+  ModelIO's `com.apple.ModelIO.AssetLoader` XPC refusing the read (sandbox
+  extension), not a missing asset. Without `metal_all` the donor plug-in shows
+  the device to `backboardd` alone, and `PosterBoard` aborts (sig 6) when
+  Settings asks for the wallpaper previews. The hook's static wallpaper remains
+  the fallback that keeps the lock and home screens drawn.
+- **A stale band appears occasionally with the Metal window server.** Two of
+  five home-screen captures after a `metal_all` boot show a 25-pixel horizontal
+  band of the wallpaper (about a third of the way down) frozen in a different
+  frame. Same args and panel; the other captures and the picker shots are
+  clean. TODO: two captures in one boot tell a real present tear from the ring's
+  panel read; until then, do not read a single torn capture as a compositor
+  fault.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,
