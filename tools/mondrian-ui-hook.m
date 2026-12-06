@@ -18731,6 +18731,33 @@ mondrian_seturl_log(id self, SEL _cmd, id url)
 	mondrian_seturl_original(self, _cmd, url);
 }
 
+static id (*mondrian_pl_init_original)(id, SEL, id, id, id);
+
+static id
+mondrian_pl_init_log(id self, SEL _cmd, id name, id bundle, id options)
+{
+	id result = mondrian_pl_init_original(self, _cmd, name, bundle, options);
+
+	mondrian_probe_fmt(
+	    "MONDRIAN PLINIT[%d]: name %s bundle %p options %p -> %p\n",
+	    getpid(), name != nil ? [[(NSObject *)name description] UTF8String] :
+	    "(nil)", bundle, options, result);
+	return result;
+}
+
+static id (*mondrian_plbundle_original)(id, SEL, id);
+
+static id
+mondrian_plbundle_log(id self, SEL _cmd, id url)
+{
+	id result = mondrian_plbundle_original(self, _cmd, url);
+
+	mondrian_probe_fmt("MONDRIAN PLBUNDLE[%d]: %s -> %p\n", getpid(),
+	    url != nil ? [[(NSObject *)url description] UTF8String] : "(nil)",
+	    result);
+	return result;
+}
+
 static void
 mondrian_install_library_hook(void)
 {
@@ -18765,6 +18792,53 @@ mondrian_install_library_hook(void)
 			    (IMP)mondrian_seturl_log);
 		}
 	}
+	{
+		Class pl = objc_getClass("PLPhotoLibrary");
+		Method init = pl != Nil ? class_getInstanceMethod(pl,
+		    sel_registerName("initWithName:libraryBundle:options:")) : NULL;
+
+		if (init != NULL) {
+			mondrian_pl_init_original = (id (*)(id, SEL, id, id, id))
+			    method_setImplementation(init, (IMP)mondrian_pl_init_log);
+		}
+	}
+	{
+		Class bc = objc_getClass("PLPhotoLibraryBundleController");
+		Method make = bc != Nil ? class_getInstanceMethod(bc,
+		    sel_registerName("newPhotoLibraryBundleWithLibraryURL:")) : NULL;
+
+		if (make != NULL) {
+			mondrian_plbundle_original = (id (*)(id, SEL, id))
+			    method_setImplementation(make, (IMP)mondrian_plbundle_log);
+		}
+	}
+}
+
+static BOOL (*mondrian_photos_allowed_original)(id, SEL);
+static BOOL (*mondrian_photos_add_allowed_original)(id, SEL);
+
+static BOOL
+mondrian_photos_allowed(id self, SEL _cmd)
+{
+	BOOL result = mondrian_photos_allowed_original != NULL ?
+	    mondrian_photos_allowed_original(self, _cmd) : NO;
+
+	mondrian_probe_fmt(
+	    "MONDRIAN PLPRIV[%d]: _photosAccessAllowed -> %d (answer 1)\n",
+	    getpid(), result ? 1 : 0);
+	return YES;
+}
+
+static BOOL
+mondrian_photos_add_allowed(id self, SEL _cmd)
+{
+	BOOL result = mondrian_photos_add_allowed_original != NULL ?
+	    mondrian_photos_add_allowed_original(self, _cmd) : NO;
+
+	mondrian_probe_fmt(
+	    "MONDRIAN PLPRIV[%d]: _photosAddAccessAllowed -> %d (answer 1)\n",
+	    getpid(), result ? 1 : 0);
+	return YES;
 }
 
 static void
@@ -18780,6 +18854,24 @@ mondrian_install_privacy_hook(void){
 	if (method != NULL) {
 		mondrian_privacy_original = (BOOL (*)(id, SEL, long long))
 		    method_setImplementation(method, (IMP)mondrian_privacy_access);
+	}
+	{
+		Class pc = objc_getClass("PLPrivacy");
+		Method allowed = pc != Nil ? class_getInstanceMethod(pc,
+		    sel_registerName("_photosAccessAllowed")) : NULL;
+		Method add = pc != Nil ? class_getInstanceMethod(pc,
+		    sel_registerName("_photosAddAccessAllowed")) : NULL;
+
+		if (allowed != NULL) {
+			mondrian_photos_allowed_original = (BOOL (*)(id, SEL))
+			    method_setImplementation(allowed,
+			    (IMP)mondrian_photos_allowed);
+		}
+		if (add != NULL) {
+			mondrian_photos_add_allowed_original = (BOOL (*)(id, SEL))
+			    method_setImplementation(add,
+			    (IMP)mondrian_photos_add_allowed);
+		}
 	}
 	if (status != NULL) {
 		mondrian_privacy_status_original =
