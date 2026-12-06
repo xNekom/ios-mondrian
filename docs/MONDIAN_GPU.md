@@ -1289,17 +1289,25 @@ them has Metal. That is the path this port follows.
   **no** `does not fit in the ring`, no `AegirPoster` crash and no check-in
   timeout; `AegirPoster` builds 14 pipelines, submits 12 draws, creates five
   1440x3200 poster surfaces and the picker's Astronomy tiles show the Earth and
-  the Moon. `PridePosterExtension` still dies in MPSCore's `MPSAutoCache`: the
-  ctor's `[[MPSCommandBufferImageCache alloc] initWithCommandBuffer:]` returns
-  nil and the cache dereferences it at +0x18. Answering the missing
-  `globalTraceObjectID` SPI (the bridge had logged
-  `no -[NBComputeEncoder globalTraceObjectID]`) removes that log but not the
-  nil, so the init refuses for another reason; the bridge now logs every device
-  query (`MONDRIAN DEVQ <pid> <selector> <arg> -> <answer>`) to name it. Without
-  `metal_all` the donor plug-in shows the device to `backboardd` alone, and
-  `PosterBoard` aborts (sig 6) when Settings asks for the wallpaper previews.
-  The hook's static wallpaper remains the fallback that keeps the lock and home
-  screens drawn.
+  the Moon. `PridePosterExtension` died in MPSCore's `MPSAutoCache`: the ctor's
+  `[[MPSCommandBufferImageCache alloc] initWithCommandBuffer:]` returned nil and
+  the cache dereferenced it at +0x18. The bridge's every device query logged
+  (`MONDRIAN DEVQ <pid> <selector> <arg> -> <answer>`) shows the init asks
+  `supportsFamily:` and friends and never the command buffer's conformance;
+  answering the missing `globalTraceObjectID` removed its log but not the nil.
+  The fix is the conformance itself: `MPSCommandBufferImageCache` returns nil for
+  a command buffer it cannot see as an `MPSCommandBuffer`, so
+  `tools/m2v/adrenometal-mps-conformance.patch` adds the MPS protocols the
+  process has loaded to `NBCommandBuffer` (methods are looked up one by one, so
+  the missing ones answer nil). With it Pride builds 3 pipelines and its editor
+  opens instead of crashing. Its poster still draws nothing because ModelIO
+  refuses `PridePoster.framework/particle.usdc`
+  (`Unable to issue extension for path`, `Could not load asset with unknown
+  extension`): the USD file-extension UTI is not registered in this root.
+  Without `metal_all` the donor plug-in shows the device to `backboardd` alone,
+  and `PosterBoard` aborts (sig 6) when Settings asks for the wallpaper
+  previews. The hook's static wallpaper remains the fallback that keeps the
+  lock and home screens drawn.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,
