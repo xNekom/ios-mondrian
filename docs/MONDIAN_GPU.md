@@ -1343,12 +1343,13 @@ them has Metal. That is the path this port follows.
   Settings asks for the wallpaper previews. The hook's static wallpaper remains
   the fallback that keeps the lock and home screens drawn.
 - **A stale band appears occasionally with the Metal window server.** Two of
-  five home-screen captures after a `metal_all` boot show a 25-pixel horizontal
-  band of the wallpaper (about a third of the way down) frozen in a different
-  frame. Same args and panel; the other captures and the picker shots are
-  clean. TODO: two captures in one boot tell a real present tear from the ring's
-  panel read; until then, do not read a single torn capture as a compositor
-  fault.
+  five home-screen captures taken right after a `metal_all` boot or a picker
+  transition show a 25-pixel horizontal band of the wallpaper (about a third of
+  the way down) frozen in a different frame. A settled home screen does not
+  reproduce it: three consecutive captures two seconds apart are clean
+  (`out/band-1..3.png`, measured 2026-12-06). Treat it as a present/transition
+  race (or the ring reading the panel mid-swap), not a steady compositor fault;
+  reproduce it by capturing while the picker closes before calling it a bug.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,
