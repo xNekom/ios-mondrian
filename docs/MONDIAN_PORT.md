@@ -399,10 +399,16 @@ error:]` answers `@48@0:8r*16@24@32^@40` (the name is a C string, then bundle,
 options and an `NSError **`). The hook installs a wrapper with exactly that
 signature and prints the returned object and the error, but the app never sends
 it in-process (installed on every launch, never called), so the caller is a peer
-(assetsd/photolibraryd) or another class. `assetsd` can be started from the hook
-(`exec assetsd`, `spawn rc 0`) but exits with status 0xf, and unguarded the hook
-it inherits makes every assetsd spawn another (EMFILE), so it must be spawned
-only from MobileSlideShow.
+(assetsd/photolibraryd) or another class. assetsd is reachable: a message to
+`com.apple.photos.service` makes launchd exec it at once (through xpcproxy),
+and the connection then reports `Connection interrupted` because assetsd dies.
+Its crash log names the reason: `Returning NULL path from
+CPSharedResourcesDirectory for uid 501`; after the unguarded spawn storm a
+second crash adds `couldn't dlopen libobjc-trampolines.dylib ... errno=24`
+(EMFILE). The hook interposes `CPSharedResourcesDirectory` to answer
+`/private/var/mobile` when it is NULL, but the next clean boot logged no such
+call and still did not exec assetsd, so the trigger and the crash both remain
+open.
 `PhotosFileProvider` and Phone still fail.
 
 ### 8. Video, HEVC and audio
