@@ -18709,6 +18709,9 @@ mondrian_library_mode_log(id self, SEL _cmd)
  */
 static void mondrian_install_pl_getters(void);
 
+static BOOL mondrian_pl_obtainable(id, SEL);
+static BOOL (*mondrian_pl_obtainable_original)(id, SEL);
+
 static void (*mondrian_seturl_original)(id, SEL, id);
 
 static void
@@ -18721,14 +18724,45 @@ mondrian_seturl_log(id self, SEL _cmd, id url)
 		current = ((id (*)(id, SEL))objc_msgSend)(self,
 		    @selector(libraryURL));
 	}
-	if (told++ < 12) {
-		mondrian_probe_fmt(
-		    "MONDRIAN LIBURL[%d]: %s current %s requested %s caller %p\n",
-		    getpid(), class_getName(object_getClass(self)),
-		    current != nil ? [[current absoluteString] UTF8String] :
-		    "(none)",
-		    url != nil ? [[url absoluteString] UTF8String] : "(none)",
-		    __builtin_return_address(0));
+static void (*mondrian_seturl_original)(id, SEL, id);	{
+		static int types_told;
+		static const char *const isel[] = {
+			"isObtainable", "_isObtainable", "isSystemPhotoLibrary",
+			"libraryURL", "managedObjectContext",
+		};
+		Class pl;
+
+		/*
+		 * Measured 2026-12-06: PLPhotoLibrary answers -managedObjectContext
+		 * (@16@0:8) but has no -isObtainable, -_isObtainable,
+		 * -isSystemPhotoLibrary or -libraryURL, and the app never calls the
+		 * class getters (+systemPhotoLibrary etc.) before the throw. The
+		 * "obtainable" gate therefore lives on PLPhotoLibraryBundle or the
+		 * managed-object context, not on this class.
+		 */
+		if (types_told++ == 0 && (pl = objc_getClass("PLPhotoLibrary"))) {
+			unsigned i;
+
+			for (i = 0; i < sizeof(isel) / sizeof(isel[0]); i++) {
+				Method m = class_getInstanceMethod(pl,
+				    sel_registerName(isel[i]));
+
+				mondrian_probe_fmt("MONDRIAN PLTYPE[%d]: -%s %s\n",
+				    getpid(), isel[i], m != NULL ?
+				    method_getTypeEncoding(m) : "(missing)");
+			}
+			{
+				Method m = class_getInstanceMethod(pl,
+				    sel_registerName("isObtainable"));
+
+				if (m != NULL) {
+					mondrian_pl_obtainable_original =
+					    (BOOL (*)(id, SEL))
+					    method_setImplementation(m,
+					    (IMP)mondrian_pl_obtainable);
+				}
+			}
+		}
 	}
 	mondrian_seturl_original(self, _cmd, url);
 }
