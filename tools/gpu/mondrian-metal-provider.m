@@ -133,6 +133,30 @@ mondrian_metal_usd_probe(void)
 			free(token);
 		}
 	}
+	/*
+	 * The same issue for a file this process writes: if that one answers a
+	 * token, the failure is the framework path; if it also answers nil, the
+	 * process cannot issue at all (no entitlement / not sandboxed).
+	 */
+	{
+		const char *writable = "/private/var/tmp/mondrian-sbx-test";
+		int wfd = open(writable, O_CREAT | O_WRONLY, 0644);
+		char *token;
+
+		if (wfd >= 0) {
+			(void)write(wfd, "1", 1);
+			close(wfd);
+		}
+		errno = 0;
+		token = issue("com.apple.app-sandbox.read", writable, 0);
+		err = errno;
+		mondrian_metal_say(
+		    "mondrian-usd: issue tmp com.apple.app-sandbox.read -> %s "
+		    "errno %d\n", token != NULL ? "ok" : "nil", err);
+		if (token != NULL) {
+			free(token);
+		}
+	}
 }
 
 /*
