@@ -3972,6 +3972,189 @@ keyboard_probe_once(void)
 }
 
 /*
+ * The app switcher, on demand. The gesture that opens it is a swipe up *and a
+ * hold*, and the ring's synthetic touch is a straight interpolation that cannot
+ * hold, so multitasking (its cards, its corruption, its lag) is reproduced from
+ * inside SpringBoard instead of by hand: rewrite
+ * /private/var/vm/mondrian-switcher with `open`. Any other content lists the
+ * classes whose name carries "Switcher" and the selector ends of the two
+ * coordinators, which is how the name is found on a build whose private API
+ * moved.
+ */
+#define MONDRIAN_SWITCHER_MARKER	"/private/var/vm/mondrian-switcher"
+
+static void
+switcher_methods(Class cls, BOOL meta, unsigned *printed)
+{
+	unsigned count = 0, i;
+	Method *list;
+
+	if (cls == Nil) {
+		return;
+	}
+	list = class_copyMethodList(meta ? object_getClass((id)cls) : cls,
+	    &count);
+	if (list == NULL) {
+		return;
+	}
+	for (i = 0; i < count && *printed < 120; i++) {
+		char line[160];
+
+		snprintf(line, sizeof(line), "MONDRIAN SWITCHER: %c%s\n",
+		    meta ? '+' : '-', sel_getName(method_getName(list[i])));
+		say(line);
+		(*printed)++;
+	}
+	free(list);
+}
+
+static void
+switcher_dump(void)
+{
+	static const char *const wanted[] = {
+		"SBMainSwitcherControllerCoordinator", "SBAppSwitcherController",
+	};
+	Class *list;
+	int count, i;
+	char line[200];
+
+	count = objc_getClassList(NULL, 0);
+	if (count <= 0) {
+		say("MONDRIAN SWITCHER: no class list\n");
+		return;
+	}
+	list = malloc((size_t)count * sizeof(Class));
+	if (list == NULL) {
+		return;
+	}
+	count = objc_getClassList(list, count);
+	for (i = 0; i < count; i++) {
+		const char *name = class_getName(list[i]);
+		Class super_cls = class_getSuperclass(list[i]);
+
+		if (name == NULL || strstr(name, "Switcher") == NULL) {
+			continue;
+		}
+		snprintf(line, sizeof(line), "MONDRIAN SWITCHER: class %s : %s\n",
+		    name, super_cls != Nil ? class_getName(super_cls) : "?");
+		say(line);
+	}
+	free(list);
+	for (i = 0; i < (int)(sizeof(wanted) / sizeof(wanted[0])); i++) {
+		Class cls = objc_getClass(wanted[i]);
+		unsigned printed = 0;
+
+		if (cls == Nil) {
+			snprintf(line, sizeof(line),
+			    "MONDRIAN SWITCHER: %s missing\n", wanted[i]);
+			say(line);
+			continue;
+		}
+		snprintf(line, sizeof(line), "MONDRIAN SWITCHER: %s methods\n",
+		    wanted[i]);
+		say(line);
+		switcher_methods(cls, NO, &printed);
+		switcher_methods(cls, YES, &printed);
+	}
+}
+
+static void
+switcher_open(void)
+{
+	static const char *const classes[] = {
+		"SBMainSwitcherControllerCoordinator", "SBAppSwitcherController",
+		"SBSwitcherController",
+	};
+	/*
+	 * Only zero-argument ends: `activateSwitcherFromSource:` and friends take
+	 * an argument that a wrong guess would pass as garbage to SpringBoard.
+	 */
+	static const char *const ends[] = {
+		"toggleSwitcherNoninteractively", "toggleSwitcher",
+		"_toggleSwitcher", "dismissSwitcherNoninteractively",
+	};
+	char line[200];
+	unsigned i, j;
+
+	for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
+		Class cls = objc_getClass(classes[i]);
+		id shared;
+		SEL shared_sel = sel_registerName("sharedInstance");
+
+		if (cls == Nil) {
+			continue;
+		}
+		if (![(id)cls respondsToSelector:shared_sel]) {
+			continue;
+		}
+		shared = ((id (*)(id, SEL))objc_msgSend)((id)cls, shared_sel);
+		if (shared == nil) {
+			snprintf(line, sizeof(line),
+			    "MONDRIAN SWITCHER: %s sharedInstance nil\n",
+			    classes[i]);
+			say(line);
+			continue;
+		}
+		for (j = 0; j < sizeof(ends) / sizeof(ends[0]); j++) {
+			SEL sel = sel_registerName(ends[j]);
+
+			if (![shared respondsToSelector:sel]) {
+				continue;
+			}
+			snprintf(line, sizeof(line),
+			    "MONDRIAN SWITCHER: %s -%s fired\n", classes[i],
+			    ends[j]);
+			say(line);
+			((void (*)(id, SEL))objc_msgSend)(shared, sel);
+			return;
+		}
+	}
+	say("MONDRIAN SWITCHER: no selector answered; dump follows\n");
+	switcher_dump();
+}
+
+static void
+switcher_probe_once(void)
+{
+	static long long seen;
+	struct stat st;
+	long long now;
+
+	if (__builtin_strcmp(getprogname(), "SpringBoard") != 0 ||
+	    stat(MONDRIAN_SWITCHER_MARKER, &st) != 0) {
+		return;
+	}
+	now = (long long)st.st_mtimespec.tv_sec * 1000000000LL +
+	    (long long)st.st_mtimespec.tv_nsec;
+	if (now == seen) {
+		return;
+	}
+	seen = now;
+	say("MONDRIAN SWITCHER: marker\n");
+	/*
+	 * The marker is read on the main queue, where the call runs: a block
+	 * cannot capture a C array, and reading a 16-byte file there costs
+	 * nothing next to starting the animation.
+	 */
+	dispatch_async(dispatch_get_main_queue(), ^{
+		char cmd[16] = { 0 };
+		int fd = open(MONDRIAN_SWITCHER_MARKER, O_RDONLY);
+
+		if (fd >= 0) {
+			ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+
+			(void)n;
+			close(fd);
+		}
+		if (strncmp(cmd, "open", 4) == 0) {
+			switcher_open();
+		} else {
+			switcher_dump();
+		}
+	});
+}
+
+/*
  * The heartbeat stops after a minute; a test can be uploaded at any time, so
  * the run file gets a watcher of its own that never stops asking. It costs one
  * open() every two seconds and says nothing unless it has something to run.
@@ -3994,6 +4177,7 @@ run_watcher(void *unused)
 		bluetooth_open_pane();
 		keyboard_probe_once();
 		proc_probe_once();
+		switcher_probe_once();
 	}
 	return NULL;
 }
