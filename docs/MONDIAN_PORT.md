@@ -316,9 +316,12 @@ kernel log and clears the boot splash. CoreAnimation needs
 `TimingElements`/`ColorElements` and an `IOAcceleratorES` service (`0114`);
 `0351` stops the console at the first swap (`0115`), the dylib forces activation.
 
-120 Hz is reached; a list scroll shows 113-118 fps and the home screen 81-87
-(`docs/UI_PERFORMANCE.md`). `mfs=4` (`0410`) scans out and measures *slower*
-(68-71), so the copy stays the default.
+120 Hz is reached; a Settings list scroll shows 113-118 fps and the home screen
+58-63 under the m2v CoreAnimation path (81-87 before it, through the GL blob).
+`docs/UI_PERFORMANCE.md` has the frame breakdown and the measurement that makes
+the compositor's own frame, not the panel copy, the limit of the home screen.
+`mfs=4` (`0410`) scans out and measures *slower* (68-71), so the copy stays the
+default.
 `0302`/`0303` blank the panel on the power key and idle sleep, `0342` switches
 it off with DCS `0x28`: iOS stops presenting when it sleeps, so a key or touch
 un-blanks and the tick sends `0x29`. The fallback timer (`mondrianfb_blank`) is

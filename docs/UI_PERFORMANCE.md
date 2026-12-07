@@ -160,6 +160,22 @@ later, which is the same direction the GL path measured (86 → 74-79 fps). What
 the present needs for 120 is the frame's submit plus GPU work inside one
 period, so the record is retired before the tick that follows its swap.
 
+**The copy path's swap never blocks, so the panel follows the compositor
+(measured 2026-12-07).** The swap wait (`fSwapWait`) is armed only for the direct
+scanout (`mondrian_fb_scan >= 4`); with the copy, `swap()` queues the record and
+returns. In the best second of the sixteen swipes the panel presented **62**
+frames with `copy avg 2336 us` and `gpuwait avg 933 us`, and `tick 57 63` says
+57 of the 120 ticks had no record at all; the next seconds read 41-51 presents
+with the copy paying the GPU's drain (6.7-7.6 ms) and the wait 5.4-6.2 ms. The
+tick is not what limits that rate: the records are missing, and the compositor
+produces 50-62 frames a second. Presenting a record as soon as its own fence had
+retired was measured against that and came out worse (`copy 5.2-6.5 ms`,
+`present` 43-45), because the copy then runs inside the next frame's GPU work
+instead of after it. `mondrianmetalca=0` (backboardd composites through the GL
+blob) is not a fallback either: it drops the panel to 7-8 presents a second
+(`out/cycle-glca`). The m2v CoreAnimation path is the compositor that works, and
+its own frame is what has to come down before the panel can pass 60.
+
 **The same-ring syncobj waits were serializing the submits (measured
 2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every
 `MSM_SUBMIT_SYNCOBJ_IN` point before it handed a batch to the kernel; with one
@@ -169,11 +185,11 @@ the scheduler's thread behind the previous frame's GPU work. Removing it
 (10.7 → 2.9-3.5 ms on the steady commits) and the UI stayed correct, but the
 frame period did not move: the tick's copy plus its fence wait (~10 ms) still
 spans more than the 8.3 ms period, so the presents land on every other tick and
-the glass sits at 60. The 120 path is the present: direct scanout (`mfs`) would
-take the copy out, and its SMMU bank faults at boot on a display DMA read of
-`0x01080204` (`fsr 0x400`, `far` low word) before any scan frame - the next
-thing to decode, with the 0407 AP fix for the other DMA address as the
-precedent.
+the glass sits at 60. The 120 path is a present that fits the period *and* a
+compositor that fills it: direct scanout (`mfs`) takes the copy out, and its
+SMMU bank faults at boot on a display DMA read of `0x01080204` (`fsr 0x400`,
+`far` low word) before any scan frame - the next thing to decode, with the 0407
+AP fix for the other DMA address as the precedent.
 
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
