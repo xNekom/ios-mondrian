@@ -110,17 +110,20 @@ client's submit, not the scene.
 **The submit's cost is the kernel writing back every mapped buffer.** The
 kernel logs it: `MondrianGPU: wrote back 25 of 27 buffers (131792 KiB), held 2
 back (18544 KiB), 4635 us` — 132 MB of cache clean in one submission, 2.5-20 ms,
-and a frame makes two or three of them. Without `gpusyncwrites=1` a *mapped*
-buffer counts as CPU-written, and this runtime maps everything. The argument
-that trusts the client's `MSM_SUBMIT_BO_CPU_WRITE` announcement was tried
-(2026-12-07): the runtime announces the big surfaces (216 MB, 19 ms) in some
-submissions and leaves others unannounced, and the glass then shows a black
-panel with garbage rows (`out/syncw.png`) — the announcement is not
-trustworthy for this client, exactly the stale-dword failure the kernel's own
-comment warns about. The writeback shrinks only when the client tracks what the
-CPU actually wrote per resource; the runtime marking shared resources whole is
-what keeps it at 132 MB, and "mapped means written" stays the safe default
-until that changes.
+and a frame makes two or three of them. The per-buffer log (`gpusynclog=1`,
+measured 2026-12-07) names the source: every buffer of the fourth submission is
+`mapped 1 wrote 0 stream 0` (two are `stream 1`), and the bulk is **three
+64 MiB buffers** (the runtime's memory pools) plus the 18 MB surfaces, so this
+is not the client's announcement and not a command stream: it is "mapped means
+written" flushing the pools whole on every submission. The argument that trusts
+the client's `MSM_SUBMIT_BO_CPU_WRITE` announcement was tried the same day: the
+runtime announces some big surfaces (216 MB, 19 ms) and not others, and the
+glass then shows a black panel with garbage rows (`out/syncw.png`) — the
+announcement is not trustworthy for this client, exactly the stale-dword
+failure the kernel's own comment warns about. The writeback shrinks only when
+the runtime's CPU writes into those pools go through an announced path
+(per-buffer `CPU_WRITE` or a flush the driver can see); until then "mapped means
+written" is the safe default and the submit keeps costing 4-20 ms.
 
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
