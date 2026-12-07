@@ -268,7 +268,14 @@ glass to iOS's own wallpaper, which is correct. The m2v caches are the second tr
 runtime is misread by the other (black wallpaper and partial icons until the cache was
 cleared), and clearing *all* of them leaves the image paths drawing wrong until a good
 cache exists again. Treat the cache as part of the product: separate it by build
-identity, and do not clear it to switch stacks.
+identity, and do not clear it to switch stacks. A third one turned up while
+recovering: with both stacks having run, the compositor's large surfaces came out
+*sheared* - diagonal bands over the wallpaper, the icons and the dock - and it
+survives reboots with the known-good bundle, runtime and Turnip re-pushed. The panel
+copy reads each surface with its `s->bytesPerRow` (the log's `1440x3200 bpr 5888`),
+so a surface whose real pitch differs is copied one stride per row and the image
+shears; the recovery is a redeploy of the built root (the userspace that shipped the
+matching bundle, runtime and caches), not another push.
 
 **The newer stack builds, runs and fuses the idle frame (measured 2026-12-07).** The
 donor's stack - `UniXNU/metal2vulkan@87a869f` with AdrenoMetal@main's fifteen bridge
