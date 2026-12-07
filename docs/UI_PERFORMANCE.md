@@ -285,9 +285,14 @@ iOS 16.5 SDK once `tools/m2v/ios16-compat.h` adds `MTLTextureUsageShaderAtomic` 
 and the iOS 18 math enums (Safe 0, Relaxed 1, Fast 2; Fast 0, Precise 1), and the
 dylib (frontend + bridge + `mondrian-metal-provider.m`) links. On the phone it opens
 the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
-ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, so pass fusion merges
-that chain; the *page swipe* frames still read `rp14` and present 44-58 a second,
-so the passes that cost the frame are not the ones the fusion takes. The shared
+ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
+frames still read `rp14` and present 44-58 a second - so the passes that cost the
+frame are not the ones the fusion takes, and the idle difference may be the content
+(one encoder) rather than a fused chain. The instrument that distinguishes them is
+the runtime's PF execution report (`fused_pairs`, `deferred_parks`,
+`deferred_flushes`), which the frontend writes to
+`/private/var/tmp/NativeAdrenoMetal.trace` only with `SHENG_PHASE1_OBS` set; this
+port's provider does not set it yet, and `usb-ring.py rf` can read the file back. The shared
 shader cache at `/private/var/tmp/m2v` is a trap of its own: an entry written by one
 runtime is misread by the other - the new stack drew a black wallpaper and partial
 icons until the cache was cleared, and after rolling back the old stack did too;

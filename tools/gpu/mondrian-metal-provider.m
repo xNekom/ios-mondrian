@@ -736,6 +736,17 @@ mondrian_metal_make(void)
 	if (access("/private/var/vm/mondrian-nopassfusion", F_OK) != 0) {
 		setenv("METAL2VULKAN_PASS_FUSION", "1", 1);
 	}
+	/*
+	 * The runtime's PF report - fused pairs, deferred parks and flushes - is
+	 * what says whether a render chain is refused at the defer (its end
+	 * conditions) or at the fuse (the next encoder's begin conditions). The
+	 * frontend writes it to /private/var/tmp/NativeAdrenoMetal.trace and only
+	 * when it sees SHENG_PHASE1_OBS; a trigger file arms it for one boot
+	 * because the diagnostics cost frames.
+	 */
+	if (access("/private/var/vm/mondrian-phase1", F_OK) == 0) {
+		setenv("SHENG_PHASE1_OBS", "1", 1);
+	}
 	mondrian_metal_device = nil;
 	mondrian_metal_say("mondrian-metal: device open for %s\n", getprogname());
 	mondrian_metal_device = native_bridge_metal_open(TURNIP, CACHE, 0, mondrian_metal_missing);
