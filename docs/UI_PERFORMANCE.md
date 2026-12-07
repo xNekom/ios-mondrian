@@ -351,6 +351,12 @@ refusal's shape changed with it, which proves the code ran: `downsample_4_frag_l
 now stops at a `select_param` refusal and CoreAnimation's `fixed_frag_lph_cpf` at
 a pipeline-state `Format` refusal (`RenderPipeline at Color(0)`), with backboardd
 still aborting. The next sites to take are those two, then the in-shader blend.
+The pipeline-state one is identified in the source: `reads_alpha_to_coverage`
+(`pipeline/link/graphics.rs`) refuses an extended-range attachment 0 when the
+pipeline enables alpha-to-coverage, which is exactly the `fixed_frag_lph_cpf`
+descriptor's `c0=550` variant (the same function builds for BGRA8, R8, RG8,
+BGRA4 and RGBA16Float with `ok=1`). The `downsample` one is a remaining
+`select_param` path, to name before the next boot.
 So the newest stack is parked: the phone
 runs the older one again, and the work list is (1) the extended-range fetch by
 its codes with the rounding note, (2) the fusion counters, (3) the display's
@@ -1971,6 +1977,17 @@ image) and back on with `0x29` from the tick, so the wake needs no frame.
 
 ## Measurement traps
 
+- **The refusal's tail never reaches the ring.** The plug-in's stderr capture
+  prints a long line in `fgets` chunks of 399 bytes and logs only chunks that are
+  among the first 40 or contain `metal2vulkan:`; a runtime refusal's `symbol:` sits
+  past the first chunk and is silently dropped. The journal that would hold it is
+  written under the cache directory (`/private/var/db/m2v` or
+  `/private/var/tmp/m2v`) when the render server's trace directory is not
+  writable, and the stale file at
+  `/private/var/tmp/NativeAdrenoMetal.trace/pipelines-57.log` is *not* this boot's
+  (it is appended across boots, and with the sandbox refusing the write it never
+  changes). Read a refusal's symbol by making the frontend print it in 100-byte
+  chunks, not by pulling that path.
 - **The render server's pipeline journal is not per boot.** Its path is
   `/private/var/tmp/NativeAdrenoMetal.trace/pipelines-<pid>.log`; the frontend
   unlinks it only when the trace directory is *not* writable, and in the render
