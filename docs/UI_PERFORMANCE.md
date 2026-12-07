@@ -203,6 +203,28 @@ in the loaded Turnip), and summarizing `frames.trace` needs a hook change, which
 every boot wrote `-> 30`). A hook iteration therefore starts with a root the
 kernel can write, not with a push.
 
+**The passes are screen-size loads of the canvas (measured 2026-12-07).** The
+runtime's `DF` rows name them: every pass is `p80 s80` (BGRA8 target and
+pipeline), and the largest group is `p80 s80 l1 SB` - a screen-size target with
+`loadAction` LOAD over an IOSurface - 93503 of them against 28654 `l2` clears on
+offscreen targets and 8355 `l1` loads off-surface. The compositor therefore
+loads the canvas it draws over once per window or layer pass, and that is the
+20-25 Mpix of target area a frame pays for. Cutting it means fewer screen-size
+passes per frame, or a pass that can start from `dontCare` because it covers the
+canvas opaquely; it is not the panel, the copy or the submit.
+
+**A lock-screen cycle can leave a stale layer in the next composite.** After a
+boot that landed on the lock screen and the hook unlocked it, Settings drew with
+diagonal fragments of the lock screen's wallpaper over it
+(`out/stab-settings.png`), while the home screen after the next press was clean
+(`out/stab-home.png`): the artefact is in the compositor's surface during that
+transition, not in the panel or the copy, and it is the same family as the
+wallpaper/icon surfaces the compositor invalidates. On the product image at
+60 fps the UI stayed usable throughout: the ring's `crash 5` is the session's
+own `respring` (which kills `backboardd` on purpose, `kill 57 -> 0`) plus four
+`driverkitd` starts that abort harmlessly, not the compositor failing on its
+own.
+
 **The same-ring syncobj waits were serializing the submits (measured
 2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every
 `MSM_SUBMIT_SYNCOBJ_IN` point before it handed a batch to the kernel; with one
