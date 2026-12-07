@@ -1,4 +1,4 @@
-xnu 0576: exempt large mapped buffers from the submit's writeback by default
+xnu 0575: exempt large mapped buffers from the submit's writeback by default
 
 The submit writes back every mapped buffer unless `gpusyncmapmax` says
 otherwise, and this runtime maps its pools, so a submission paid 132 MiB of
