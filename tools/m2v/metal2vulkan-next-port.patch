@@ -7995,10 +7995,20 @@ index f228f68e6..eb5b46b9d 100644
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
-index c70038d61..3bc715ad4 100644
+index c70038d61..07881e41b 100644
 --- a/crates/metal2vulkan/src/lower/fragment/color.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/color.rs
-@@ -155,9 +155,10 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+@@ -147,7 +147,8 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+     // A word attachment's input reads the word: the input attachment form, whose attachment is the
+     // word itself, decodes none.
+     if cx.inputs.word_colors.contains_key(&color) {
+-        let refused = Unsupported::not_implemented(Feature::Format);
++        let refused = Unsupported::not_implemented(Feature::Format)
++            .naming(crate::error::DiagName::new("select:word"));
+         return Err(refused.at_attachment(Attachment::Color(color)).into());
+     }
+     // A fetch of a bfloat attachment is unmeasured (its draws are built; what a fetch reads of the
+@@ -155,9 +156,10 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
      if extended.is_some_and(|e| e.form.bfloat()) {
          return Err(Unsupported::not_implemented(Feature::Format).into());
      }
@@ -8012,7 +8022,7 @@ index c70038d61..3bc715ad4 100644
      if extended.is_some_and(|e| super::fetch::codes_round_the_tile(e.form)) {
          if !form.is_float() {
              return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
-@@ -165,8 +166,7 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+@@ -165,8 +167,7 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
                  metal: MetalAnswer::NilWithError,
              }));
          }
@@ -8022,7 +8032,7 @@ index c70038d61..3bc715ad4 100644
      }
      let input = ColorInput {
          param: b.param,
-@@ -183,10 +183,6 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+@@ -183,16 +184,13 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
      // a view of the attachment's own texels, so an extended-range attachment's view holds no raw
      // codes to decode there.
      let textured = crate::lower::access::identity(cx.profile);
@@ -8033,7 +8043,15 @@ index c70038d61..3bc715ad4 100644
      // The input attachment of an image holding Metal's channels rotated (`ARGB8Unorm` in
      // `R8G8B8A8_UNORM`) reads them in the image's order: a color input of one is not modelled.
      // One holding Metal's alpha in red is read as Metal's alpha (`ColorInput::alpha_red`).
-@@ -273,6 +269,9 @@ fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass
+     if cx.inputs.rotated_colors.contains(&color) && !cx.inputs.alpha_in_red_colors.contains(&color)
+     {
+-        let refused = Unsupported::not_implemented(Feature::Format);
++        let refused = Unsupported::not_implemented(Feature::Format)
++            .naming(crate::error::DiagName::new("select:rotated"));
+         return Err(refused.at_attachment(Attachment::Color(color)).into());
+     }
+     // Two reads of one attachment must agree on its numeric class (one image declaration).
+@@ -273,6 +271,9 @@ fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass
          form.is_float(),
          cx.inputs.signed_color_attachments.contains(&color),
      ) {
@@ -8043,6 +8061,41 @@ index c70038d61..3bc715ad4 100644
          (true, _) => SampledType::Float,
          (false, true) => SampledType::Sint,
          (false, false) => SampledType::Uint,
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+index 855207def..8d4b61672 100644
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -1587,9 +1587,17 @@ pub fn vk_format(
+     }
+     if alternatives.is_empty() {
+         // No candidate is valid for these usages on any device (e.g. an `A8Unorm` attachment).
+-        return Err(Unsupported::not_implemented(Feature::Format).into());
++        return Err(Unsupported::not_implemented(Feature::Format)
++            .naming(crate::error::DiagName::new(format!(
++                "format:no-candidate {pf:?} {usages:?}"
++            )))
++            .into());
+     }
+-    Err(Unsupported::needs_any_of(Feature::Format, alternatives).into())
++    Err(Unsupported::needs_any_of(Feature::Format, alternatives)
++        .naming(crate::error::DiagName::new(format!(
++            "format:needs-any-of {pf:?} {usages:?}"
++        )))
++        .into())
+ }
+ 
+ /// What `profile` lacks to make an image view whose component mapping is `components`:
+@@ -1632,7 +1640,9 @@ fn exposure_gap(format: vk::Format, profile: &DeviceProfile) -> Option<Capabilit
+ fn candidates(pf: PixelFormat) -> Result<(vk::ImageAspectFlags, &'static [Candidate]), Error> {
+     match repr(pf) {
+         Repr::Candidates(aspects, candidates) => Ok((*aspects, candidates)),
+-        Repr::NotImplemented => Err(Unsupported::not_implemented(Feature::Format).into()),
++        Repr::NotImplemented => Err(Unsupported::not_implemented(Feature::Format)
++            .naming(crate::error::DiagName::new(format!("format:repr {pf:?}")))
++            .into()),
+         Repr::NotAFormat => Err(Error::InvalidDescriptor(
+             DescriptorError::PlaceholderEnumValue {
+                 ty: PixelFormat::METAL_NAME,
 diff --git a/crates/metal2vulkan/src/pipeline/artifact.rs b/crates/metal2vulkan/src/pipeline/artifact.rs
 index 754d210fb..67bf77202 100644
 --- a/crates/metal2vulkan/src/pipeline/artifact.rs
@@ -8083,7 +8136,7 @@ index 48083ad73..f4b859372 100644
  /// Set 1 under the identity domains: the same layout for every pipeline, so the consumer binds one
  /// set for every command. Binding 0 is the sampled-image array and binding 1 the storage-image
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index af57b35a7..9965ca05c 100644
+index af57b35a7..f8d802c10 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
 @@ -434,7 +434,17 @@ pub fn graphics_state(
@@ -8105,6 +8158,30 @@ index af57b35a7..9965ca05c 100644
                      // A blend into a two-plane YCbCr `_sRGB` twin a pass renders is not measured
                      // (`metal::format::ycbcr_renders`): whether Metal's tile blends the texels'
                      // linear values or their encoding.
+@@ -493,11 +503,21 @@ pub fn graphics_state(
+                             Some(RotatedBlend::Synthesized(..)) | None => None,
+                         },
+                     };
+-                    let mapping = vk_format(a.pixel_format, &usages, p)?;
++                    let mapping = vk_format(a.pixel_format, &usages, p).map_err(|e| match e {
++                        Error::Unsupported(u) => Error::Unsupported(u.naming(
++                            crate::error::DiagName::new(format!(
++                                "link:state {:?} {usages:?}",
++                                a.pixel_format
++                            )),
++                        )),
++                        e => e,
++                    })?;
+                     // The format holds Metal's alpha in red for these usages exactly where the
+                     // function wrote it there (`alpha_in_red`, of the attachment usage alone).
+                     if (mapping.emulation == FormatEmulation::AlphaInRed) != alpha_red {
+-                        return Err(Unsupported::not_implemented(Feature::Format).into());
++                        return Err(Unsupported::not_implemented(Feature::Format)
++                            .naming(crate::error::DiagName::new("link:alpha-red"))
++                            .into());
+                     }
+                     let format = mapping.format;
+                     Ok(ColorAttachmentState {
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
 index 39d866106..be3a1e303 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
