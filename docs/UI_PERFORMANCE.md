@@ -176,6 +176,22 @@ blob) is not a fallback either: it drops the panel to 7-8 presents a second
 (`out/cycle-glca`). The m2v CoreAnimation path is the compositor that works, and
 its own frame is what has to come down before the panel can pass 60.
 
+**That frame is nine canvas-sized passes, and its cost is DRAM (measured
+2026-12-07).** The runtime's `K` rows give the compositor's frame whole:
+`K22041 t=11166.597s rp9 dr71 kpx14193 cs0 bl0 ctc=22844us` - nine render
+passes, 71 draws, 14.2 Mpix and 22.8 ms from commit to the completion callback -
+while consecutive `K` rows are 13 ms apart, so the compositor moves a frame
+every 13 ms and the queue, not the submit, is what saturates. `scheduled` (`E`
+rows, the `vkQueueSubmit` itself) is 0.3-1.4 ms, so the frame is the GPU's
+execution. 14.2 Mpix in 22.8 ms is 0.62 Gpix/s, a fifth of the Adreno 730's
+fill, and the arithmetic that matches it is the attachment rather than the
+raster: nine passes over the 1440x3200 canvas load and store it whole, 9 x 2 x
+18.4 MB = 331 MB a frame at 14 GB/s. The same numbers explain the Settings list,
+the content that reads 113-118: one pass, 14.2 -> 4.5 Mpix, 8.5 ms. 120 on the
+home screen is therefore the compositor's pass structure - those nine
+canvas-wide load/stores have to become one, or stop going through DRAM - not the
+panel, the copy, the submit or the fence.
+
 **The same-ring syncobj waits were serializing the submits (measured
 2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every
 `MSM_SUBMIT_SYNCOBJ_IN` point before it handed a batch to the kernel; with one
@@ -332,9 +348,20 @@ and they stay in the ring after the gesture).
 
 `MONDRIAN FB: fps` prints once a second and `mondrian-gl: frame` every 20th
 frame (and the first 40), both steered by boot args (`mondrianfb_fps=1`,
-`glframes=1`). `gpustat` adds `gpuacct` (submissions, fence waits and their
-time, doorbell to fence against the wall clock) and `gpuperf` moves the GPU's
-perf index at run time.
+`glframes=1`). `gpuperf` moves the GPU's perf index at run time. `gpustat` is
+listed by `tools/usb-ring.py` but nothing handles it, so it answers with its own
+name and no counters.
+
+The m2v CA bundle's `telemetry` rows decode as follows (the definitions are in
+AdrenoMetal's `NativeBridgeMetalFrontend.mm`): `FA` bins frames by interval
+(<11, <16.7, <33, <200 ms) and averages that bin's `pg` (the previous buffer's
+commit-to-callback), `enc` (this buffer's creation-to-commit), `res` (the rest,
+negative when the two overlapped), `kpx` (the earlier buffer's thousands of
+pixels) and `hv` (how many were over 30 Mpix); `K` is one command buffer - `rp`
+render passes, `dr` draws, `kpx` thousands of pixels, `cs` dispatches, `bl`
+blits, `ctc` commit-to-callback - with `E` giving its `age` and `scheduled`;
+`J` counts the scheduler's waits and `V` the vkpipe. The `K` and `E` rows are
+what separates a slow submit from a slow GPU.
 
 Measured 2026-11-24 at the panel's own 120 Hz, eight flicks in one boot each
 (`MONDRIAN FB: fps`; `tick` is how many swap records each tick found):
