@@ -300,7 +300,13 @@ device reports them** instead of requiring them: without calibrated timestamps t
 GPU times are not placed on the host clock (a precision note, the old stack's
 `uncalibrated-gpu-times` degradation), and without 8-bit storage the translator
 refuses only the functions whose buffers hold `char`/`uchar`, so the compositor's
-shaders still build. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
+shaders still build. A third one followed the first two: the floor also asked for
+a memory type `HOST_VISIBLE | HOST_COHERENT | HOST_CACHED` for Shared storage, and
+kgsl maps host memory write-combined, with no cached type at all (its types carry
+`HOST_VISIBLE | HOST_COHERENT`, `DEVICE_LOCAL`, or both). The port takes the
+coherent type without the cache: every Metal operation still runs, and only the
+host's readback speed differs (a known gap, not a refusal). That three-item list
+is what a strict floor costs on silicon the driver does not fully describe. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
 ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
 frames still read `rp14` and present 44-58 a second - so the passes that cost the
 frame are not the ones the fusion takes, and the idle difference may be the content
