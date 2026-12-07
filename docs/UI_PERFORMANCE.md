@@ -89,6 +89,24 @@ the renderer's own frame. The patch queues a record until its fence has retired
 (or for two periods), so the panel shows each frame one period later; that
 latency is the price of the wait leaving the tick.
 
+**A frame is submitted 20-50 ms after it is committed (measured 2026-12-07).**
+The runtime's per-frame rows (`K`/`E`/`FA`, printed by the CA plug-in's
+telemetry) put the encode at 0.2-2.7 ms, the GPU work at 2-5 ms (`gpuacct`),
+and `scheduled` — commit to the runtime's `Scheduled` transition, which is the
+time the scheduler's `vkQueueSubmit` takes — at **20-49 ms**, with 1 or with 14
+render passes. `FA` bin 3 (frames at 33 ms or more) reads `I` 44-48 ms, `pg`
+45-54 ms (the previous frame's commit-to-complete), `enc` 3-4 ms. Hiding the
+wallpaper (`mondrianwallpaper=1`) takes a transition frame from 14 passes /
+19.5 Mpx to **1 pass / 9 draws / 4.5 Mpx** and the fps does not move (13-20), so
+the passes, the blur and the overdraw are not the limit. Turnip
+(`msm_queue_submit`, Mesa 25.0.7) makes one `DRM_MSM_GEM_SUBMIT` ioctl per
+`VkSubmitInfo`; it does not merge the runtime's submit infos, so the runtime's
+grouped path (`CompletionPolicy::Grouped`, gated on a measured driver fact)
+cannot cut the kernel submissions. The original frame breakdown is in
+`out/ring-k.txt` (14 passes) and `out/ring-nowp.txt` (1 pass); the next
+instrument is the submit ioctl itself, one timestamp around the GPU user
+client's submit, not the scene.
+
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
 `SBMainSwitcherControllerCoordinator`, see `docs/MONDIAN_PORT.md`) a horizontal
