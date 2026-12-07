@@ -310,7 +310,14 @@ past the floor and the frontend refused it with `native-metal: unexpected
 _MTLDevice ABI`: it holds `_MTLDevice`'s instance size to 536 bytes, iPadOS 17's,
 and iOS 16.5's differs. The subclass adds no ivars and reads none of the base's,
 so the size is not a contract; the old frontend already carries that relaxation
-for iOS 16.5 and the new one now does too. That list is what a strict floor and a
+for iOS 16.5 and the new one now does too. The next refusal was a crash, not a
+message: CoreAnimation's iOS 16 pipeline library builder asks
+`-[NBLibrary newFunctionWithName:constantValues:functionCache:error:]`, the newer
+frontend did not implement it, the missing-selector hook answered nil, and
+backboardd and SpringBoard aborted (SIGABRT) right after the log line
+`no -[NBLibrary newFunctionWithName:constantValues:functionCache:error:]`. The
+old frontend's answer is the fix: ignore the function cache, which holds nothing
+of this device, and answer from the library. That list is what a strict floor and a
 newer frontend cost on an older OS and on silicon the driver does not fully
 describe. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
 ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
