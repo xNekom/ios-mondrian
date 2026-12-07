@@ -356,7 +356,20 @@ The pipeline-state one is identified in the source: `reads_alpha_to_coverage`
 pipeline enables alpha-to-coverage, which is exactly the `fixed_frag_lph_cpf`
 descriptor's `c0=550` variant (the same function builds for BGRA8, R8, RG8,
 BGRA4 and RGBA16Float with `ok=1`). The `downsample` one is a remaining
-`select_param` path, to name before the next boot.
+`select_param` path, to name before the next boot. Both remaining refusals are
+the same root: the newer translator has no model for coverage or a blend over an
+extended-range attachment (`reads_alpha_to_coverage` refuses the coverage; the
+write-side lowering refuses the blend), and the older translator's answers are
+the 2,576-line `lower/arith/extended_range/blend.rs` plus the coverage it
+derives. **A cheaper lead is on record:** the old stack's CA built `A2Xghfc`
+variants with `BGRA8`/`R8`/`RG16Float` attachments (`ok=1` rows in the stale
+journal), while the new bundle builds `A2Xhf` ones with `RGB10A8_2P_XR10` and
+fetches. `tools/gpu/build-ca-bundle.sh` *rewrites* the chosen CoreAnimation
+variant from `Xghfc` to `Xhf` (it was written for the old translator, which
+refused the raster-order-group pipelines). Trying the new stack with that
+rewrite removed - CA's own `Xghfc` selection - is the next measurement before
+committing to the blend port: if CA then asks for the SDR pipelines, neither
+extended-range refusal is reached.
 So the newest stack is parked: the phone
 runs the older one again, and the work list is (1) the extended-range fetch by
 its codes with the rounding note, (2) the fusion counters, (3) the display's
