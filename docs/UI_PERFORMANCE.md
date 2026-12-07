@@ -356,23 +356,22 @@ The pipeline-state one is identified in the source: `reads_alpha_to_coverage`
 pipeline enables alpha-to-coverage, which is exactly the `fixed_frag_lph_cpf`
 descriptor's `c0=550` variant (the same function builds for BGRA8, R8, RG8,
 BGRA4 and RGBA16Float with `ok=1`). The `downsample` one is a remaining
-`select_param` path, to name before the next boot. Both remaining refusals are
-the same root: the newer translator has no model for coverage or a blend over an
-extended-range attachment (`reads_alpha_to_coverage` refuses the coverage; the
-write-side lowering refuses the blend), and the older translator's answers are
-the 2,576-line `lower/arith/extended_range/blend.rs` plus the coverage it
-derives. **A cheaper lead is on record:** the old stack's CA built `A2Xghfc`
-variants with `BGRA8`/`R8`/`RG16Float` attachments (`ok=1` rows in the stale
-journal), while the new bundle builds `A2Xhf` ones with `RGB10A8_2P_XR10` and
-fetches. `tools/gpu/build-ca-bundle.sh` *rewrites* the chosen CoreAnimation
-variant from `Xghfc` to `Xhf` (it was written for the old translator, which
-refused the raster-order-group pipelines). **Measured 2026-12-08: that rewrite is
-not the cause.** Built with `HMB_NO_XHF=1` (CA's own `Xghfc` selection) the same
-two refusals appear (`fixed_frag_lph_cpf` at `RenderPipeline/Color(0)`,
-`downsample_4_frag_lph` at `select_param`), so the extended-range requests come
-from the pipelines' IR, not from the variant CoreAnimation picks. The switch stays
-in the script for the record; the default keeps the `Xhf` rewrite. The blend and
-coverage port is the only route left.
+`select_param` path, to name before the next boot. The bridge now prints its
+refusal in 180-byte chunks (each carrying `metal2vulkan:`, which the plug-in's
+stderr capture keeps) and that settled both: `symbol: None` in both means neither
+came from the named `link:state` or `format:` sites. The `fixed_frag_lph_cpf`
+refusal is `reads_alpha_to_coverage` (an XR10 attachment 0 with
+alpha-to-coverage), and the `downsample` one is
+`lower/stage_io/extended_color.rs`'s blend refusal - reached because the
+lowering inputs build `ExtendedRangeColor` from the descriptor's
+`blending_enabled` directly, so the link's dropped blend usage never reached
+them. The port now plans the write unblended in `color_writes::
+extended_range_colors` (matching the dropped pipeline state) and links an XR10
+attachment 0 without alpha-to-coverage instead of refusing, both as documented
+gaps; the in-shader blend and the coverage model are the work items those gaps
+stand in for. (The `Xghfc` -> `Xhf` rewrite is not the cause of the XR10
+pipelines either: measured 2026-12-08 with `HMB_NO_XHF=1` the same two refusals
+appear, so they come from the pipelines' IR.)
 So the newest stack is parked: the phone
 runs the older one again, and the work list is (1) the extended-range fetch by
 its codes with the rounding note, (2) the fusion counters, (3) the display's
