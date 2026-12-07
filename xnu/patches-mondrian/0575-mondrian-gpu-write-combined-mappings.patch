@@ -1,0 +1,64 @@
+xnu 0575: map the GPU's buffers write-combined and skip their writeback
+
+The submit writes back every mapped buffer, and this runtime maps its pools:
+`wrote back 25 of 27 buffers (131792 KiB)` in one submission, 2.5-20 ms, two or
+three times a frame (2026-12-07). The per-buffer log names three 64 MiB pools,
+mapped and never announced, and the kernel's `clientMemoryForType` is why: it
+forces `kIOMapDefaultCache`, so every mapping is cacheable and every submission
+must clean it. Map write-combined instead: the CPU's stores reach DRAM without
+a cache to clean, its reads see the GPU's writes without a line to invalidate
+(uncached, so a large readback is slower), and `bufferSync` is skipped for those
+buffers. The earlier attempt asked for the write-combined map from userland and
+the map failed; decided here, the client asks for nothing special.
+
+diff --git a/iokit/Kernel/arm/MondrianGPU.cpp b/iokit/Kernel/arm/MondrianGPU.cpp
+--- a/iokit/Kernel/arm/MondrianGPU.cpp
++++ b/iokit/Kernel/arm/MondrianGPU.cpp
+@@ -271,6 +271,7 @@
+ 	IOMemoryDescriptor *memory;
+ 	bool dirty;
+ 	bool mapped;
++	bool writeCombined;  /* the user mapping bypasses the caches */
+ 	bool prepared;		/* the descriptor was prepared here: complete it on free */
+ 	uint32_t surfaceSeed;	/* the IOSurface write seed last adopted, 0 if none */
+ };
+@@ -1785,7 +1786,7 @@
+ 		 * 16-64 KiB buffers it carries are cheap to flush whole.
+ 		 */
+ 		if (fSyncAll || bo->dirty || wrote || stream ||
+-		    (!fSyncWrites && bo->mapped &&
++		    (!fSyncWrites && bo->mapped && !bo->writeCombined &&
+ 		     (map_max == 0 || bo->size <= map_max))) {
+ 			bufferSync(bo);
+ 			synced++;
+@@ -2447,17 +2448,21 @@
+ 	if (buffer != NULL) {
+ 		buffer->memory->retain();
+ 		*memory = buffer->memory;
+-		/* The GPU writes DRAM behind the CPU's caches, but an uncached
+-		 * user mapping is not the answer: reading one 1440x3200
+-		 * surface back (18 MB) then costs seconds. The mapping stays
+-		 * cacheable and the driver keeps it coherent explicitly,
+-		 * bufferSync() on both hand-offs. */
+-		*options = kIOMapDefaultCache;
++		/* The GPU writes DRAM behind the CPU's caches. A cacheable
++		 * mapping needs bufferSync() on both hand-offs, and this
++		 * runtime maps its pools, so that was 132 MB a submission;
++		 * write-combined trades an uncached readback for a submit
++		 * that cleans nothing. */
+ 		/*
+-		 * From here the task can write the buffer at any time without
+-		 * telling us (see struct mondrian_buffer), so every submission
+-		 * that names it has to write it back.
++		 * Write-combined: the CPU's stores reach DRAM without a cache
++		 * to clean, and its reads see what the GPU wrote without a
++		 * line to invalidate, at the price of an uncached readback.
++		 * The previous attempt asked for this from userland and the
++		 * map failed; taken here the kernel decides and the client
++		 * asks for nothing special.
+ 		 */
++		*options = kIOMapWriteCombineCache;
++		buffer->writeCombined = true;
+ 		buffer->mapped = true;
+ 		result = kIOReturnSuccess;
+ 	}
