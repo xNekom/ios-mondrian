@@ -195,7 +195,13 @@ redraws. Mapping the GPU's surfaces write-back instead of non-cacheable
 (`MAIR0 = 0xff44`, and every buffer was on index 0, the `0x44` non-cacheable
 one) left the same numbers: `rp14`, `ctc` 30-34 ms, `present` 59-60. The next
 instrument is the per-pass record (`tu_pass_ring`: memory mode, pixels and the
-GPU's own begin/end per pass), which the port already writes to the trace file.
+GPU's own begin/end per pass), which the port already writes to the trace file -
+with one catch measured the same day: the trace exists only with `sheng-diag=1`,
+the ring does not carry the memory mode (`tu_render_mode_stats` does not resolve
+in the loaded Turnip), and summarizing `frames.trace` needs a hook change, which
+`/private/var/vm` being read-only blocks (`MONDIAN_GPU.md`, the `glblob=1` note:
+every boot wrote `-> 30`). A hook iteration therefore starts with a root the
+kernel can write, not with a push.
 
 **The same-ring syncobj waits were serializing the submits (measured
 2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every
