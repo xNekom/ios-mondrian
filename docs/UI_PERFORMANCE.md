@@ -335,7 +335,18 @@ pipeline CoreAnimation needs, the port records the pass **without** the blend
 and keeps that port as its work item: where the source covers the target the
 result is the same, where a fragment's alpha is below one the colour differs
 (a known gap, not a silent no-op - the journal still prints the descriptor's
-`blendingEnabled`). That list is what a strict floor and a
+`blendingEnabled`). That did not unblock it either: the refusal is the *fragment
+function's color input*, not the pipeline state. CoreAnimation's downsample reads
+the attachment it blends into, and under the identity domains
+(`lower/access::identity`, which Turnip's profile takes because it has buffer
+device addresses) the newer translator refuses an extended-range color input
+(`lower/fragment/color.rs`: "an extended-range attachment's view holds no raw
+codes to decode there"). The older translator decoded those texels through a
+sampled view (`lower/sampler/extended.rs` with `bind/extended_shadow.rs`), and
+that subsystem is the port that must land before the newer stack can compose
+CoreAnimation at all. So the newest stack is parked: the phone runs the older
+one again, and the work list is (1) the extended-range input decode and in-shader
+blend, (2) the fusion counters, (3) the display's triple buffer. That list is what a strict floor and a
 newer frontend cost on an older OS and on silicon the driver does not fully
 describe. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
 ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
