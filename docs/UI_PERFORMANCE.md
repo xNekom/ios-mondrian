@@ -132,13 +132,33 @@ stream or the kernel wrote it) holds the pools: `wrote back 35 of 40 buffers
 (1804 KiB), held 5 back (233008 KiB), 64 us`, and the same eight page swipes
 went from 13-20 fps to **58-63 fps**, the home screen correct and the present
 gap 15-17 ms (`out/ring-mapmax.txt`, `out/mapmax-b.png`). A kernel mapping that
-is write-combined (0575) removes the clean altogether but hangs the boot: the
-CPU's uncached reads of the large surfaces cost seconds each, and the system
-stops at the Apple logo (`out/wc-a.png`); it was reverted the same night. The
-runtime's 64 MiB pooled blocks were also cut to 8 MiB
+is write-combined removes the clean altogether but hangs the boot: the CPU's
+uncached reads of the large surfaces cost seconds each, and the system stops at
+the Apple logo (`out/wc-a.png`); it was reverted the same night. The runtime's
+64 MiB pooled blocks were also cut to 8 MiB
 (`metal2vulkan-block-bytes.patch`) so a submission names fewer bytes. What is
 left is the present path (copy 5-6 ms plus a 4-5 ms fence wait) and the
 runtime's commit-to-scheduled, not the writeback.
+
+**A cacheable panel view does not buy the copy back (measured 2026-12-07).** A
+surface is mapped twice: the compositor's own view is cacheable, the panel's
+copy reads through a Normal Non-Cacheable kernel view, and the two are the
+mismatched alias `MONDIAN_GPU.md` records. Mapping the panel's view cacheable
+too changes nothing: the same sixteen swipes read `copy avg 5248/6045/5668 us`
+against 5.5-6.7 ms before, with the phone at level 1 (69.3 C, 1228/1766 caps,
+`present` 43-49, `out/ring-576b`). The change was reverted.
+
+**That 5-6 ms is the GPU's write drain, not the memcpy (measured
+2026-12-07).** With `mondrianfb_gpuwait=0` the same swipes read `copy avg
+1094/1667/1928 us` and `clean avg 250-431 us`: the 36 MB memcpy takes 1.3 ms
+and the rest of the 5-6 ms is the copy starting the instant the fence retires,
+behind 18 MiB of DRAM the GPU has just written and the memory controller is
+still draining (`tick 74 46 0 0` at a clean 120 ticks, `present` 33-57,
+`out/cycle-gpuwait0`). Removing the wait is not the fix either: the copy then
+runs while the GPU draws the same surface and the compositor's frames arrive
+later, which is the same direction the GL path measured (86 → 74-79 fps). What
+the present needs for 120 is the frame's submit plus GPU work inside one
+period, so the record is retired before the tick that follows its swap.
 
 **The same-ring syncobj waits were serializing the submits (measured
 2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every

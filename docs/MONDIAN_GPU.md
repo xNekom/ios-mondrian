@@ -528,7 +528,10 @@ them has Metal. That is the path this port follows.
   stale". What works is to clean and invalidate by physical address before the
   copy — `MONDRIAN FB: probe N layer a id s ...` says what the surface held and
   `panel ...` what the copy left (`mondrianfb_probe=N`), and
-  `mondrianfb_nocoh=1` turns the clean off for the A/B.
+  `mondrianfb_nocoh=1` turns the clean off for the A/B. Mapping the panel's
+  view cacheable too (the obvious de-alias) was measured on 2026-12-07 and
+  left the copy where it was (`copy avg 5.2-6.0 ms` against 5.5-6.7), so the
+  alias is not what the copy pays for.
 - **`glblob=1` lands one boot late.** The kernel writes
   `/private/var/vm/mondrian-gl.dylib` once the root is remounted writable, and
   `backboardd` has loaded the dylib by then, so a userland change is in place on
