@@ -222,7 +222,35 @@ and breaks the status bar and dock materials, and hiding the wallpaper changes
 nothing either. 120 therefore needs the compositor to encode one pass instead of
 fourteen - which is CoreAnimation's encoding, not the bridge's - or the display
 to compose layers in hardware planes; there is no remaining kernel or runtime
-knob.
+knob in this port's stack.
+
+**The donor proves the route, and it is three things this port lacks (read
+2026-12-07).** The same stack - AdrenoMetal, metal2vulkan, Turnip - is validated at
+120 Hz on `sheng` (SM8550, Adreno 740, 3048x2032): a full-screen 3048x2032 blur
+chain runs 119.4-119.7 fps with P99 8.56 ms, and the system 120 Hz unlock is
+`vsync=120 vsync-fixed=1 ca-triple-buffer=1 ca-free-wakeup=1` plus a three-level
+direct scan over two planes (`LLM-Docs`, `native-metal/M2V_REFERENCE_BASELINE.md`).
+1. **Pass fusion.** The newer runtime fuses adjacent compatible render encoders of
+   one command buffer
+   (`AdrenoMetal/bridge/patches/0006-runtime-opt-pf-pass-fusion.patch`,
+   `METAL2VULKAN_PASS_FUSION=1`; the boot argument `m2v-pass-fusion` is default-on
+   in the newer stack). That is this port's fourteen passes exactly - same surface,
+   all `load=LOAD store=STORE`, so they are fusible. Our runtime (steelbrain
+   `624bab39`) predates the restructure the patch targets (no `command.rs` or
+   `render_encoder.rs`), so it cannot take it; the newer stack is
+   `UniXNU/metal2vulkan@87a869f` (on `0c9db497`) plus `AdrenoMetal@main`
+   (`bfb49d4`), whose fifteen bridge patches apply cleanly to that fork (measured,
+   kept in `out/m2v-next`). AdrenoMetal@main no longer carries a standalone
+   `bridge/Cargo.toml`: it builds inside the UniXNU superproject, so this is a
+   stack migration and not a pin bump in `tools/mk-m2v-ios.sh`.
+2. **Display triple buffering and free wakeups** (`ca-triple-buffer=1`,
+   `ca-free-wakeup=1`): CoreAnimation's three-buffer mode and waking its submitter
+   when a buffer frees, which is what removes the 120 Hz three-frame stall. This
+   port's swap path is `fSwapWait` and the tick; it has no equivalent.
+3. **Zero-copy direct scan** over two planes (their VIG0+VIG1): ours is `mfs`,
+   blocked by the display SMMU fault at `0x01080204`.
+So the way to 120 is a m2v stack migration, then the display-side triple buffer and
+free wakeup, then the direct scan.
 
 **The passes are screen-size loads of the canvas (measured 2026-12-07).** The
 runtime's `DF` rows name them: every pass is `p80 s80` (BGRA8 target and
