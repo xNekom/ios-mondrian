@@ -366,10 +366,13 @@ variants with `BGRA8`/`R8`/`RG16Float` attachments (`ok=1` rows in the stale
 journal), while the new bundle builds `A2Xhf` ones with `RGB10A8_2P_XR10` and
 fetches. `tools/gpu/build-ca-bundle.sh` *rewrites* the chosen CoreAnimation
 variant from `Xghfc` to `Xhf` (it was written for the old translator, which
-refused the raster-order-group pipelines). Trying the new stack with that
-rewrite removed - CA's own `Xghfc` selection - is the next measurement before
-committing to the blend port: if CA then asks for the SDR pipelines, neither
-extended-range refusal is reached.
+refused the raster-order-group pipelines). **Measured 2026-12-08: that rewrite is
+not the cause.** Built with `HMB_NO_XHF=1` (CA's own `Xghfc` selection) the same
+two refusals appear (`fixed_frag_lph_cpf` at `RenderPipeline/Color(0)`,
+`downsample_4_frag_lph` at `select_param`), so the extended-range requests come
+from the pipelines' IR, not from the variant CoreAnimation picks. The switch stays
+in the script for the record; the default keeps the `Xhf` rewrite. The blend and
+coverage port is the only route left.
 So the newest stack is parked: the phone
 runs the older one again, and the work list is (1) the extended-range fetch by
 its codes with the rounding note, (2) the fusion counters, (3) the display's

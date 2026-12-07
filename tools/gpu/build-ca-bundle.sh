@@ -35,13 +35,18 @@ if [ ! -f "$src" ]; then
 fi
 
 python3 - "$src" <<'PY'
-import sys, pathlib
+import os, sys, pathlib
 p = pathlib.Path(sys.argv[1] + ".2v.m")
 s = pathlib.Path(sys.argv[1]).read_text()
 s = s.replace("/redwood/lib/libvulkan_freedreno.dylib",
               "/private/var/vm/libvulkan_freedreno.dylib")
 anchor = "\tif (variant == nil) {\n\t\treturn NULL;\n\t}\n"
-patch = """\t/* Turnip has no fragment shader interlock: prefer CoreAnimation's
+# HMB_NO_XHF=1 keeps CoreAnimation's own choice (Xghfc) in the *build*. This port
+# rewrote it because the old translator refused the raster-order-group pipelines;
+# the newer stack may not need it, and the rewrite may be what steers
+# CoreAnimation onto the extended-range (XR10) pipelines it cannot build.
+if not os.environ.get("HMB_NO_XHF"):
+    patch = """\t/* Turnip has no fragment shader interlock: prefer CoreAnimation's
 \t * non-raster-order-group variant (Xhf) over the Xghfc one. */
 \tif (chosen != nil && [chosen rangeOfString:@"Xghfc"].location != NSNotFound) {
 \t\tNSString *alt = [chosen stringByReplacingOccurrencesOfString:@"Xghfc" withString:@"Xhf"];
@@ -53,8 +58,8 @@ patch = """\t/* Turnip has no fragment shader interlock: prefer CoreAnimation's
 \t\t}
 \t}
 """ + anchor
-assert anchor in s
-s = s.replace(anchor, patch, 1)
+    assert anchor in s
+    s = s.replace(anchor, patch, 1)
 # hakios's metal_m2v=1 branch returns from -initWithAcceleratorPort: before the
 # donor's own ca_prof_start() below it, so ca_prof=US never starts the profiler
 # on this port's Metal path (measured 2026-12-06: no ca-prof line in a boot
@@ -150,7 +155,7 @@ s = s.replace(thread_anchor, thread_fn + thread_anchor, 1)
 # plug-in's 1024-byte line cut it mid-word, hiding every requirement after the
 # first. The refusal only happens once, at device creation; the bigger buffer
 # costs nothing. Only hm_print's own buffer (the first one).
-s = s.replace("char line[1024];", "char line[4096];", 1)
+s = s.replace("char line[1024];", "char line[8192];")
 # The runtime's refusal names every missing requirement in one string; the
 # plug-in asked for its first 256 bytes and cut the list mid-name, so the
 # repair could only guess which requirement was next. 2 KiB holds it whole.
