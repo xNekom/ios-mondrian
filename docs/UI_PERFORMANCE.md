@@ -96,8 +96,9 @@ card drag measures `present` 19-25 then 12-19 a second, `copy avg` 1.8-4.5 ms
 and `gpuwait avg` 0.7-3.3 ms, with present gaps up to 78-113 ms. A switcher that
 is not being dragged presents **0**: command-mode iOS keeps the last frame, and
 `present 0` on a still switcher is not a freeze. The Settings card is black
-because its snapshot was never captured (the missing `snapshottool`), not
-because of the compositor.
+because its snapshot was never captured, not because of the compositor; stock
+16.7.16 ships no `snapshottool`, so the capture is SpringBoard's own service
+(`docs/MONDIAN_PORT.md`).
 
 ## When the screen stops presenting
 

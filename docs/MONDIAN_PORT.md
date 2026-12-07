@@ -412,31 +412,31 @@ makes dyld abort every hooked process with `symbol not found in flat namespace
 '_CPSharedResourcesDirectory'` (measured 2026-12-06), so that interpose was
 removed. The kernel mask now gives assetsd the UI hook as well
 (`0573`, `mondrian_ui_hook=3358`; the ring shows `armed prog assetsd`). The
-reason the path is NULL is the root: **opendirectoryd is missing**
-(`/usr/sbin/opendirectoryd` and `/usr/libexec/opendirectoryd` both answer
-ENOENT, while `com.apple.opendirectoryd.plist` is installed), and the directory
-service is what answers `getpwuid` for CoreFoundation. Disassembling AppSupport
-shows its `CPSharedResourcesDirectory` (`0x1914d1980`) asking CF with the uid
-(`0x194916070`) and taking the NULL branch that logs. `assetsd` can carry the
-hook (a lookup of `com.apple.system.opendirectoryd.api` is made now), but
-launchd cannot start a daemon whose binary is absent, so
-`Media/PhotoData/Photos.sqlite` is never created. Restoring `opendirectoryd`
-from the stock IPSW (or a root that has it) is the next step and needs the
-image.
+reason the path is NULL is not a missing file: the phone's
+`/private/etc/master.passwd`, `passwd` and `group` are the stock 16.7.16 files
+(master.passwd 3000 B, `mobile` at uid 501), and the user database parses. The
+stock iPhone X 16.7.16 IPSW (20H392), downloaded and mounted 2026-12-07, does
+**not** carry `opendirectoryd` or `com.apple.opendirectoryd.plist` at all — 491
+LaunchDaemons and 275 `usr/libexec` entries, none matches — so "restore it from
+the IPSW" is not a path, and the earlier note that the plist was installed on
+the phone was wrong (it answers ENOENT too). CoreFoundation's lookup of
+`com.apple.system.opendirectoryd.api` fails for something other than an absent
+stock file, and the next step is to find what this iOS serves it with (launchd's
+own service list or the `libsystem_info` path) rather than a binary the firmware
+does not ship.
 `PhotosFileProvider` and Phone still fail.
 
-The app switcher's cards are the same root-image gap: the snapshot helper is
-absent at every usual path (`/usr/local/bin/snapshottool` and
-`/usr/libexec/snapshottool` answer ENOENT, and the kernel's exec hook logs
-`MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`). Opened
+The app switcher's cards have a separate cause. The kernel's exec hook logs
+`MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but the stock 16.7.16
+IPSW carries no `snapshottool` either, so that exec is not a missing stock tool:
+the card is filled by SpringBoard's own snapshot service and the black body is
+the capture or its surface, not a binary to copy. The snapshot surfaces are
+created (1080×2400 BGRA, 10 371 072 bytes each, ids 221-229, and a 1380×1812
+card) and the question is what fills them. The switcher itself opens
 noninteractively on `SBMainSwitcherControllerCoordinator` -
 `-activateMainSwitcherNoninteractivelyWithSource:animated:`, source 0, animated
-YES (`B28@0:8q16B24`), is what shows it; `-handleHomeButtonDoublePress` fires
-but leaves the home screen - SpringBoard creates the snapshot surfaces
-(1080×2400 BGRA, 10 371 072 bytes each, ids 221-229, and a 1380×1812 card) and
-the Settings card's icon and title draw over a **black body**: nothing fills the
-surface. Restoring `snapshottool` with `opendirectoryd` from the stock IPSW is
-therefore one dependency, not two separate bugs.
+YES (`B28@0:8q16B24`); `-handleHomeButtonDoublePress` fires but leaves the home
+screen.
 
 ### 8. Video, HEVC and audio
 
