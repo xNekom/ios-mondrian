@@ -107,6 +107,21 @@ cannot cut the kernel submissions. The original frame breakdown is in
 instrument is the submit ioctl itself, one timestamp around the GPU user
 client's submit, not the scene.
 
+**The submit's cost is the kernel writing back every mapped buffer.** The
+kernel logs it: `MondrianGPU: wrote back 25 of 27 buffers (131792 KiB), held 2
+back (18544 KiB), 4635 us` — 132 MB of cache clean in one submission, 2.5-20 ms,
+and a frame makes two or three of them. Without `gpusyncwrites=1` a *mapped*
+buffer counts as CPU-written, and this runtime maps everything. The argument
+that trusts the client's `MSM_SUBMIT_BO_CPU_WRITE` announcement was tried
+(2026-12-07): the runtime announces the big surfaces (216 MB, 19 ms) in some
+submissions and leaves others unannounced, and the glass then shows a black
+panel with garbage rows (`out/syncw.png`) — the announcement is not
+trustworthy for this client, exactly the stale-dword failure the kernel's own
+comment warns about. The writeback shrinks only when the client tracks what the
+CPU actually wrote per resource; the runtime marking shared resources whole is
+what keeps it at 132 MB, and "mapped means written" stays the safe default
+until that changes.
+
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
 `SBMainSwitcherControllerCoordinator`, see `docs/MONDIAN_PORT.md`) a horizontal
