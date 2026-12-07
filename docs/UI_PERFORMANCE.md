@@ -126,7 +126,7 @@ the runtime's CPU writes into those pools go through an announced path
 written" is the safe default and the submit keeps costing 4-20 ms.
 
 **The fix that works is `gpusyncmapmax` plus smaller runtime blocks (measured
-2026-12-07).** Setting `gpusyncmapmax=4096` (the kernel's measured exemption:
+2026-12-07).** The kernel now defaults to `4096` KiB (the measured exemption:
 a mapped buffer larger than that is written back only when it is a command
 stream or the kernel wrote it) holds the pools: `wrote back 35 of 40 buffers
 (1804 KiB), held 5 back (233008 KiB), 64 us`, and the same eight page swipes
@@ -139,6 +139,21 @@ runtime's 64 MiB pooled blocks were also cut to 8 MiB
 (`metal2vulkan-block-bytes.patch`) so a submission names fewer bytes. What is
 left is the present path (copy 5-6 ms plus a 4-5 ms fence wait) and the
 runtime's commit-to-scheduled, not the writeback.
+
+**The same-ring syncobj waits were serializing the submits (measured
+2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every
+`MSM_SUBMIT_SYNCOBJ_IN` point before it handed a batch to the kernel; with one
+ring the hardware already executes the batches in order, so the wait only held
+the scheduler's thread behind the previous frame's GPU work. Removing it
+(keeping the explicit CPU fence waits) halved the worst commit-to-scheduled
+(10.7 → 2.9-3.5 ms on the steady commits) and the UI stayed correct, but the
+frame period did not move: the tick's copy plus its fence wait (~10 ms) still
+spans more than the 8.3 ms period, so the presents land on every other tick and
+the glass sits at 60. The 120 path is the present: direct scanout (`mfs`) would
+take the copy out, and its SMMU bank faults at boot on a display DMA read of
+`0x01080204` (`fsr 0x400`, `far` low word) before any scan frame - the next
+thing to decode, with the 0407 AP fix for the other DMA address as the
+precedent.
 
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on

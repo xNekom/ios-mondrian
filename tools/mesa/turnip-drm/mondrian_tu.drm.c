@@ -527,23 +527,23 @@ static uint32_t last_fence;     /* the fence of the last submission the kernel t
 static int
 submit_with_syncobjs(struct drm_msm_gem_submit *submit, unsigned long size)
 {
-	const struct drm_msm_gem_submit_syncobj *in = (const void *)(uintptr_t)submit->in_syncobjs;
 	const struct drm_msm_gem_submit_syncobj *out = (const void *)(uintptr_t)submit->out_syncobjs;
-	const uint32_t stride = submit->syncobj_stride ? submit->syncobj_stride : sizeof(*in);
-	const uint32_t nin = (submit->flags & MSM_SUBMIT_SYNCOBJ_IN) ? submit->nr_in_syncobjs : 0;
+	const uint32_t stride = submit->syncobj_stride ? submit->syncobj_stride : sizeof(struct drm_msm_gem_submit_syncobj);
 	const uint32_t nout = (submit->flags & MSM_SUBMIT_SYNCOBJ_OUT) ? submit->nr_out_syncobjs : 0;
 	int error;
 
-	/* what it waits for first (this queue's own submissions are in order on the one ring anyway) */
-	for (uint32_t i = 0; i < nin; i++) {
-		const struct drm_msm_gem_submit_syncobj *x = (const void *)((const uint8_t *)in + i * stride);
-		uint32_t h = x->handle;
-		uint64_t p = x->point;
-		int r = drmSyncobjTimelineWait(0, &h, &p, 1, now_ns() + 10000000000LL,
-		    DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, NULL);
-		if (r != 0) return r;
-		if (x->flags & MSM_SUBMIT_SYNCOBJ_RESET) drmSyncobjReset(0, &h, 1);
-	}
+	/*
+	 * The MSM_SUBMIT_SYNCOBJ_IN wait is NOT taken here. This port has one
+	 * ring, and the kernel's submissions execute on it in the order they
+	 * were made, so a batch that waits for an earlier point of the same
+	 * queue is ordered by the hardware: the wait only held the scheduler's
+	 * thread for the previous frame's GPU work (measured 2026-12-07, the
+	 * runtime's commit-to-scheduled 10 ms with the kernel's writeback
+	 * already at 34 us). The points stay in the process's syncobj table
+	 * and the explicit CPU waits (drmSyncobjTimelineWait from Turnip's
+	 * fence waits) still poll them. A wait for another queue would need
+	 * this back; the port has none.
+	 */
 	submit->flags &= ~(uint32_t)(MSM_SUBMIT_SYNCOBJ_IN | MSM_SUBMIT_SYNCOBJ_OUT);
 	submit->in_syncobjs = submit->out_syncobjs = 0;
 	submit->nr_in_syncobjs = submit->nr_out_syncobjs = 0;
