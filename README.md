@@ -193,9 +193,11 @@ arguments default to the board's (`boards.Board.cmdline`, listed in
 tools/phone-boot.sh                    # phone in fastboot; writes no partition
 tools/flash-root.sh ios16-root.simg    # userdata only; asks first
 # A root flash wipes /private/var/vm, which is where every run-time file lives:
-# the Metal runtime, Turnip, the UI hook, the stock wallpaper and its blur copy
-# and the trigger that paints it. Without them the phone comes up with iOS's own
-# wallpaper and no Metal. Put them back, verified, in one pass:
+# the Metal runtime, Turnip, the UI hook and the stock wallpaper and its blur
+# copy. Without them the phone comes up with no Metal (the wallpaper is iOS's
+# own and draws on this stack; the hook's still is a diagnostic and its paint
+# trigger must stay off, or it overwrites the user's wallpaper). Put the files
+# back, verified, in one pass:
 tools/deploy-userspace.sh
 # A root flash overwrites the touch firmware: it lives in the 64 blocks in
 # front of the log ring at the end of userdata. Restore it or the panel

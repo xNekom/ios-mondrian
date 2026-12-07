@@ -261,8 +261,12 @@ free wakeup, then the direct scan.
 **Two traps from the migration (measured 2026-12-07).** `tools/install-mondrian-metal.sh`
 arms `/private/var/vm/mondrian-wallpaint`, and on this stack the hook's painted still
 draws with the wrong pitch: the clownfish comes out as diagonal bands across the
-screen, icons included. Disarming the trigger (`usb-ring.py del` on it) returns the
-glass to iOS's own wallpaper, which is correct. The m2v caches are the second trap:
+screen, icons included. It is worse than cosmetic: the paint covers the user's own
+wallpaper (a Pride wallpaper came back as the staged clownfish whenever the trigger
+was armed), and it must stay off - iOS's own wallpaper draws on this stack, and the
+still is only a stand-in for the boards where the wallpaper renderer does not. After
+a root redeploy the *choice* is gone as well, because it lives in `userdata` (the
+system default draws until it is set again). The m2v caches are the second trap:
 `/private/var/tmp/m2v`, `org.unixnu.metal` under both user ids and
 `/Library/GPUBundles/NativeAdrenoMetal.cache` are shared state, an entry written by one
 runtime is misread by the other (black wallpaper and partial icons until the cache was

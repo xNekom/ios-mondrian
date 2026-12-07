@@ -15,7 +15,11 @@
 #                            /private/var/vm, which this unit has never had)
 #   mondrian-wallpaper.png   the stock still the hook paints behind the icons,
 #   mondrian-wallpaper-blur.png  and its blur, the App Library's card material
-#   mondrian-wallpaint       the trigger that makes the hook paint the still
+#
+# The paint trigger (`/private/var/vm/mondrian-wallpaint`) is deliberately NOT
+# armed: iOS's own wallpaper draws on this stack, and the hook's still is a
+# diagnostic stand-in for the boards where the wallpaper renderer does not -
+# arming it overwrites the user's wallpaper (e.g. Pride) with the staged PNG.
 #
 # The boot arguments, the kernel and the rest of the root are the image's job.
 # The caches are deliberately not touched: they are part of the product (see
@@ -62,7 +66,10 @@ push /private/var/vm/mondrian-wallpaper.png "$WALL" "IHDR"
 push /private/var/vm/mondrian-wallpaper-blur.png "$BLUR" "IHDR"
 
 printf '1\n' > /tmp/mondrian-wallpaint
-$R del /private/var/vm/mondrian-wallpaint >/dev/null 2>&1 || true
-$R wfile /private/var/vm/mondrian-wallpaint /tmp/mondrian-wallpaint >/dev/null
-echo "installed /private/var/vm/mondrian-wallpaint"
+# Disarm, never arm: see the header. A leftover trigger from an older image or
+# an experiment would paint the still over the user's wallpaper.
+if $R rf /private/var/vm/mondrian-wallpaint 0 1 2>/dev/null | grep -q .; then
+	$R del /private/var/vm/mondrian-wallpaint >/dev/null 2>&1 || true
+	echo "disarmed /private/var/vm/mondrian-wallpaint (the system wallpaper draws)"
+fi
 echo "done: reboot or respring, then check the home screen"
