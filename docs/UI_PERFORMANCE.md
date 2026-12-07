@@ -203,6 +203,27 @@ in the loaded Turnip), and summarizing `frames.trace` needs a hook change, which
 every boot wrote `-> 30`). A hook iteration therefore starts with a root the
 kernel can write, not with a push.
 
+**The compositor commits ~77-83 a second, and that is the 120 ceiling (measured
+2026-12-07).** The `FA` bins put the compositor's commit interval at 12.9 ms
+weighted (8.4 ms for 1208 frames, 13.5 for 1601, 18.1 for 447, from the
+`ring-freeze3` boot) and 12.0 ms in the next one, against the panel's 60
+presents: the panel is not what caps it there, the compositor's own frame is.
+That frame is the fourteen passes' GPU work - the lock screen reads `rp1 dr3
+kpx4500 ctc=4438us` and Settings one pass at 4.5 Mpix for 113-118 fps, while
+every extra pass costs ~0.35 ms of a 12-13 ms frame. The panel adds a present
+that only fits one tick in two when the SoC is capped: at level 1 it read `copy
+6297-6540 us` plus `gpuwait 4581-6216`, ~11 ms; at level 0 (50 C, `ring-mapmax`)
+`copy 3.5-4` plus `2.5-3.1` and the presents were still 58-63, because the
+compositor there was the 16 ms side of the same fork. Every kernel-side knob is
+now measured and closed: GMEM against SYSMEM is 17.8 against 17.1 ms (the
+plugin's own note), the surfaces' PTE cache attribute changes nothing, the
+wallpaper freeze (`sheng-wallpaper-freeze=1`) leaves `rp14` and 60-61 presents
+and breaks the status bar and dock materials, and hiding the wallpaper changes
+nothing either. 120 therefore needs the compositor to encode one pass instead of
+fourteen - which is CoreAnimation's encoding, not the bridge's - or the display
+to compose layers in hardware planes; there is no remaining kernel or runtime
+knob.
+
 **The passes are screen-size loads of the canvas (measured 2026-12-07).** The
 runtime's `DF` rows name them: every pass is `p80 s80` (BGRA8 target and
 pipeline), and the largest group is `p80 s80 l1 SB` - a screen-size target with
