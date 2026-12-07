@@ -176,21 +176,23 @@ blob) is not a fallback either: it drops the panel to 7-8 presents a second
 (`out/cycle-glca`). The m2v CoreAnimation path is the compositor that works, and
 its own frame is what has to come down before the panel can pass 60.
 
-**That frame is nine canvas-sized passes, and its cost is DRAM (measured
+**That frame is nine render passes, and its cost is per target pixel (measured
 2026-12-07).** The runtime's `K` rows give the compositor's frame whole:
 `K22041 t=11166.597s rp9 dr71 kpx14193 cs0 bl0 ctc=22844us` - nine render
 passes, 71 draws, 14.2 Mpix and 22.8 ms from commit to the completion callback -
 while consecutive `K` rows are 13 ms apart, so the compositor moves a frame
 every 13 ms and the queue, not the submit, is what saturates. `scheduled` (`E`
 rows, the `vkQueueSubmit` itself) is 0.3-1.4 ms, so the frame is the GPU's
-execution. 14.2 Mpix in 22.8 ms is 0.62 Gpix/s, a fifth of the Adreno 730's
-fill, and the arithmetic that matches it is the attachment rather than the
-raster: nine passes over the 1440x3200 canvas load and store it whole, 9 x 2 x
-18.4 MB = 331 MB a frame at 14 GB/s. The same numbers explain the Settings list,
-the content that reads 113-118: one pass, 14.2 -> 4.5 Mpix, 8.5 ms. 120 on the
-home screen is therefore the compositor's pass structure - those nine
-canvas-wide load/stores have to become one, or stop going through DRAM - not the
-panel, the copy, the submit or the fence.
+execution. `kpx` is the *render target area* of each pass summed (the bridge
+counts `first.width * first.height`, not the drawn pixels), so 14.2 Mpix is the
+area the nine targets load and store. That area costs 22.8 ms - 0.62 Gpix/s -
+and the Settings list lands on the same rate (one pass, 4.5 Mpix, 8.5 ms,
+0.53 Gpix/s). A rate that constant across one pass and nine is a fixed cost per
+target pixel, not shader or overdraw: at 8 bytes a pixel (load and store) it is
+4.4 GB/s, which is where the next measurement goes - the GPU's clock and bus
+vote, since the core is acked at vote 13 and the DDR/interconnect is a separate
+vote. 120 on the home screen is that throughput, not the panel, the copy, the
+submit or the fence.
 
 **The same-ring syncobj waits were serializing the submits (measured
 2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every
