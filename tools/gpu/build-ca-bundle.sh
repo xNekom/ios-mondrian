@@ -146,6 +146,21 @@ thread_fn = (
     '}\n'
     '\n')
 s = s.replace(thread_anchor, thread_fn + thread_anchor, 1)
+# The render server is the process whose chains matter, and it opens the device
+# from this plug-in: the fusion switch and the phase-1 observation must be set
+# here, before the first device open, or backboardd runs with fusion off (the
+# provider's setenv only reaches the processes that load libmondrianmetal).
+open_anchor = "\t\tid device = native_bridge_metal_open("
+assert s.count(open_anchor) == 1
+open_patch = (
+    '\t\t/* Fusion is this port\'s product behavior; the observation is armed\n'
+    '\t\t * by its trigger file only. Both are cached per process at first use. */\n'
+    '\t\tsetenv("METAL2VULKAN_PASS_FUSION", "1", 1);\n'
+    '\t\tif (access("/private/var/vm/mondrian-phase1", F_OK) == 0) {\n'
+    '\t\t\tsetenv("SHENG_PHASE1_OBS", "1", 1);\n'
+    '\t\t}\n'
+    + open_anchor)
+s = s.replace(open_anchor, open_patch, 1)
 p.write_text(s)
 PY
 

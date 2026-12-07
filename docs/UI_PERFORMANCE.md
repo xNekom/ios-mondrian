@@ -293,17 +293,32 @@ ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe
 frames still read `rp14` and present 44-58 a second - so the passes that cost the
 frame are not the ones the fusion takes, and the idle difference may be the content
 (one encoder) rather than a fused chain. The instrument that distinguishes them is the runtime's PF execution report (`fused_pairs`,
-`deferred_parks`, `deferred_flushes`): the render server's sandbox refuses its
-`/private/var/tmp` trace directory, so the port reads it from a row added to the
-frontend's telemetry (`PF fused ... parks ... flush ... chain ...`, in the migration's
-`out/m2v-next` tree) which reaches the ring like the rest of the rows. The shared
+`deferred_parks`, `deferred_flushes`). The render server's sandbox refuses its
+`/private/var/tmp` trace directory, so the port reads the same counters through a
+row added to the frontend's telemetry (`PF fused ... parks ... flush ... chain ...`,
+in the migration's `out/m2v-next` tree), and the CA bundle built over that tree
+prints the rows every two seconds while `/private/var/vm/mondrian-phase1` exists.
+The bundle is the point that is easy to miss: **the compositor's Metal device is
+`/System/Library/Extensions/MondrianMetal.bundle/MondrianMetal`, not
+`/private/var/vm/libmondrianmetal.dylib`** - the window server opens the bundle's
+class, so a runtime change that skips `tools/gpu/build-ca-bundle.sh` leaves
+backboardd on the old stack while every other process runs the new one, and
+backboardd never sees the provider's `setenv` (`METAL2VULKAN_PASS_FUSION`,
+`SHENG_PHASE1_OBS`), so the fusion runs off in the one process that composes.
+The plug-in sets both itself before `native_bridge_metal_open`, and the bundle
+is loaded once at boot: a `respring` (SpringBoard only) keeps the old one, and
+even the telemetry rows of a `respring` come from the previous boot's bundle.
+Building the bundle over the newer bridge also needs the weak definition of
+`native_bridge_metal_variant_hook` in `tools/gpu/hakios-metal/hakios_stubs.c`: the
+plug-in stores its uber-shader variant resolver in that pointer and the newer
+frontend no longer defines it, so the link fails without the stub (the weak
+definition lets the bridge's strong one win in the old build). The shared
 shader cache at `/private/var/tmp/m2v` is a trap of its own: an entry written by one
 runtime is misread by the other - the new stack drew a black wallpaper and partial
 icons until the cache was cleared, and after rolling back the old stack did too;
 clearing it fixed both. Rolled back to the product; the next question is which
 condition refuses the swipe chain (`can_defer_pass_spec` / `can_fuse_pass_specs` in
-the runtime, whose PF execution report needs `SHENG_PHASE1_OBS` and a writable
-diagnostics path). The stack stays in `out/m2v-next` with its build recipe above.
+the runtime). The stack stays in `out/m2v-next` with its build recipe above.
 
 **The passes are screen-size loads of the canvas (measured 2026-12-07).** The
 runtime's `DF` rows name them: every pass is `p80 s80` (BGRA8 target and
