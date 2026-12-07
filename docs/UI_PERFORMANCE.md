@@ -317,7 +317,25 @@ frontend did not implement it, the missing-selector hook answered nil, and
 backboardd and SpringBoard aborted (SIGABRT) right after the log line
 `no -[NBLibrary newFunctionWithName:constantValues:functionCache:error:]`. The
 old frontend's answer is the fix: ignore the function cache, which holds nothing
-of this device, and answer from the library. That list is what a strict floor and a
+of this device, and answer from the library. **Then came the pipeline the
+translator cannot build.** CoreAnimation's `downsample_4_frag_lph` (its XR10
+downsample, from the journal at `/private/var/tmp/NativeAdrenoMetal.trace/
+pipelines-<pid>.log`) renders with color 0 of `MTLPixelFormatRGB10A8_2P_XR10`
+(raw 550, two 10-bit planes and an alpha byte) and `blendingEnabled`, and the
+newer translator refused it: `Unsupported { feature: Format, needs:
+NotImplemented, location: Some(Metadata { entry: Some("downsample_4_frag_lph"),
+arg: None, key: None } at Color(0)), symbol: None }`. The format itself is
+mapped (its raw candidate is `R32G32_UINT` with the extended-range emulation),
+but `FormatEmulation::ExtendedRange::admits` admits `SampledImage`,
+`StorageImage` and `ColorAttachment`, not `ColorAttachmentBlend`: an integer
+image takes no fixed-function blend, and the older translator computed the blend
+in the shader (`lower/arith/extended_range/blend.rs`, 2,576 lines measured on
+Apple hardware), which this version does not carry. Rather than fail every
+pipeline CoreAnimation needs, the port records the pass **without** the blend
+and keeps that port as its work item: where the source covers the target the
+result is the same, where a fragment's alpha is below one the colour differs
+(a known gap, not a silent no-op - the journal still prints the descriptor's
+`blendingEnabled`). That list is what a strict floor and a
 newer frontend cost on an older OS and on silicon the driver does not fully
 describe. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
 ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
