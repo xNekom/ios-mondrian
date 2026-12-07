@@ -288,11 +288,11 @@ the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-
 ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
 frames still read `rp14` and present 44-58 a second - so the passes that cost the
 frame are not the ones the fusion takes, and the idle difference may be the content
-(one encoder) rather than a fused chain. The instrument that distinguishes them is
-the runtime's PF execution report (`fused_pairs`, `deferred_parks`,
-`deferred_flushes`), which the frontend writes to
-`/private/var/tmp/NativeAdrenoMetal.trace` only with `SHENG_PHASE1_OBS` set; this
-port's provider does not set it yet, and `usb-ring.py rf` can read the file back. The shared
+(one encoder) rather than a fused chain. The instrument that distinguishes them is the runtime's PF execution report (`fused_pairs`,
+`deferred_parks`, `deferred_flushes`): the render server's sandbox refuses its
+`/private/var/tmp` trace directory, so the port reads it from a row added to the
+frontend's telemetry (`PF fused ... parks ... flush ... chain ...`, in the migration's
+`out/m2v-next` tree) which reaches the ring like the rest of the rows. The shared
 shader cache at `/private/var/tmp/m2v` is a trap of its own: an entry written by one
 runtime is misread by the other - the new stack drew a black wallpaper and partial
 icons until the cache was cleared, and after rolling back the old stack did too;
