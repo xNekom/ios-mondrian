@@ -21,9 +21,14 @@ SDK=${IOS_SDK:-/root/sdks/iPhoneOS16.5.sdk}
 base=https://raw.githubusercontent.com/oosexgang/hakios-xnu-kernel/2631f5d7d4f9d7322aca60991b34ba465dec343b
 out=$root/out/gpu/MondrianMetal.bundle
 src=${HMB_CA_SRC:-/root/HakiosMetalCA.m}
+# M2V_OUT selects the stack the bundle links: out/m2v/out is mk-m2v-ios.sh's
+# build, out/m2v-next/out the newer donor stack. The render server's device is
+# this bundle, not libmondrianmetal.dylib, so a stack change that skips the
+# bundle leaves backboardd on the old one.
+M2V=${M2V_OUT:-$root/out/m2v/out}
 
-[ -f "$root/out/m2v/out/frontend.o" ] ||
-	{ echo "build the stack first: tools/mk-m2v-ios.sh" >&2; exit 1; }
+[ -f "$M2V/frontend.o" ] ||
+	{ echo "build the stack first: tools/mk-m2v-ios.sh (or set M2V_OUT)" >&2; exit 1; }
 
 if [ ! -f "$src" ]; then
 	curl -fsSL -o "$src" "$base/userland/src/HakiosMetalCA.m"
@@ -92,8 +97,55 @@ status_new = status_old + (
     '\t\t\t\t\t\t\t\thm_print("telemetry %s\\n", row);\n'
     '\t\t\t\t\t\t\t}\n'
     '\t\t\t\t\t\t}\n'
+    '\t\t\t\t\t}\n'
+    '\t\t\t\t\t{\n'
+    '\t\t\t\t\t\t/* One status print happens at boot; this thread keeps the\n'
+    '\t\t\t\t\t\t * rows coming so a dump after a swipe carries the fusion\n'
+    '\t\t\t\t\t\t * counters. Armed only by the phase1 trigger file. */\n'
+    '\t\t\t\t\t\tstatic int clock_armed;\n'
+    '\t\t\t\t\t\tif (!clock_armed &&\n'
+    '\t\t\t\t\t\t    access("/private/var/vm/mondrian-phase1", F_OK) == 0) {\n'
+    '\t\t\t\t\t\t\tpthread_t t;\n'
+    '\t\t\t\t\t\t\tclock_armed = 1;\n'
+    '\t\t\t\t\t\t\tif (pthread_create(&t, NULL, hm_m2v_telemetry_thread,\n'
+    '\t\t\t\t\t\t\t    NULL) == 0) {\n'
+    '\t\t\t\t\t\t\t\tpthread_detach(t);\n'
+    '\t\t\t\t\t\t\t}\n'
+    '\t\t\t\t\t\t}\n'
     '\t\t\t\t\t}\n')
 s = s.replace(status_old, status_new, 1)
+thread_anchor = "static char hm_m2v_last_stderr[400];"
+assert s.count(thread_anchor) == 1
+thread_fn = (
+    '/* The frontend\'s telemetry rows, every two seconds while\n'
+    ' * /private/var/vm/mondrian-phase1 exists: the PF counters (fused pairs,\n'
+    ' * deferred parks) are what says whether a render chain fuses. hm_print\n'
+    ' * reaches the port\'s console ring like the boot-time print does. */\n'
+    'static void *\n'
+    'hm_m2v_telemetry_thread(void *unused)\n'
+    '{\n'
+    '\tstatic char table[16384];\n'
+    '\n'
+    '\t(void)unused;\n'
+    '\tfor (;;) {\n'
+    '\t\tchar *row, *save;\n'
+    '\n'
+    '\t\tsleep(2);\n'
+    '\t\tif (native_bridge_metal_telemetry(table, sizeof table) == 0) {\n'
+    '\t\t\tcontinue;\n'
+    '\t\t}\n'
+    '\t\tsave = NULL;\n'
+    '\t\tfor (row = strtok_r(table, "\\n", &save); row != NULL;\n'
+    '\t\t    row = strtok_r(NULL, "\\n", &save)) {\n'
+    '\t\t\tif (row[0] != 0) {\n'
+    '\t\t\t\thm_print("M2V %s\\n", row);\n'
+    '\t\t\t}\n'
+    '\t\t}\n'
+    '\t}\n'
+    '\treturn NULL;\n'
+    '}\n'
+    '\n')
+s = s.replace(thread_anchor, thread_fn + thread_anchor, 1)
 p.write_text(s)
 PY
 
@@ -104,7 +156,7 @@ clang -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -fno-objc-arc -c \
 clang -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -fno-objc-arc \
 	-I "$root/tools/gpu/hakios-metal" -bundle -o "$out/MondrianMetal" \
 	-x objective-c "$src.2v.m" -x none \
-	"$root/out/m2v/out/frontend.o" "$root/out/m2v/out/libadreno_metal_bridge.a" \
+	"$M2V/frontend.o" "$M2V/libadreno_metal_bridge.a" \
 	"$out/stubs.o" \
 	-framework Foundation -framework Metal -framework IOKit -framework IOSurface \
 	-framework CoreFoundation -lc++ -lobjc \

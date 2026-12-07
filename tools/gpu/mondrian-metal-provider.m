@@ -27,6 +27,12 @@
 #include <unistd.h>
 
 id native_bridge_metal_open(const char *loader, const char *cache, uint64_t registryID, void (*missing)(const char *, const char *));
+/*
+ * The frontend's telemetry rows, the same table the CA bundle prints at device
+ * status time: the fusion counters (PF) are in it, and that status print lands
+ * in the ring once, at boot.
+ */
+size_t native_bridge_metal_telemetry(char *out, size_t size);
 
 #define TURNIP "/private/var/vm/libvulkan_freedreno.dylib"
 #define CACHE "/private/var/tmp/m2v"
@@ -704,9 +710,52 @@ mondrian_metal_watch_buffers(id device)
 	}
 }
 
+static void *
+mondrian_metal_telemetry_thread(void *unused)
+{
+	static char table[16384];
+	char *save;
+
+	(void)unused;
+	for (;;) {
+		size_t n;
+
+		sleep(2);
+		if (mondrian_metal_device == nil) {
+			continue;
+		}
+		n = native_bridge_metal_telemetry(table, sizeof table);
+		if (n == 0) {
+			continue;
+		}
+		save = NULL;
+		for (char *row = strtok_r(table, "\n", &save); row != NULL;
+		    row = strtok_r(NULL, "\n", &save)) {
+			if (row[0] != 0) {
+				mondrian_metal_say("M2V %s\n", row);
+			}
+		}
+	}
+	return NULL;
+}
+
 static void
 mondrian_metal_make(void)
 {
+	/*
+	 * The frontend's telemetry is otherwise printed by the CA bundle only at
+	 * device status time (once, at boot). With this trigger the provider
+	 * prints the same rows every two seconds, so a dump minutes later still
+	 * carries the fusion counters the 120 work needs.
+	 */
+	if (access("/private/var/vm/mondrian-phase1", F_OK) == 0) {
+		pthread_t thread;
+
+		if (pthread_create(&thread, NULL,
+		    mondrian_metal_telemetry_thread, NULL) == 0) {
+			(void)pthread_detach(thread);
+		}
+	}
 	/*
 	 * The runtime's and Turnip's diagnostics go to stderr, and stderr in a
 	 * WebKit process is discarded: the ring is /dev/console. Without this,

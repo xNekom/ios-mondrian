@@ -1,6 +1,8 @@
 /* Stubs for the hakios-metal C core. The CA plug-in's metal2vulkan path
  * (metal_m2v=1) returns this port's device before any of these runs; they
  * exist so the plug-in links without the driver core. */
+#include <stddef.h>
+
 void *hakios_metal_argument_buffer_layout(void) { return 0; }
 void *hakios_metal_buffer_contents(void) { return 0; }
 void *hakios_metal_buffer_counts(void) { return 0; }
@@ -138,3 +140,10 @@ void *hakios_metal_texture_samples(void) { return 0; }
 void *hakios_metal_texture_type(void) { return 0; }
 void *hakios_metal_texture_usage(void) { return 0; }
 void *hakios_metal_texture_width(void) { return 0; }
+/* The older bridge exported this pointer and the CA plug-in stores its uber
+ * shader variant resolver in it. The newer frontend resolves variants itself
+ * and never calls it, so a weak definition keeps both bundle builds linking:
+ * the bridge's strong one wins when it exists, and otherwise the plug-in's
+ * assignment lands here, unused. */
+__attribute__((weak))
+const void *(*native_bridge_metal_variant_hook)(const char *, const char *, const char *, int, size_t);
