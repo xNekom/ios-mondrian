@@ -146,6 +146,16 @@ thread_fn = (
     '}\n'
     '\n')
 s = s.replace(thread_anchor, thread_fn + thread_anchor, 1)
+# A runtime refusal is one long line (the whole BelowFloor list) and the
+# plug-in's 1024-byte line cut it mid-word, hiding every requirement after the
+# first. The refusal only happens once, at device creation; the bigger buffer
+# costs nothing. Only hm_print's own buffer (the first one).
+s = s.replace("char line[1024];", "char line[4096];", 1)
+# The runtime's refusal names every missing requirement in one string; the
+# plug-in asked for its first 256 bytes and cut the list mid-name, so the
+# repair could only guess which requirement was next. 2 KiB holds it whole.
+assert s.count('char problem[256] = "";') == 1
+s = s.replace('char problem[256] = "";', 'char problem[2048] = "";', 1)
 # The render server is the process whose chains matter, and it opens the device
 # from this plug-in: the fusion switch and the phase-1 observation must be set
 # here, before the first device open, or backboardd runs with fusion off (the

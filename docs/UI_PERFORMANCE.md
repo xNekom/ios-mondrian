@@ -287,8 +287,20 @@ patches, and the new frontend - builds for iOS 16: the runtime with `cargo +1.98
 --target aarch64-apple-ios` (rust-std added to that toolchain), the frontend with the
 iOS 16.5 SDK once `tools/m2v/ios16-compat.h` adds `MTLTextureUsageShaderAtomic` (32)
 and the iOS 18 math enums (Safe 0, Relaxed 1, Fast 2; Fast 0, Precise 1), and the
-dylib (frontend + bridge + `mondrian-metal-provider.m`) links. On the phone it opens
-the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
+dylib (frontend + bridge + `mondrian-metal-provider.m`) links. **Its floor refuses
+this port's Turnip until two dependencies are relaxed (measured 2026-12-07).** The
+first boot with the bundle in place refused every device, in every process, with
+`runtime floor: BelowFloor { missing: [Extension("VK_EXT_calibrated_timestamps"),
+Feature { structure: "VkPhysicalDeviceVulkan12Features", member: "storageBuffer8BitAccess" }] }`.
+Turnip reports both only for later silicon: `VK_EXT_calibrated_timestamps` where
+`has_persistent_counter` (a740 and later), `storageBuffer8BitAccess` where
+`storage_8bit` (a740 and later); the Adreno 725 in this phone is FD725, a7xx **gen1**,
+which reports neither. The port's runtime fork therefore enables both **where the
+device reports them** instead of requiring them: without calibrated timestamps the
+GPU times are not placed on the host clock (a precision note, the old stack's
+`uncalibrated-gpu-times` degradation), and without 8-bit storage the translator
+refuses only the functions whose buffers hold `char`/`uchar`, so the compositor's
+shaders still build. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
 ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
 frames still read `rp14` and present 44-58 a second - so the passes that cost the
 frame are not the ones the fusion takes, and the idle difference may be the content
@@ -1902,6 +1914,15 @@ could show. The fix switches the panel off with DCS `0x28` (its RAM keeps the
 image) and back on with `0x29` from the tick, so the wake needs no frame.
 
 ## Measurement traps
+
+- **A runtime refusal arrives cut in half.** The frontend keeps the first problem in
+  a fixed buffer and the CA plug-in asked for less than that, so the boot's
+  `BelowFloor { missing: [...] }` stopped at the first requirement and read as if
+  the device were missing one thing. Both buffers were 200/256 bytes; the port's
+  copies hold 2 KiB and the frontend also prints the refusal to stderr in
+  100-byte chunks (`native-metal refusal N: ...`), which the plug-in's stderr
+  capture reaches the ring with whole. Widening the plug-in's own buffer alone does
+  nothing: the cut is the frontend's first-problem buffer, not the log's.
 
 - **A panel capture in the same second pollutes the frame numbers.** Right after
   `usb-ring.py screen` the copy reads 3.9 ms and `tick rec0` 20-22, against
