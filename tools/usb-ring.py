@@ -13,8 +13,9 @@ The kernel's USB gadget (bsd/dev/mondrian_usb.c, boot-arg usb=2) answers on
   tap X Y       one synthetic touch, panel pixels (1440x3200)
   swipe X1 Y1 X2 Y2 [MS]
                 a straight synthetic swipe, sampled every 8 ms
-  key N down|up 0 power, 1 volume up, 2 volume down, 3 home,
-                4 brightness up, 5 brightness down
+  key N [down|up]
+                0 power, 1 volume up, 2 volume down, 3 home, 4 brightness up,
+                5 brightness down; a bare `key N` presses and releases
   screen [FILE] half-scale capture of the panel, as a PNG
   fps [SECONDS] how often the panel's memory changes: the frames the glass shows
   sa SID CHAN DIV
@@ -831,6 +832,13 @@ def main():
         return 0
     if args.command == "key":
         code = int(args.args[0])
+        if len(args.args) < 2:
+            # `key 3` from a command file: press and release, like a user. The
+            # bare form used to raise IndexError before sending anything.
+            key(code, True)
+            key(code, False)
+            print(f"key {code} press")
+            return 0
         down = args.args[1] not in ("up", "0", "false")
         key(code, down)
         print(f"key {code} {'down' if down else 'up'}")
