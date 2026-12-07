@@ -125,6 +125,21 @@ the runtime's CPU writes into those pools go through an announced path
 (per-buffer `CPU_WRITE` or a flush the driver can see); until then "mapped means
 written" is the safe default and the submit keeps costing 4-20 ms.
 
+**The fix that works is `gpusyncmapmax` plus smaller runtime blocks (measured
+2026-12-07).** Setting `gpusyncmapmax=4096` (the kernel's measured exemption:
+a mapped buffer larger than that is written back only when it is a command
+stream or the kernel wrote it) holds the pools: `wrote back 35 of 40 buffers
+(1804 KiB), held 5 back (233008 KiB), 64 us`, and the same eight page swipes
+went from 13-20 fps to **58-63 fps**, the home screen correct and the present
+gap 15-17 ms (`out/ring-mapmax.txt`, `out/mapmax-b.png`). A kernel mapping that
+is write-combined (0575) removes the clean altogether but hangs the boot: the
+CPU's uncached reads of the large surfaces cost seconds each, and the system
+stops at the Apple logo (`out/wc-a.png`); it was reverted the same night. The
+runtime's 64 MiB pooled blocks were also cut to 8 MiB
+(`metal2vulkan-block-bytes.patch`) so a submission names fewer bytes. What is
+left is the present path (copy 5-6 ms plus a 4-5 ms fence wait) and the
+runtime's commit-to-scheduled, not the writeback.
+
 **The app switcher scrolls at 12-25 fps (measured 2026-12-06).** With the
 switcher open (`-activateMainSwitcherNoninteractivelyWithSource:animated:` on
 `SBMainSwitcherControllerCoordinator`, see `docs/MONDIAN_PORT.md`) a horizontal
