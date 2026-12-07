@@ -242,7 +242,13 @@ direct scan over two planes (`LLM-Docs`, `native-metal/M2V_REFERENCE_BASELINE.md
    (`bfb49d4`), whose fifteen bridge patches apply cleanly to that fork (measured,
    kept in `out/m2v-next`). AdrenoMetal@main no longer carries a standalone
    `bridge/Cargo.toml`: it builds inside the UniXNU superproject, so this is a
-   stack migration and not a pin bump in `tools/mk-m2v-ios.sh`.
+   stack migration and not a pin bump in `tools/mk-m2v-ios.sh`. Measured
+   2026-12-07: the newer runtime, with all fifteen AdrenoMetal bridge patches
+   applied cleanly, builds for iOS 16 (`nightly-2026-11-03` plus `rust-std` for
+   `aarch64-apple-ios`, `cargo build -p metal2vulkan-runtime --target
+   aarch64-apple-ios`, 1m16s, kept in `out/m2v-next/runtime`); the bridge is the
+   piece left, because AdrenoMetal@main carries the sources and the UniXNU
+   superproject carries the manifest and flags that build them.
 2. **Display triple buffering and free wakeups** (`ca-triple-buffer=1`,
    `ca-free-wakeup=1`): CoreAnimation's three-buffer mode and waking its submitter
    when a buffer frees, which is what removes the 120 Hz three-frame stall. This
