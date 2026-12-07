@@ -726,6 +726,16 @@ mondrian_metal_make(void)
 		mondrian_metal_logging = 1;
 		mondrian_metal_watch_nil_inserts();
 	}
+	/*
+	 * Pass fusion: the newer runtime fuses adjacent compatible render encoders
+	 * of one command buffer (`AdrenoMetal/bridge/patches/0006-...-pass-fusion`),
+	 * and it is off unless the environment says otherwise. The newer plugin
+	 * sets it from `m2v-pass-fusion`; this provider does not read that argument,
+	 * so it is set here, with a trigger file holding its own A/B.
+	 */
+	if (access("/private/var/vm/mondrian-nopassfusion", F_OK) != 0) {
+		setenv("METAL2VULKAN_PASS_FUSION", "1", 1);
+	}
 	mondrian_metal_device = nil;
 	mondrian_metal_say("mondrian-metal: device open for %s\n", getprogname());
 	mondrian_metal_device = native_bridge_metal_open(TURNIP, CACHE, 0, mondrian_metal_missing);

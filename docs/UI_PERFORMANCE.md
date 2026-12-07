@@ -258,6 +258,25 @@ direct scan over two planes (`LLM-Docs`, `native-metal/M2V_REFERENCE_BASELINE.md
 So the way to 120 is a m2v stack migration, then the display-side triple buffer and
 free wakeup, then the direct scan.
 
+**The newer stack builds, runs and fuses the idle frame (measured 2026-12-07).** The
+donor's stack - `UniXNU/metal2vulkan@87a869f` with AdrenoMetal@main's fifteen bridge
+patches, and the new frontend - builds for iOS 16: the runtime with `cargo +1.98.0
+--target aarch64-apple-ios` (rust-std added to that toolchain), the frontend with the
+iOS 16.5 SDK once `tools/m2v/ios16-compat.h` adds `MTLTextureUsageShaderAtomic` (32)
+and the iOS 18 math enums (Safe 0, Relaxed 1, Fast 2; Fast 0, Precise 1), and the
+dylib (frontend + bridge + `mondrian-metal-provider.m`) links. On the phone it opens
+the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
+ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, so pass fusion merges
+that chain; the *page swipe* frames still read `rp14` and present 44-58 a second,
+so the passes that cost the frame are not the ones the fusion takes. The shared
+shader cache at `/private/var/tmp/m2v` is a trap of its own: an entry written by one
+runtime is misread by the other - the new stack drew a black wallpaper and partial
+icons until the cache was cleared, and after rolling back the old stack did too;
+clearing it fixed both. Rolled back to the product; the next question is which
+condition refuses the swipe chain (`can_defer_pass_spec` / `can_fuse_pass_specs` in
+the runtime, whose PF execution report needs `SHENG_PHASE1_OBS` and a writable
+diagnostics path). The stack stays in `out/m2v-next` with its build recipe above.
+
 **The passes are screen-size loads of the canvas (measured 2026-12-07).** The
 runtime's `DF` rows name them: every pass is `p80 s80` (BGRA8 target and
 pipeline), and the largest group is `p80 s80 l1 SB` - a screen-size target with
