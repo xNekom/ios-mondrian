@@ -258,6 +258,18 @@ direct scan over two planes (`LLM-Docs`, `native-metal/M2V_REFERENCE_BASELINE.md
 So the way to 120 is a m2v stack migration, then the display-side triple buffer and
 free wakeup, then the direct scan.
 
+**Two traps from the migration (measured 2026-12-07).** `tools/install-mondrian-metal.sh`
+arms `/private/var/vm/mondrian-wallpaint`, and on this stack the hook's painted still
+draws with the wrong pitch: the clownfish comes out as diagonal bands across the
+screen, icons included. Disarming the trigger (`usb-ring.py del` on it) returns the
+glass to iOS's own wallpaper, which is correct. The m2v caches are the second trap:
+`/private/var/tmp/m2v`, `org.unixnu.metal` under both user ids and
+`/Library/GPUBundles/NativeAdrenoMetal.cache` are shared state, an entry written by one
+runtime is misread by the other (black wallpaper and partial icons until the cache was
+cleared), and clearing *all* of them leaves the image paths drawing wrong until a good
+cache exists again. Treat the cache as part of the product: separate it by build
+identity, and do not clear it to switch stacks.
+
 **The newer stack builds, runs and fuses the idle frame (measured 2026-12-07).** The
 donor's stack - `UniXNU/metal2vulkan@87a869f` with AdrenoMetal@main's fifteen bridge
 patches, and the new frontend - builds for iOS 16: the runtime with `cargo +1.98.0
