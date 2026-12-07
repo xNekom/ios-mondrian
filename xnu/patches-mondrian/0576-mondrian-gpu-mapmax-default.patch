@@ -1,0 +1,31 @@
+xnu 0576: exempt large mapped buffers from the submit's writeback by default
+
+The submit writes back every mapped buffer unless `gpusyncmapmax` says
+otherwise, and this runtime maps its pools, so a submission paid 132 MiB of
+cache clean (2.5-20 ms) two or three times a frame. The argument was measured
+on 2026-12-07: with 4096 KiB the pools are held (`wrote back 35 of 40 buffers
+(1804 KiB), held 5 back (233008 KiB), 64 us`) and the same eight page swipes
+went from 13-20 to 58-63 fps with the UI correct. Make it the default; the same
+argument still overrides it, and `gpusyncmapmax=0` restores the old rule.
+
+diff --git a/iokit/Kernel/arm/MondrianGPU.cpp b/iokit/Kernel/arm/MondrianGPU.cpp
+--- a/iokit/Kernel/arm/MondrianGPU.cpp
++++ b/iokit/Kernel/arm/MondrianGPU.cpp
+@@ -234,7 +234,16 @@
+ mondrian_sync_map_max(void)
+ {
+ 	static int parsed;
+-	static uint32_t limit;
++	/*
++	 * 4096 KiB: a mapped buffer over 4 MiB that the kernel did not write
++	 * and that is not a command stream is a render target or a pool the
++	 * CPU does not write, and the panel copy invalidates what it reads
++	 * (see the note above this function). Measured 2026-12-07: with this
++	 * default and the runtime's 8 MiB blocks the same eight page swipes
++	 * went from 13-20 to 58-63 fps, the UI correct. `gpusyncmapmax=0`
++	 * restores the old rule.
++	 */
++	static uint32_t limit = 4096;
+ 
+ 	if (parsed == 0) {
+ 		parsed = 1;
