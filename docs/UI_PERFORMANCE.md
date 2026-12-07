@@ -305,8 +305,14 @@ a memory type `HOST_VISIBLE | HOST_COHERENT | HOST_CACHED` for Shared storage, a
 kgsl maps host memory write-combined, with no cached type at all (its types carry
 `HOST_VISIBLE | HOST_COHERENT`, `DEVICE_LOCAL`, or both). The port takes the
 coherent type without the cache: every Metal operation still runs, and only the
-host's readback speed differs (a known gap, not a refusal). That three-item list
-is what a strict floor costs on silicon the driver does not fully describe. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
+host's readback speed differs (a known gap, not a refusal). The device then got
+past the floor and the frontend refused it with `native-metal: unexpected
+_MTLDevice ABI`: it holds `_MTLDevice`'s instance size to 536 bytes, iPadOS 17's,
+and iOS 16.5's differs. The subclass adds no ivars and reads none of the base's,
+so the size is not a contract; the old frontend already carries that relaxation
+for iOS 16.5 and the new one now does too. That list is what a strict floor and a
+newer frontend cost on an older OS and on silicon the driver does not fully
+describe. On the phone it opens the device and draws: the idle home-screen frame reads `rp1 dr9 kpx4500 ctc 3.4-3.8
 ms` where this port's read `rp9 dr71 kpx14193 ctc 21-22 ms`, but the *page swipe*
 frames still read `rp14` and present 44-58 a second - so the passes that cost the
 frame are not the ones the fusion takes, and the idle difference may be the content
