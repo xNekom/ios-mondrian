@@ -308,7 +308,14 @@ backboardd never sees the provider's `setenv` (`METAL2VULKAN_PASS_FUSION`,
 The plug-in sets both itself before `native_bridge_metal_open`, and the bundle
 is loaded once at boot: a `respring` (SpringBoard only) keeps the old one, and
 even the telemetry rows of a `respring` come from the previous boot's bundle.
-Building the bundle over the newer bridge also needs the weak definition of
+**A missing bundle directory is silent.** `usb-ring.py wfile` replaces a file
+but cannot create the directory holding it (kernel 0568), and a root flash
+leaves `/System/Library/Extensions` without the port's bundle, so the push
+reports its bytes delivered, the file is not there, and CoreAnimation falls
+back to Mesa GLES while the UI still draws (the only trace is the hook's
+`CA GLES injector loaded` and the absence of `HakiosMetal[backboardd` lines).
+`tools/deploy-userspace.sh` now does the `mkdir`, pushes `Info.plist` and the
+binary, and verifies both read back. Building the bundle over the newer bridge also needs the weak definition of
 `native_bridge_metal_variant_hook` in `tools/gpu/hakios-metal/hakios_stubs.c`: the
 plug-in stores its uber-shader variant resolver in that pointer and the newer
 frontend no longer defines it, so the link fails without the stub (the weak

@@ -11,6 +11,9 @@
 #
 #   libmondrianmetal.dylib   the Metal device (provider + frontend + runtime)
 #   libvulkan_freedreno.dylib  Turnip, the Vulkan driver it opens
+#   MondrianMetal.bundle/    the Metal plug-in the window server loads for its
+#                            device (CoreAnimation); without it the compositor
+#                            silently falls back to Mesa GLES
 #   mondrian-ui-hook.dylib   the UI hook (the kernel's own copy needs a writable
 #                            /private/var/vm, which this unit has never had)
 #   mondrian-wallpaper.png   the stock still the hook paints behind the icons,
@@ -34,6 +37,11 @@ TURNIP=${TURNIP:-out/mesa-turnip/stage/libvulkan_freedreno.dylib}
 HOOK=${HOOK:-out/mondrian-ui-hook.dylib}
 WALL=${WALL:-out/wallpaper.png}
 BLUR=${BLUR:-/root/wallpaper/mondrian-wallpaper-blur.png}
+# The Metal plug-in CoreAnimation loads for its device. It is not the dylib:
+# without this bundle the window server falls back to Mesa GLES and says so
+# only in its own lines ("CA GLES injector loaded"), while every other process
+# still gets the Metal runtime.
+CA_BUNDLE=${CA_BUNDLE:-out/gpu/MondrianMetal.bundle}
 
 bash tools/wsl/attach.sh
 
@@ -64,6 +72,14 @@ push /private/var/vm/libvulkan_freedreno.dylib "$TURNIP" "Turnip"
 push /private/var/vm/mondrian-ui-hook.dylib "$HOOK" "MONDRIAN"
 push /private/var/vm/mondrian-wallpaper.png "$WALL" "IHDR"
 push /private/var/vm/mondrian-wallpaper-blur.png "$BLUR" "IHDR"
+
+# wfile cannot create the directory holding a file (0568), and a missing bundle
+# is silent: CoreAnimation falls back to GLES and the UI still draws. mkdir
+# first, and verify the binary by its own print format string.
+ca_dir=/System/Library/Extensions/MondrianMetal.bundle
+$R mkdir "$ca_dir" >/dev/null 2>&1 || true
+push "$ca_dir/Info.plist" "$CA_BUNDLE/Info.plist" "plist"
+push "$ca_dir/MondrianMetal" "$CA_BUNDLE/MondrianMetal" "HakiosMetal"
 
 printf '1\n' > /tmp/mondrian-wallpaint
 # Disarm, never arm: see the header. A leftover trigger from an older image or
