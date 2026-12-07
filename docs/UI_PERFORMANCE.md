@@ -176,23 +176,26 @@ blob) is not a fallback either: it drops the panel to 7-8 presents a second
 (`out/cycle-glca`). The m2v CoreAnimation path is the compositor that works, and
 its own frame is what has to come down before the panel can pass 60.
 
-**That frame is nine render passes, and its cost is per target pixel (measured
-2026-12-07).** The runtime's `K` rows give the compositor's frame whole:
-`K22041 t=11166.597s rp9 dr71 kpx14193 cs0 bl0 ctc=22844us` - nine render
-passes, 71 draws, 14.2 Mpix and 22.8 ms from commit to the completion callback -
-while consecutive `K` rows are 13 ms apart, so the compositor moves a frame
-every 13 ms and the queue, not the submit, is what saturates. `scheduled` (`E`
-rows, the `vkQueueSubmit` itself) is 0.3-1.4 ms, so the frame is the GPU's
-execution. `kpx` is the *render target area* of each pass summed (the bridge
-counts `first.width * first.height`, not the drawn pixels), so 14.2 Mpix is the
-area the nine targets load and store. That area costs 22.8 ms - 0.62 Gpix/s -
-and the Settings list lands on the same rate (one pass, 4.5 Mpix, 8.5 ms,
-0.53 Gpix/s). A rate that constant across one pass and nine is a fixed cost per
-target pixel, not shader or overdraw: at 8 bytes a pixel (load and store) it is
-4.4 GB/s, which is where the next measurement goes - the GPU's clock and bus
-vote, since the core is acked at vote 13 and the DDR/interconnect is a separate
-vote. 120 on the home screen is that throughput, not the panel, the copy, the
-submit or the fence.
+**The compositor's own frame is what the home screen pays (measured
+2026-12-07).** The runtime's `K` rows give each command buffer: `K22041
+t=11166.597s rp9 dr71 kpx14193 cs0 bl0 ctc=22844us` is nine render passes, 71
+draws, 14.2 Mpix of render-target area (`kpx` is each pass's
+`width * height`, summed, not the drawn pixels) and 22.8 ms from commit to the
+completion callback. Under the page swipes they read `rp14-19`,
+`kpx19909-24870`, `ctc 29-34 ms`, and consecutive rows are 17 ms apart - the
+frame period. `scheduled` (`E` rows) is 0.3-1.4 ms, so the submit is not the
+cost. `ctc` is not the GPU's work either: a three-pass 1.3 Mpix frame in the
+same window read 15 ms, so it carries whatever that frame waited behind, and a
+per-pixel rate derived from it is not a measurement. What survives is the
+period: the Settings list (one pass, 4.5 Mpix) runs at 8.5 ms and the home
+screen's swipes at 17. Hiding the wallpaper window does not move it (`rp14` and
+`ctc` unchanged, `MONDRIAN HIDE: wallpaper 1 (1 windows)`) and corrupts the
+composite, so the wallpaper is baked into the icon surface the compositor
+redraws. Mapping the GPU's surfaces write-back instead of non-cacheable
+(`MAIR0 = 0xff44`, and every buffer was on index 0, the `0x44` non-cacheable
+one) left the same numbers: `rp14`, `ctc` 30-34 ms, `present` 59-60. The next
+instrument is the per-pass record (`tu_pass_ring`: memory mode, pixels and the
+GPU's own begin/end per pass), which the port already writes to the trace file.
 
 **The same-ring syncobj waits were serializing the submits (measured
 2026-12-07).** Turnip's stand-in libdrm waited, in userland, for every
@@ -218,7 +221,9 @@ is not being dragged presents **0**: command-mode iOS keeps the last frame, and
 `present 0` on a still switcher is not a freeze. The Settings card is black
 because its snapshot was never captured, not because of the compositor; stock
 16.7.16 ships no `snapshottool`, so the capture is SpringBoard's own service
-(`docs/MONDIAN_PORT.md`).
+(`docs/MONDIAN_PORT.md`). Neither is fixed: the cards are 1380x1812 surfaces
+(`MONDRIAN SURF`), so every card is a near-full-screen target and the same
+compositor frame that holds the home screen at 60 holds the switcher lower.
 
 ## When the screen stops presenting
 
