@@ -343,7 +343,15 @@ identity-domain branch and the blend state are reached. The older translator rea
 those codes and decoded them with `extended_range::tile_value`, recording the
 half-versus-code rounding as a precision note; the newer one refuses. That read,
 not the class or the blend state, is the port that must land before the newer
-stack can compose CoreAnimation at all. So the newest stack is parked: the phone
+stack can compose CoreAnimation at all. A first cut of it is in the tree: the
+refusal is replaced by the fetch, an extended-range input fetches the raw
+`uint` texels (`texture_class`), and the rounding is a new
+`PrecisionNote::ExtendedRangeFetchRounds`. Measured 2026-12-07 on the phone, the
+refusal's shape changed with it, which proves the code ran: `downsample_4_frag_lph`
+now stops at a `select_param` refusal and CoreAnimation's `fixed_frag_lph_cpf` at
+a pipeline-state `Format` refusal (`RenderPipeline at Color(0)`), with backboardd
+still aborting. The next sites to take are those two, then the in-shader blend.
+So the newest stack is parked: the phone
 runs the older one again, and the work list is (1) the extended-range fetch by
 its codes with the rounding note, (2) the fusion counters, (3) the display's
 triple buffer. That list is what a strict floor and a
@@ -1963,6 +1971,14 @@ image) and back on with `0x29` from the tick, so the wake needs no frame.
 
 ## Measurement traps
 
+- **The render server's pipeline journal is not per boot.** Its path is
+  `/private/var/tmp/NativeAdrenoMetal.trace/pipelines-<pid>.log`; the frontend
+  unlinks it only when the trace directory is *not* writable, and in the render
+  server it is, so each boot appends to the previous boot's file and the same pid
+  (57) names it. A pull after a reboot can show the last boot's refusals as if
+  they were this one; delete the file over the ring (`usb-ring.py del`) before a
+  boot whose journal is to be read, or read only the entries whose `t=` follows
+  the boot's.
 - **A runtime refusal arrives cut in half.** The frontend keeps the first problem in
   a fixed buffer and the CA plug-in asked for less than that, so the boot's
   `BelowFloor { missing: [...] }` stopped at the first requirement and read as if
