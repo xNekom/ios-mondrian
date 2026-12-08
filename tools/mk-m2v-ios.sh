@@ -48,7 +48,7 @@ fetch() {	# repository, revision, directory, patches...
 }
 fetch https://github.com/UniXNU/AdrenoMetal.git "$AM_PIN" AdrenoMetal "$root/tools/m2v/adrenometal-ios16.patch" "$root/tools/m2v/adrenometal-globaltraceobjectid.patch" "$root/tools/m2v/adrenometal-device-query-log.patch" "$root/tools/m2v/adrenometal-mps-conformance.patch" "$root/tools/m2v/adrenometal-surface-copy-fallback.patch" "$root/tools/m2v/adrenometal-no-copy-copy.patch"
 A=$B/AdrenoMetal
-fetch https://github.com/steelbrain/metal2vulkan.git "$M2V_PIN" metal2vulkan "$A/bridge/patches/00"*.patch "$root/tools/m2v/metal2vulkan-hakios.patch" "$root/tools/m2v/metal2vulkan-runtime-port.patch" "$root/tools/m2v/metal2vulkan-rog-degrade.patch" "$root/tools/m2v/metal2vulkan-block-bytes.patch"
+fetch https://github.com/steelbrain/metal2vulkan.git "$M2V_PIN" metal2vulkan "$A/bridge/patches/00"*.patch "$root/tools/m2v/metal2vulkan-hakios.patch" "$root/tools/m2v/metal2vulkan-runtime-port.patch" "$root/tools/m2v/metal2vulkan-rog-degrade.patch" "$root/tools/m2v/metal2vulkan-block-bytes.patch" "$root/tools/m2v/metal2vulkan-pass-extent.patch"
 S=$B/metal2vulkan
 
 $LLVM_AS -o obj/runtime_examples.air "$S/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll"
