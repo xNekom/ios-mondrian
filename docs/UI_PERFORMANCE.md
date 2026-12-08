@@ -1990,6 +1990,24 @@ every capture afterwards -- the black paint had destroyed the only frame it
 could show. The fix switches the panel off with DCS `0x28` (its RAM keeps the
 image) and back on with `0x29` from the tick, so the wake needs no frame.
 
+**The newer stack composes CoreAnimation (measured 2026-12-08).** With
+`textured_fetches` accepting an extended-range attachment's raw `uint` view (the
+fragment decodes it), the write planned unblended and the XR10 coverage dropped,
+backboardd stays up: 0 `CRASH backboardd` lines, a device in backboardd,
+SpringBoard and PosterBoard, and the compositor's frames in telemetry (`rp14
+dr70 kpx38780 ctc≈22-23 ms`, about 43 a second under a swipe). The dock and the
+widget's right edge show blocky corruption - that is the dropped blend and the
+raw-code fetch, the gaps this port stands in for - so the UI is not yet usable as
+the product, and the phone still runs the old stack for that.
+**The fusion counters now read (measured 2026-12-08):** in backboardd,
+`parks 12250, flush 12250, fused 0`. Every finishing encoder parks (the defer
+conditions pass) and every park is flushed unmerged, so the rejection is in the
+fuse conditions (`can_fuse_pass_specs`), not the defer ones. The OBS-5 `PF1`
+report (`nmb_device_phase1_pf_report`, 12 words) is printed as a telemetry row
+with the `counters::can_fuse_adjacent` reasons (body-unsafe, geometry,
+attachment, load/store action, resolve/ineligible, none-active) to name the one
+that fires.
+
 ## Measurement traps
 
 - **The refusal's tail never reaches the ring.** The plug-in's stderr capture
