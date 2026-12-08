@@ -225,6 +225,21 @@ fourteen - which is CoreAnimation's encoding, not the bridge's - or the display
 to compose layers in hardware planes; there is no remaining kernel or runtime
 knob in this port's stack.
 
+**The stack holds 120 presents a second (measured 2026-12-08).** With the driver's
+per-second line switched on (`mondrianfb_fps=1`, which is what the product line has
+been missing) and the hook's own probe animation as the load (`mondriananim=1`, a
+moving layer on the render server's clock, no touch involved), 200 consecutive lines
+read `fps 120 ... present 120 ... tick 0 120 0 0 ... copy avg 1.1 ms max 2.8 ms
+gpuwait 0 ... vsync 8333 us intf +115`. Every one of the 120 ticks finds exactly one
+record - no empty tick and no doubled tick - so CoreAnimation, the runtime, Turnip and
+this port's single-record tick swap hold the panel's period frame for frame. The
+display path is therefore not what keeps the UI at 60, and neither triple buffering nor
+the direct scan is needed for 120 presents: the floor belongs to the scene. The home
+screen's own frame (`rp7 dr73 kpx14669`, 9-16 ms) cannot fit 8.33 ms, and that is where
+120 for the UI comes from - fewer passes or less area, not another buffer. The same
+line at rest reads `fps 0 ... tick 120 0 0 0`, so a static screen and a missing touch
+look identical in it: `present` 0 with `intf +120` means the compositor supplied nothing.
+
 **The donor's two CA boot arguments change nothing measurable (measured 2026-12-08).**
 Built the product image with `ca-triple-buffer=1 ca-free-wakeup=1` appended - 603
 bytes, `usb=2` and the stamp kept, and `mondriankill=none` (absent behaves the same),
@@ -249,8 +264,9 @@ interval minus the previous frame's commit-to-complete: encode reads 0.46-0.86 m
 against intervals of 8.80-12.93 ms, and `res` is negative (-2.0 to -9.3 ms) in every
 light bin, so the next frame is committed before the previous one completes. The
 client is therefore not blocked on a buffer, and a third buffer cannot shorten the
-~8.8 ms cadence: what has to move is that cadence itself - the tick and the present
-path - or nothing, because the encode is not the cost.
+~8.8 ms cadence. With the probe animation the same path presents 120 a second (below),
+so the cadence belongs to the scene and not to the tick: the heavy frames are the ones
+that cannot be handed to the panel inside 8.33 ms.
 
 **The donor proves the route, and it is three things this port lacks (read
 2026-12-07).** The same stack - AdrenoMetal, metal2vulkan, Turnip - is validated at
@@ -258,6 +274,10 @@ path - or nothing, because the encode is not the cost.
 chain runs 119.4-119.7 fps with P99 8.56 ms, and the system 120 Hz unlock is
 `vsync=120 vsync-fixed=1 ca-triple-buffer=1 ca-free-wakeup=1` plus a three-level
 direct scan over two planes (`LLM-Docs`, `native-metal/M2V_REFERENCE_BASELINE.md`).
+Measured on this port 2026-12-08: the third, fourth and fifth of those are not what
+makes 120 - the existing single-record tick swap already presents 120 a second under a
+light scene, and the boot arguments change nothing. What is left to make the *UI* run at
+120 is the scene's own frame cost.
 1. **Pass fusion.** The newer runtime fuses adjacent compatible render encoders of
    one command buffer
    (`AdrenoMetal/bridge/patches/0006-runtime-opt-pf-pass-fusion.patch`,
