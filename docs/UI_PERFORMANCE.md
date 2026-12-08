@@ -243,6 +243,18 @@ screen's own frame (`rp7 dr73 kpx14669`, 9-16 ms) cannot fit 8.33 ms, and that i
 line at rest reads `fps 0 ... tick 120 0 0 0`, so a static screen and a missing touch
 look identical in it: `present` 0 with `intf +120` means the compositor supplied nothing.
 
+**The wallpaper costs the copy, not a render pass (measured 2026-12-08).** Booting with
+`mondrianfb_fps=1` and toggling the hook's own knobs (`/private/var/vm/mondrian-hide-wall`,
+`mondrian-hide-replica`, polled every second, no reboot), the compositor's bins
+(`tools/frame-period.py --since PREVIOUS-DUMP`, because the `FA` rows are cumulative for
+the process) read **15.1-19.9 Mpix** per frame with the wallpaper shown and with it hidden,
+so hiding the window removes no pass: the area belongs to the canvas. What does change is
+the present path - `copy avg 7.5 -> 4.8 ms`, `gpuwait avg 6.0 -> 3.4 ms`, the panel's
+`fps 50 -> 63` - because the wallpaper is one more layer the swap copies into the panel.
+For 8.33 ms that means two separate things to fix and they are not the same one: the canvas
+passes for the compositor's frame, and the number of layers the crop copies for the panel.
+The replica knob changed nothing measurable in either account.
+
 **The donor's two CA boot arguments change nothing measurable (measured 2026-12-08).**
 Built the product image with `ca-triple-buffer=1 ca-free-wakeup=1` appended - 603
 bytes, `usb=2` and the stamp kept, and `mondriankill=none` (absent behaves the same),
