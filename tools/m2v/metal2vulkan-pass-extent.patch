@@ -1,5 +1,5 @@
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 812f5d086..ce120acba 100644
+index 812f5d086..fd5eef4c8 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
 @@ -398,6 +398,7 @@ mod late_resolve;
@@ -20,7 +20,7 @@ index 812f5d086..ce120acba 100644
          // Metal's process ends here under some protection options (`command_buffer/protection.rs`).
          self.refuse_protected_encoder("render_command_encoder")?;
          self.open_render(descriptor, None, None)
-@@ -5242,6 +5246,21 @@ impl RenderLowering {
+@@ -5242,6 +5246,19 @@ impl RenderLowering {
                  sets: Default::default(),
              },
          };
@@ -34,15 +34,13 @@ index 812f5d086..ce120acba 100644
 +                framebuffer.extent,
 +                framebuffer.layers,
 +                steps.render_area,
-+                pass_chain::plain(&layout)
-+                    && pass_chain::nothing_before(&steps)
-+                    && pass_chain::nothing_after(&steps),
++                pass_chain::first_refusal(&layout, &steps),
 +            );
 +        }
          // An inline first instance's steps before it go before the pass, into the command buffer
          // before the pass's, as the end records them before the pass's first instance; the
          // encoder then records on in the pass's, after that instance (`render/inline_first.rs`).
-@@ -10970,6 +10989,11 @@ impl Recording<'_> {
+@@ -10970,6 +10987,11 @@ impl Recording<'_> {
      /// recorded into it bound (each recorded through it). With a pair, the pass is one
      /// `render_target` made, of no views (`snapshot::Pair::record`).
      unsafe fn record(&self, bound: &mut Bound) -> Recorded {
@@ -56,10 +54,10 @@ index 812f5d086..ce120acba 100644
          bound.follow(cb);
 diff --git a/crates/metal2vulkan-runtime/src/render/pass_chain.rs b/crates/metal2vulkan-runtime/src/render/pass_chain.rs
 new file mode 100644
-index 000000000..fb35c00d7
+index 000000000..b26e48dbb
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/render/pass_chain.rs
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,228 @@
 +//! The guards a render-pass merge needs, and what makes two passes the same rendering.
 +//!
 +//! Two adjacent passes of one command buffer that render the same thing into the same
@@ -81,13 +79,17 @@ index 000000000..fb35c00d7
 +
 +/// Whether `layout` is a pass an instance may stay open past: single-sample, single-layer colors
 +/// that load and store, none memoryless, resolved or copied out to a resolve texture, and no
-+/// depth/stencil attachment or input-attachment read. A feedback pass is excluded by its colors
-+/// resting in the feedback-loop layout, which is a different `vk::RenderPass` handle.
++/// depth/stencil attachment. A feedback pass is allowed: its colors rest in the feedback-loop
++/// layout, which the same `vk::RenderPass` fixes on both sides of a merge, and the second
++/// instance's draws read the first's through the pass's own self-dependency, recorded between
++/// the two `vkCmdExecuteCommands` - which is what the guard on `nothing_before`/`nothing_after`
++/// exists to make possible (measured 2026-12-08: every pass of the compositor reads its
++/// destination, `pf4=512` of 512, so refusing feedback passes refuses the whole frame).
 +pub(super) fn plain(layout: &PassLayout) -> bool {
 +    if layout.samples != 1 || layout.layers != 1 {
 +        return false;
 +    }
-+    if layout.depth_stencil.is_some() || layout.fetch_inputs {
++    if layout.depth_stencil.is_some() {
 +        return false;
 +    }
 +    if !layout.colors.iter().any(Option::is_some) {
@@ -124,6 +126,124 @@ index 000000000..fb35c00d7
 +        && extent == other_extent
 +        && layers == other_layers
 +        && area == other_area
++}
++
++/// The first field that refuses a merge, 0 where none does: one counter per code in the batch
++/// line names the condition that keeps the compositor's passes apart, which a guess cannot.
++pub(super) fn first_refusal(layout: &PassLayout, steps: &PassSteps) -> u8 {
++    if layout.samples != 1 {
++        return 1;
++    }
++    if layout.layers != 1 {
++        return 2;
++    }
++    if layout.depth_stencil.is_some() {
++        return 3;
++    }
++    // A feedback pass is not refused: see plain.
++    if !layout.colors.iter().any(Option::is_some) {
++        return 5;
++    }
++    for color in layout.colors.iter().flatten() {
++        if color.load != LoadAction::Load {
++            return 6;
++        }
++        if color.store != StoreAction::Store {
++            return 7;
++        }
++        if color.late_store {
++            return 8;
++        }
++        if color.memoryless {
++            return 9;
++        }
++        if color.resolve.is_some() {
++            return 10;
++        }
++        if color.copied_resolve.is_some() {
++            return 11;
++        }
++    }
++    if steps.reload_at.contains(&0) {
++        return 12;
++    }
++    if steps.planes.is_some() {
++        return 13;
++    }
++    if steps.shadow_copies.is_some() {
++        return 14;
++    }
++    if steps.stand_in_copies.is_some() {
++        return 15;
++    }
++    if steps.published.is_some() {
++        return 16;
++    }
++    if let Some(first) = steps.instances.first() {
++        if first.shadow {
++            return 17;
++        }
++        if first.shader_tests {
++            return 18;
++        }
++        if !first.shadow_fills.is_empty() {
++            return 19;
++        }
++        if !first.before.is_empty() {
++            return 20;
++        }
++        if first.reformat_in.is_some() {
++            return 21;
++        }
++    }
++    if !steps.dispatches.is_empty() {
++        return 22;
++    }
++    if steps.resolve_source.is_some() {
++        return 23;
++    }
++    if steps.resolve_instance.is_some() {
++        return 24;
++    }
++    if !steps.later_resolves.is_empty() {
++        return 25;
++    }
++    if !steps.texel_copies.is_empty() {
++        return 26;
++    }
++    if !steps.reload_at.is_empty() {
++        return 27;
++    }
++    if !steps.reloads.is_empty() {
++        return 28;
++    }
++    for instance in &steps.instances {
++        if !instance.moved.is_empty() {
++            return 29;
++        }
++        if instance.shadow {
++            return 30;
++        }
++        if instance.shader_tests {
++            return 31;
++        }
++        if !instance.shadow_fills.is_empty() {
++            return 32;
++        }
++        if !instance.before.is_empty() {
++            return 33;
++        }
++        if instance.reformat_in.is_some() {
++            return 34;
++        }
++        if instance.reformat_out.is_some() {
++            return 35;
++        }
++        if instance.positioned.is_some() {
++            return 36;
++        }
++    }
++    0
 +}
 +
 +/// Whether nothing records after the pass's instances.
@@ -167,7 +287,7 @@ index 000000000..fb35c00d7
 +        })
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render/pass_steps.rs b/crates/metal2vulkan-runtime/src/render/pass_steps.rs
-index 61e2f4039..76bc3f55b 100644
+index 61e2f4039..30e02cdc0 100644
 --- a/crates/metal2vulkan-runtime/src/render/pass_steps.rs
 +++ b/crates/metal2vulkan-runtime/src/render/pass_steps.rs
 @@ -205,6 +205,10 @@ impl PassSteps {
@@ -181,7 +301,7 @@ index 61e2f4039..76bc3f55b 100644
          // SAFETY: the caller's contract; the moved attachments rest in `GENERAL` until here.
          unsafe {
              render_target::moved_barriers(raw, command_buffer, moved, true, self.family);
-@@ -373,9 +377,150 @@ impl PassSteps {
+@@ -373,9 +377,160 @@ impl PassSteps {
                      .framebuffer(framebuffer.raw)
                      .render_area(self.render_area)
                      .clear_values(self.clear_values.as_slice());
@@ -207,7 +327,9 @@ index 61e2f4039..76bc3f55b 100644
 +/// attachment views, its extent, layers and area, which is the key a merge needs - every pass
 +/// makes a framebuffer of its own, so the framebuffer handle cannot be it.
 +static PREV_CHAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-+static PREV_CHAIN_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static PREV_REFUSAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++static REFUSALS: [std::sync::atomic::AtomicU64; 37] =
++    [const { std::sync::atomic::AtomicU64::new(0) }; 37];
 +static CHAINABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +static MERGEABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +
@@ -217,7 +339,7 @@ index 61e2f4039..76bc3f55b 100644
 +    extent: [u32; 2],
 +    layers: u32,
 +    area: vk::Rect2D,
-+    guards: bool,
++    refusal: u8,
 +) {
 +    use ash::vk::Handle;
 +    use std::sync::atomic::Ordering;
@@ -239,13 +361,14 @@ index 61e2f4039..76bc3f55b 100644
 +        | ((area.extent.width as u64) << 16)
 +        | area.extent.height as u64);
 +    let repeated = PREV_CHAIN.swap(hash, Ordering::Relaxed) == hash;
-+    let guarded = PREV_CHAIN_OK.swap(guards, Ordering::Relaxed);
++    let before = PREV_REFUSAL.swap(refusal, Ordering::Relaxed);
 +    if repeated {
 +        CHAINABLE.fetch_add(1, Ordering::Relaxed);
-+        if guards && guarded {
++        if refusal == 0 && before == 0 {
 +            MERGEABLE.fetch_add(1, Ordering::Relaxed);
 +        }
 +    }
++    REFUSALS[refusal as usize].fetch_add(1, Ordering::Relaxed);
 +}
 +/// The previous pass's extent, packed, and how many passes repeat it: the pairs a
 +/// fusion step could take, since a parked rendering has its render area fixed.
@@ -319,8 +442,15 @@ index 61e2f4039..76bc3f55b 100644
 +    let fusable = FUSABLE.load(Ordering::Relaxed);
 +    let chainable = CHAINABLE.load(Ordering::Relaxed);
 +    let mergeable = MERGEABLE.load(Ordering::Relaxed);
++    let mut refused = String::new();
++    for (code, count) in REFUSALS.iter().enumerate() {
++        let count = count.load(Ordering::Relaxed);
++        if count != 0 && code != 0 {
++            refused.push_str(&format!(" pf{code}={count}"));
++        }
++    }
 +    let mut text = format!(
-+        "MONDRIAN PASS batch {BATCH} at {total} same {same} fusable {fusable} chainable {chainable} mergeable {mergeable} encoders {encoders}\n"
++        "MONDRIAN PASS batch {BATCH} at {total} same {same} fusable {fusable} chainable {chainable} mergeable {mergeable} encoders {encoders}{refused}\n"
 +    );
 +    for (width, height, count) in rows.iter() {
 +        text.push_str(&format!("MONDRIAN PASS {width}x{height} n{count}\n"));
