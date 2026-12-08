@@ -2024,14 +2024,17 @@ draw-body conditions are now counted per cause and printed in the `PF1` row's
 snapshot grown to 21 words. **The execution counters' own reasons (measured
 2026-12-08):** `can_fuse_pass_specs` now reports why the begin refused the parked
 pass, printed in the `PFE` row (`vis cmd alias over resolve geom att action`).
-Under a swipe the compositor read `PF fused 0 parks 9143 flush 9143` and the
-begin refused 8885 of them **on geometry** (`area/reach/layers/samples`) and 258
-on the attachment identity, with none on visibility, the command buffer, aliasing,
-over conflicts or resolving. (The first `PFE` row printed the counters one word
-off - it read reason 7 under the `att` label - and the corrected row now maps
-reason `r` to `[10+r]`.) The identity's fields and the store/load pair are counted
-at `[22..35]` and printed by the `PFEA` rows, so the next run names exactly what
-differs instead of stopping at "geometry" or "identity".
+Under a swipe the compositor read `PF fused 0 parks 8874 flush 8874`, and the
+begin refused 8638 of them **on geometry** (`area/reach/layers/samples`), 0 on
+the attachment identity's coarse check, 0 on the action, and none on visibility,
+the command buffer, aliasing, over conflicts or resolving. The identity's
+fields are counted per field (`PFEA`) and the only one that fires is `texture`
+(236 pairs), so where the attachments disagree at all the textures themselves
+differ. (The first `PFE` row printed the counters one word off - it read reason 7
+under the `att` label - and the corrected row now maps reason `r` to `[10+r]`.)
+The geometry's four fields are now counted as well (`PFEG`), so the next run says
+whether it is the area, the reach, the layer count or the sample count that
+stops the fusion.
 
 ## Measurement traps
 
