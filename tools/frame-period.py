@@ -9,6 +9,10 @@ and the mean render-target area `kpx`:
 
     telemetry FA0 n420 I9138 pg8460 enc389 res1403 kpx9786 hv0
 
+Those rows are **cumulative for the process**, not per window: a dump late in a
+run carries the sums since the process started, so two cases measured on one boot
+only compare through `--since PREVIOUS-DUMP`, which subtracts the earlier totals.
+
 `I` is the compositor's own frame period - the number that has to reach 8333 us
 for 120 Hz - and it is the only one that can: the panel's count needs the
 kernel's `MONDRIAN FB: fps ... present` line, and `usb-ring.py fps` samples the
@@ -51,12 +55,29 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ring")
     parser.add_argument("--process", default="backboardd")
+    parser.add_argument("--since", default=None,
+                        help="a dump taken before this one: the FA rows are cumulative for "
+                             "the process, so the difference is the window's own figures")
     args = parser.parse_args()
 
     found = bins(args.ring, args.process)
     if not found:
         print(f"no FA rows for {args.process} in {args.ring}", file=sys.stderr)
         return 1
+    if args.since:
+        before = bins(args.since, args.process)
+        for index, (n, interval, kpx) in list(found.items()):
+            if index not in before:
+                continue
+            n0, i0, k0 = before[index]
+            dn = n - n0
+            if dn <= 0:
+                found.pop(index)
+                continue
+            found[index] = (dn, (n * interval - n0 * i0) // dn, (n * kpx - n0 * k0) // dn)
+        if not found:
+            print("no new frames between the two dumps", file=sys.stderr)
+            return 1
 
     frames = sum(n for n, _, _ in found.values())
     total = sum(n * i for n, i, _ in found.values())
