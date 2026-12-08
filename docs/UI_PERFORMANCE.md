@@ -280,6 +280,20 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**The merge's guards refuse every pair on the home screen (measured 2026-12-08).**
+`render/pass_chain.rs` holds the three guards - `plain` (single sample, single layer, colours that
+load and store, no depth/stencil, no input attachment, no resolve, no memoryless), `nothing_after`
+and `nothing_before` (no copy, dispatch, moved attachment, resolve, plane, reload, shadow or
+stand-in on either side, because a barrier or a layout transition between the two would land
+inside the instance) - and the batch line prints both counts: `same 445 fusable 3 chainable 213
+mergeable 0 encoders 1151`. So 213 consecutive pairs name the same rendering and **not one of
+them passes the guards**, which means a merge as specified would fire zero times here. The guard
+that refuses is not named yet: the next instrument is one counter per conjunct (the field of
+`plain`, `nothing_before`, `nothing_after` that said no), printed in the same line. The frame is
+the best measured on the home screen so far - `FA0` 8.33 ms for **61%** of frames with the
+fastest bin reaching 8.33 ms, weighted 12.92 ms (77 a second) - and that is `0576`'s doing plus
+the scene, not this counter.
+
 **With the corrected key a third of the passes chain (measured 2026-12-08).** `FramebufferObject`
 now carries the views it was made over with its extent and layers, and every pass hashes
 (render pass, attachment views, extent, layers, area): the `MONDRIAN PASS` line reads
