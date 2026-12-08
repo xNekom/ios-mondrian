@@ -8071,10 +8071,29 @@ index 2d703c9cd..f3330ab22 100644
          let (values, _) = read.ok()?;
          let host = host_nanos(values[1])?;
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
-index 703d6eb0c..14e58e08c 100644
+index 703d6eb0c..0dc9e90e9 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
 +++ b/crates/metal2vulkan/src/cache/codec.rs
-@@ -1446,6 +1446,7 @@ codec_enum! {
+@@ -52,7 +52,7 @@ use crate::pipeline::interface::{
+ use crate::pipeline::layout::{
+     BindingSource, DescriptorBinding, DescriptorSetLayout, PipelineLayout, PushConstantRange,
+ };
+-use crate::pipeline::lower_inputs::{ChannelWrite, ExtendedRangeColor, FactorLane, VertexFetch};
++use crate::pipeline::lower_inputs::{BlendSpec, ChannelWrite, ExtendedRangeColor, FactorLane, VertexFetch};
+ use crate::pipeline::stage_io::{
+     CoverageLoop, CoverageLoopRefusal, DepthCompares, DepthMode, Interpolation as IoInterpolation,
+     IoNumeric, IoRole, IoType, IoVariable, PulledInput, Sampling as IoSampling, StageBuiltin,
+@@ -1140,7 +1140,8 @@ codec_struct! {
+     }
+     DepthCompares { samplers, clamped }
+     WordField { shift, bits }
+-    ExtendedRangeColor { form, blended, nearest_even }
++    BlendSpec { source_rgb, destination_rgb, rgb, source_alpha, destination_alpha, alpha }
++    ExtendedRangeColor { form, blended, blend, nearest_even }
+     PulledInput { index, ty, fetch }
+     StageInInput { index, ty, fetch }
+     StageInFetch { format, buffer_index, offset, stride, step_function, step_rate, index }
+@@ -1446,6 +1447,7 @@ codec_enum! {
          DeviceOcclusionCount,
          VertexSimdgroupGrouping,
          RestrictedDepthUpload,
@@ -8096,7 +8115,7 @@ index f228f68e6..eb5b46b9d 100644
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
-index c70038d61..07881e41b 100644
+index c70038d61..d1caf6249 100644
 --- a/crates/metal2vulkan/src/lower/fragment/color.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/color.rs
 @@ -147,7 +147,8 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
@@ -8152,7 +8171,13 @@ index c70038d61..07881e41b 100644
          return Err(refused.at_attachment(Attachment::Color(color)).into());
      }
      // Two reads of one attachment must agree on its numeric class (one image declaration).
-@@ -273,6 +271,9 @@ fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass
+@@ -268,11 +266,14 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+ /// class for an integer one (`int` for a signed-integer attachment,
+ /// `LoweringInputs::signed_color_attachments`), which the element's view of the attachment's format
+ /// takes (`VUID-vkCmdDraw-format-07753`).
+-fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass {
++pub(crate) fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass {
+     let sampled_type = match (
          form.is_float(),
          cx.inputs.signed_color_attachments.contains(&color),
      ) {
@@ -8162,6 +8187,154 @@ index c70038d61..07881e41b 100644
          (true, _) => SampledType::Float,
          (false, true) => SampledType::Sint,
          (false, false) => SampledType::Uint,
+@@ -448,7 +449,7 @@ pub(super) fn input_texel(
+ /// part of the invocation's `FragCoord`, its own pixel, and at its `SampleId` for a per-sample
+ /// function, a signed-integer texel's bits as the `uint`s the input attachment form reads. The
+ /// element is uniform over the draw.
+-fn pushed_texel(
++pub(crate) fn pushed_texel(
+     cx: &mut EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
+     color: u32,
+diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
+index 1dce32def..a9a800e2f 100644
+--- a/crates/metal2vulkan/src/lower/fragment/mod.rs
++++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
+@@ -35,7 +35,7 @@
+ //! - `map_screen_to_physical_coordinates` and its inverse never reach lowering: canon compiles
+ //!   every overload, `float2` and `uint2`, to the rate map's decoder (`air::canon::rate_map`).
+ 
+-mod color;
++pub(crate) mod color;
+ mod coverage;
+ mod discard;
+ pub(crate) mod fetch;
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
+index ae7519382..a677e7a16 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
+@@ -44,7 +44,7 @@ use crate::pipeline::sym::Stage;
+ use crate::spirv::builder::FunctionBuilder;
+ use crate::spirv::error::BResult;
+ use crate::spirv::ids::Value;
+-use crate::spirv::ir::{ConstBits, Constant, Type};
++use crate::spirv::ir::{BinOp, ConstBits, Constant, ConvOp, Type};
+ 
+ /// Plan output `f` (dual-source `index`) of a fragment function to color attachment `color`: where
+ /// `LoweringInputs::extended_range_colors` lists the attachment and the output is `float` or
+@@ -81,14 +81,31 @@ pub(super) fn plan(
+         };
+         return Err(Error::InvalidDescriptor(invalid));
+     }
+-    // A blend into one of Apple's extended-range forms, whatever the device orders.
+-    if e.blended && crate::lower::fragment::fetch::codes_round_the_tile(e.form) {
+-        return Err(Unsupported::not_implemented(Feature::Format).into());
+-    }
+-    // A padded form's blend, which the function would compute over an ordered read of the
+-    // attachment.
++    // PORT (mondrian): an extended-range attachment's blend is computed in the shader over
++    // the attachment's tile value, which the fragment reads through the pushed raw view
++    // (`color::pushed_texel` + `arith::extended_range::tile_value`). Only own-source-over is
++    // built (CoreAnimation's); a padded form's blend and another factor set stay refused.
+     if e.blended {
+-        return Err(crate::lower::fragment::fetch::computed_write_refused().into());
++        if e.form.bfloat() || e.form.padded() {
++            return Err(Unsupported::not_implemented(Feature::Format).into());
++        }
++        let Some(blend) = e.blend else {
++            return Err(Unsupported::not_implemented(Feature::Format).into());
++        };
++        if !blend.is_source_over() {
++            return Err(Unsupported::not_implemented(Feature::Format).into());
++        }
++        // Plan the destination read: a pushed raw texture of this attachment, fetched at the
++        // invocation's pixel (the identity domains' form this port uses).
++        if !cx.families.fragment.texture_fetches.contains_key(&color) {
++            let class = crate::lower::fragment::color::texture_class(cx, color, f);
++            cx.families.fragment.texture_fetches.insert(color, class);
++            cx.push.insert(crate::pipeline::sym::PushField::FetchedColor {
++                color,
++                texels: class.sampled_type,
++            });
++            cx.families.fragment.fetch_coord = Some(crate::lower::stage_io::frag_coord(cx));
++        }
+     }
+     if !matches!(fmt, FloatFmt::F32 | FloatFmt::Half) {
+         return Err(Unsupported::not_implemented(Feature::Format).into());
+@@ -161,6 +178,41 @@ pub(crate) fn bfloat_output(
+     extended_range::bfloat_stored(fb, e.form, v)
+ }
+ 
++/// `out = src + dst * (1 - src.a)` over the tile values, in `f32` lanes: the source-over
++/// [`BlendSpec`](crate::pipeline::lower_inputs::BlendSpec) builds, `src` and `dst` the `vec4`
++/// of `half` values [`held`] and `arith::extended_range::tile_value` produce, widened here.
++/// Metal's tile blends in `half` after each operation; this computes the sum in `f32` and lets
++/// `encode` round to the codes (a rounding difference within one code step).
++pub(crate) fn blend_source_over(
++    fb: &mut FunctionBuilder<'_>,
++    src: Value,
++    dst: Value,
++) -> BResult<Value> {
++    let f32_ = fb.module().ty(Type::Float { width: 32 })?;
++    let v4 = fb.module().ty(Type::Vector { elem: f32_, len: 4 })?;
++    // Either operand may already be `vec4<f32>` (`tile_value` narrows to `half` on some
++    // forms and not others): converting a float to the same float is not a valid FConvert.
++    let to_f32 = |fb: &mut FunctionBuilder<'_>, x: Value| -> BResult<Value> {
++        if fb.value_ty(x)? == v4 {
++            return Ok(x);
++        }
++        fb.convert(ConvOp::FConvert, x, v4)
++    };
++    let src = to_f32(fb, src)?;
++    let dst = to_f32(fb, dst)?;
++    let one = fb.module().constant(Constant::Scalar {
++        ty: f32_,
++        bits: ConstBits(0x3f80_0000),
++    })?;
++    let one = fb.module().const_value(one)?;
++    let one4 = fb.composite_construct(v4, &[one, one, one, one])?;
++    let a = fb.composite_extract(src, &[3])?;
++    let a4 = fb.composite_construct(v4, &[a, a, a, a])?;
++    let inv = fb.binary(BinOp::FSub, one4, a4)?;
++    let d = fb.binary(BinOp::FMul, dst, inv)?;
++    fb.binary(BinOp::FAdd, src, d)
++}
++
+ /// A `vec4` of `f32` lanes.
+ const FOUR: Form = Form {
+     held: Held::Float(FloatFmt::F32),
+diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+index cc5ee6c75..a69a99db2 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+@@ -2211,6 +2211,27 @@ fn output_part(
+             cx.plan.families.stage_io.extended.get(&color).copied(),
+         ) {
+             (Some(w), _) => word_color::encode(fb, w, (o.link.form, part))?,
++            (None, Some(e)) if e.blended => {
++                // The shader-computed blend: the destination's tile value from the pushed raw
++                // fetch, the output already rounded to `half`, then Metal's source-over.
++                let color = color;
++                let class = cx
++                    .plan
++                    .families
++                    .fragment
++                    .texture_fetches
++                    .get(&color)
++                    .copied()
++                    .ok_or_else(|| cx.fail("a blended extended-range attachment without its fetch"))?;
++                let raw = crate::lower::fragment::color::pushed_texel(cx, fb, color, class)?;
++                let dst = crate::lower::arith::extended_range::tile_value(fb, e.form, raw)?;
++                let src = extended_color::held(fb, e.form, o.link.form, part)?;
++                let v = extended_color::blend_source_over(fb, src, dst)?;
++                let texel = crate::lower::arith::extended_range::encode(fb, e.form, v)?;
++                // The output variable holds only the raw format's components (two for a
++                // two-plane form), as the unblended encode's wrapper trims them.
++                extended_color::raw_components(fb, e.form, texel)?
++            }
+             (None, Some(e)) => extended_color::encode(fb, e, o.link.form, part)?,
+             (None, None) => color_write::round(cx, fb, color, o.link.form, part)?,
+         },
 diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
 index 855207def..8d4b61672 100644
 --- a/crates/metal2vulkan/src/metal/format/mod.rs
@@ -8217,10 +8390,10 @@ index 754d210fb..67bf77202 100644
  
  /// Which lowering strategies a module used, with their word costs.
 diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
-index a8674d4b5..7987cca43 100644
+index a8674d4b5..c020a702e 100644
 --- a/crates/metal2vulkan/src/pipeline/color_writes.rs
 +++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
-@@ -319,7 +319,17 @@ pub(crate) fn extended_range_colors(
+@@ -319,7 +319,23 @@ pub(crate) fn extended_range_colors(
          .filter_map(|(i, c)| {
              let c = c.as_ref()?;
              let form = metal::format::ExtendedRange::of(c.pixel_format)?;
@@ -8235,6 +8408,12 @@ index a8674d4b5..7987cca43 100644
 +            // Where the source covers the target the result is Metal's; where a
 +            // fragment's alpha is below one the colour differs. A known gap with the
 +            // blend port as its work item.
++            // The in-shader blend is implemented (`lower/stage_io/extended_color`), but the
++            // destination read it rests on comes back wrong on this port's runtime: the
++            // pushed raw view of an attachment fetches garbage (measured 2026-12-08, the
++            // whole canvas noise). Until that binding is fixed the pass is planned and
++            // linked unblended again - the localized corruption this port already documents -
++            // rather than blending over a misread destination.
 +            let write = ExtendedRangeColor::new(form, false).with_rounding(rounding);
              Some((i as u32, write))
          })
@@ -8346,6 +8525,73 @@ index af57b35a7..164d10f84 100644
      }
      let reads = fs.into_iter().flat_map(|f| &f.io.outputs).any(|o| {
          o.role
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index c670db5b6..166e59b64 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -813,17 +813,50 @@ pub enum FactorLane {
+ /// even), a `half` one is taken as it is, and the value is stored as a kernel write stores it.
+ /// A padded form's output Metal blends unclamped; a blend into one of Apple's extended-range forms
+ /// is not implemented (`lower::fragment::fetch::codes_round_the_tile`).
++/// The blend a fragment function computes in the shader for an extended-range attachment
++/// (PORT, mondrian): the attachment's fixed-function state copied for the lowering, whose only
++/// built form is own-source-over (`One`, `OneMinusSourceAlpha`, `Add`, both channels), which is
++/// CoreAnimation's. Another factor set is refused (`Unsupported(Format)`).
++#[non_exhaustive]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct BlendSpec {
++    pub source_rgb: metal::BlendFactor,
++    pub destination_rgb: metal::BlendFactor,
++    pub rgb: metal::BlendOperation,
++    pub source_alpha: metal::BlendFactor,
++    pub destination_alpha: metal::BlendFactor,
++    pub alpha: metal::BlendOperation,
++}
++
++impl BlendSpec {
++    /// `One`/`OneMinusSourceAlpha` with `Add` on both channels: `out = src + dst * (1 - src.a)`.
++    pub fn is_source_over(self) -> bool {
++        use metal::BlendFactor::{One, OneMinusSourceAlpha};
++        use metal::BlendOperation::Add;
++        self.source_rgb == One
++            && self.destination_rgb == OneMinusSourceAlpha
++            && self.rgb == Add
++            && self.source_alpha == One
++            && self.destination_alpha == OneMinusSourceAlpha
++            && self.alpha == Add
++    }
++}
++
+ #[non_exhaustive]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+ pub struct ExtendedRangeColor {
+     /// The attachment's format.
+     pub form: metal::format::ExtendedRange,
+-    /// The pipeline enables blending at the attachment: the fragment function computes a padded
+-    /// form's blend over an ordered read of the attachment (`lower::fragment`). A blend into a
+-    /// bfloat attachment is Metal's pipeline error (`InvalidDescriptor(ColorAttachment)`), and one
+-    /// into one of Apple's extended-range forms is not implemented (`Unsupported(Format)`).
++    /// The pipeline enables blending at the attachment: the fragment function computes the
++    /// blend over the attachment's tile value (`lower::fragment`). A blend into a bfloat
++    /// attachment is Metal's pipeline error (`InvalidDescriptor(ColorAttachment)`); an
++    /// extended-range one is built for [`BlendSpec::is_source_over`] and refused otherwise.
+     pub blended: bool,
++    /// The attachment's blend state, where `blended`; `None` for an attachment whose pipeline
++    /// does not blend it.
++    pub blend: Option<BlendSpec>,
+     /// A bfloat attachment of a pipeline whose `textureWriteRoundingMode` is
+     /// `metal::TextureWriteRoundingMode::NearestEven`: a `float` output rounds to `half` to
+     /// nearest even, where at the default mode it rounds toward zero, a finite value past 65504
+@@ -840,6 +873,7 @@ impl ExtendedRangeColor {
+         ExtendedRangeColor {
+             form,
+             blended,
++            blend: None,
+             nearest_even: false,
+         }
+     }
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
 index 39d866106..be3a1e303 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv

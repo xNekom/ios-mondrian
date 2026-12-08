@@ -2045,6 +2045,16 @@ direct scan), plus the extended-range blend/coverage for correctness.
 
 ## Measurement traps
 
+- **The blend's destination read is the missing piece.** The in-shader source-over blend
+  is implemented in the newer translator (`BlendSpec` in `LoweringInputs`, planned in
+  `stage_io::extended_color`, the destination fetched through `color::pushed_texel` and
+  decoded with `extended_range::tile_value`, `out = src + dst * (1 - src.a)` in `f32`,
+  trimmed to the raw components at the store). Measured 2026-12-08: with it enabled the
+  pipeline builds and backboardd stays up, but the whole canvas comes out as noise - the
+  pushed raw view of the attachment does not fetch that attachment's texels (the wrong
+  view, or a read before the pass's writes). Disabled again in `color_writes::
+  extended_range_colors` (the unblended gap with localized corruption is the better state)
+  until the runtime's binding of a fetched attachment's raw view is fixed.
 - **The refusal's tail never reaches the ring.** The plug-in's stderr capture
   prints a long line in `fgets` chunks of 399 bytes and logs only chunks that are
   among the first 40 or contain `metal2vulkan:`; a runtime refusal's `symbol:` sits
