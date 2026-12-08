@@ -2015,7 +2015,13 @@ sets - fences (`updateFence:`/`waitForFence:`), commands that interrupt the
 rendering, shader writes outside the attachments, indirect draws, or depth tests
 without a depth attachment - fires for CoreAnimation's encoders, then whether the
 geometry mismatch is the per-layer offscreen passes (which cannot fuse with the
-screen-size canvas ones) or a difference the fusion could accept.
+screen-size canvas ones) or a difference the fusion could accept. **Measured
+2026-12-08: not the fences and not `memoryBarrier:`.** Removing either mark left
+the counters where they were (`unsafe` 12 951/15 990 with fences unmarked, 12 682/
+15 710 with the barrier unmarked), so the flag comes from a draw's body. The
+draw-body conditions are now counted per cause and printed in the `PF1` row's
+`causes` field (`cmd ind unsl wmem wnon alias loop shad dep`), with the PF1
+snapshot grown to 21 words.
 
 ## Measurement traps
 
