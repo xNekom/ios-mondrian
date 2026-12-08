@@ -280,6 +280,38 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**A runtime merge cannot move `rp`/`kpx`, and `fusable` is 0 by construction (read 2026-12-08).**
+`rp` and `kpx` are counted by the bridge when CoreAnimation creates each
+`MTLRenderCommandEncoder`, before the runtime sees a pass, so they identify the scene and
+cannot be the proof of a merge. The diagnostic's `fusable` compares `vk::Framebuffer`
+handles, and `render_target::made_framebuffer` creates a fresh framebuffer for every pass,
+so two mergeable passes never match there. The merge key has to be the attachment views,
+extent and layers plus the same `vk::RenderPass` (which `KeptRenderPasses` does share, and
+which already fixes every load/store action). What can move is what the runtime itself
+counts - the render passes it begins per encoder - and a counter of its own.
+
+**The dock noise is a permutation, not garbage (measured 2026-12-08, from the two captures).**
+Over the dock region, `out/gap.png` against `out/gap2.png` (minutes apart) has a median patch
+SSD of 166 with 248 of 468 patches matching at offset (0,0): deterministic, not per-frame
+garbage. Against the correct capture the region's mean is 106.8 against 105.0 (1.7%), its mean
+local deviation 30.1 against 8.9 (x3.4), the flat band of the dock reads exactly right
+(MAD 5-12 of 255 against 35-50 in the icon band), and a 4x4 block structure survives in the
+edges while the blocks themselves are not constant (10.5% constant). A mean preserved, flat
+areas exact, geometry exact and reproducible means the corrupted pixels are that region's own
+texels rearranged - a layout or pitch mismatch between where they were written and where they
+are read - and not memory nothing wrote. The same boot's `PF1C cmd 0 ... loop 0 shad 0` rules
+out the attachment-read machinery for these draws. The suspect is a host-page surface that is
+both rendered into and sampled (`texture.rs`'s `Form::Copied` host-memory arm), which keeps the
+write and the read in two images with different layouts.
+
+**The app switcher is the client, not the passes (measured 2026-12-08).** Its command buffers
+are lighter than the home screen's - `rp4-7`, `kpx9.5` against `rp13-14`, `kpx14` - and the
+period is spent outside them: `res` 39 ms with `pg` 3.4 ms and `enc` 0.7 ms, `scheduled`
+11-12 ms, and the runtime's surface cache at 154 imports for 2.3 GB with 45x the copies of the
+home screen (`L cp 358` against 8). The switcher's rate tracks SpringBoard's own `ca
+begin/commit` (17-30 a second), so the frame is missing before the compositor. The earlier note
+in this file that blamed near-full-screen card targets is wrong and is corrected here.
+
 **The s24-ultra donor's "post-submit scheduling" does not transfer (read 2026-12-08).** Their
 `0031` is a one-frame-late flush: the scanout flush ran from CoreAnimation's `didSchedule`
 handler, which in their runtime fired *before* the frame's own `vkQueueSubmit`, so each flush
