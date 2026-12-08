@@ -312,6 +312,17 @@ form had. The next line to print is the one both readings converge on: the surfa
 the `bytes_per_row` the region is built with, and the sampled and written `VkImage` handles, in the
 same diagnostic.
 
+**The settled home screen is one canvas pass; the transitions are ten (measured 2026-12-08).** The `K`
+rows now carry each command buffer's encoders split by size (`big` = a colour 0 of at least 3 Mpix,
+`small` otherwise). Over 805 rows: **565 read `rp1 big1 small0`** (one full-screen encoder, 39 draws
+on the icon page and 3 on the light scenes, `kpx 4500`), 192 read `rp4 big2 small2`, 36 `rp10 big3
+small7` and 12 `rp12 big3 small9`. So the compositor draws the settled home screen in **one**
+full-screen pass - the same shape as the probe animation that reaches 120 - and the ten-encoder
+frames are the page transitions. No frame carries fourteen: that number came from a swipe frame read
+as the steady state, and the fourteen-pass model, the fusion work and the `kpx 19547` arithmetic were
+all built on it. What costs at rest is the 39 draws of the single pass; what the 14-20 ms bins are
+made of is the transition frames.
+
 **The runtime records one render pass per Vulkan command buffer (measured 2026-12-08).** The batch
 line now carries the process and how many command buffers it spans: `pid 57 cbs 512` for 512 passes,
 i.e. **every pass lands in a command buffer of its own** - this runtime gives each Metal render
