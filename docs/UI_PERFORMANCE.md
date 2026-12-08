@@ -182,8 +182,9 @@ t=11166.597s rp9 dr71 kpx14193 cs0 bl0 ctc=22844us` is nine render passes, 71
 draws, 14.2 Mpix of render-target area (`kpx` is each pass's
 `width * height`, summed, not the drawn pixels) and 22.8 ms from commit to the
 completion callback. Under the page swipes they read `rp14-19`,
-`kpx19909-24870`, `ctc 29-34 ms`, and consecutive rows are 17 ms apart - the
-frame period. `scheduled` (`E` rows) is 0.3-1.4 ms, so the submit is not the
+`kpx19909-24870`, `ctc 29-34 ms`, and consecutive rows are 17 ms apart - a row
+spacing, not the frame period (the runtime's `FA` bins are the period; see the
+measurement traps). `scheduled` (`E` rows) is 0.3-1.4 ms, so the submit is not the
 cost. `ctc` is not the GPU's work either: a three-pass 1.3 Mpix frame in the
 same window read 15 ms, so it carries whatever that frame waited behind, and a
 per-pixel rate derived from it is not a measurement. What survives is the
@@ -230,15 +231,17 @@ bytes, `usb=2` and the stamp kept, and `mondriankill=none` (absent behaves the s
 `mondrianaudioprobe=2`, `glblob=1` and `mondrianbt=1` dropped to make room - and
 booted it with the older stack in the root: both arguments reach the kernel, 0
 `CRASH backboardd`, a device in backboardd, SpringBoard and chronod, and the UI is
-correct. With Settings open and scrolling, the compositor's rows
-(`tools/frame-period.py`) read **10.0 ms median** between command buffers on *both*
-boots - the arguments' 603-byte line and the product's 604-byte one - with the same
-`rp {1,7,8}` and `kpx {4500, 9026, 9058}` sets and `ctc` 10.4 against 13.3 ms. That is
-100 frames a second on a light scene, with or without the flags. The idle home screen
-did differ (a free-running 16.0 ms loop with the arguments, wake-on-change without),
-but those two boots showed different pages (`kpx14669` against `9842`), so it is not
-a controlled comparison and is not a gain. Triple buffering and free wakeups are
-therefore the driver's swap path (`fSwapWait` and the tick), not a boot flag.
+correct. The compositor's own intervals (the runtime's `FA` bins, `tools/frame-period.py`)
+read `8.80 ms` for 45% of the frames, 12.93 for 43%, 21.9 and 60.3 for the rest,
+**13.88 ms weighted (72 a second)**, against `9.14/43%`, 13.39, 20.98, 39.75 and
+**15.62 ms weighted (64 a second)** with the arguments. Neither boot's fastest bin
+reaches 8.33 ms, so the flags unlock nothing, and the two aggregates are not a clean
+A/B either (their per-bin `kpx` differ - the page decides that). Triple buffering and
+free wakeups are the driver's swap path (`fSwapWait` and the tick), not a boot flag;
+and with a frame at 9-16 ms the buffer is not what caps 120 either - the frame's own
+work is. The two light bins fit a fixed cost of about 4.7 ms a frame plus 0.6 ms a
+megapixel (8.80 ms at 6.7 Mpix, 12.93 at 13.3), so the home screen's 14.7 Mpix cannot
+fit 8.33 ms at that slope.
 
 **The donor proves the route, and it is three things this port lacks (read
 2026-12-07).** The same stack - AdrenoMetal, metal2vulkan, Turnip - is validated at
@@ -2063,12 +2066,11 @@ direct scan), plus the extended-range blend/coverage for correctness.
 
 ## Measurement traps
 
-- **The compositor's rows come in descending batches, and the ring keeps two boots.** A
-  `telemetry K<n>` batch is printed newest first, runs of a few dozen rows, and the dump
-  starts with a wrapped fragment plus an earlier boot's indices, so an interval computed in
-  file order reads zero, negative or 433 s (measured 2026-12-08). `tools/frame-period.py`
-  takes the newest contiguous chunk (index down by one, time down) and reports the period,
-  the `ctc` median and the `rp`/`kpx` sets; use it instead of an ad-hoc `grep`.
+- **The spacing of `telemetry K` rows is not the frame period.** The ring drops rows under
+  load, so consecutive rows in a dump can be several frames apart: measured 2026-12-08, the
+  `K` spacing read 10.0 ms and 16.0 ms for boots whose own `FA` bins put 43-45% of the
+  frames at 8.8-9.1 ms. Use the `FA` histogram (`tools/frame-period.py`), which is the
+  runtime's own binning of every command buffer's interval.
 - **A quiet compositor swallows the synthetic touch (measured 2026-12-08).** Once the
   screen stops changing, the compositor stops encoding (`0 panel changes` in
   `usb-ring.py fps`, no new `telemetry K` rows for minutes) and the panel keeps the last
