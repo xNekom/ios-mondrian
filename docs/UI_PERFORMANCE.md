@@ -243,6 +243,15 @@ work is. The two light bins fit a fixed cost of about 4.7 ms a frame plus 0.6 ms
 megapixel (8.80 ms at 6.7 Mpix, 12.93 at 13.3), so the home screen's 14.7 Mpix cannot
 fit 8.33 ms at that slope.
 
+**The frame waits; it does not work, and it is already a frame ahead (measured
+2026-12-08).** The same `FA` rows carry the client's encode (`enc`) and `res`, the
+interval minus the previous frame's commit-to-complete: encode reads 0.46-0.86 ms
+against intervals of 8.80-12.93 ms, and `res` is negative (-2.0 to -9.3 ms) in every
+light bin, so the next frame is committed before the previous one completes. The
+client is therefore not blocked on a buffer, and a third buffer cannot shorten the
+~8.8 ms cadence: what has to move is that cadence itself - the tick and the present
+path - or nothing, because the encode is not the cost.
+
 **The donor proves the route, and it is three things this port lacks (read
 2026-12-07).** The same stack - AdrenoMetal, metal2vulkan, Turnip - is validated at
 120 Hz on `sheng` (SM8550, Adreno 740, 3048x2032): a full-screen 3048x2032 blur
