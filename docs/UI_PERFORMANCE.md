@@ -280,6 +280,17 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**With the corrected key a third of the passes chain (measured 2026-12-08).** `FramebufferObject`
+now carries the views it was made over with its extent and layers, and every pass hashes
+(render pass, attachment views, extent, layers, area): the `MONDRIAN PASS` line reads
+`same 404 fusable 8 chainable 168 encoders 1095`, i.e. **168 of 511 consecutive pairs** name
+exactly the same rendering - a third of the frame's passes can merge - where the old
+framebuffer-handle key found 8. The same dump's gate holds
+(`IOAcceleratorES metalca 1 plugin MondrianMetal class HakiosMetalDevice`, 2915
+`HakiosMetal[backboardd` lines), so the numbers come from this bundle. The frame itself is
+unchanged (FA 8.34 ms for 54% at `kpx 5157`, weighted 19.6 ms over a mixed swipe-and-idle
+window): a counter records, it does not merge.
+
 **The queued record's own fence takes the GPU wait out of the tick (measured 2026-12-08).**
 `0576` stamps `mondrian_uc_fence` into the display record at `swap()` and the tick tests *that*
 value (`mondrian_gpu_retired_at`) instead of the live global, so it no longer waits for work the
