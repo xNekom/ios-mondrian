@@ -8115,6 +8115,29 @@ index 754d210fb..67bf77202 100644
  }
  
  /// Which lowering strategies a module used, with their word costs.
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index a8674d4b5..7987cca43 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -319,7 +319,17 @@ pub(crate) fn extended_range_colors(
+         .filter_map(|(i, c)| {
+             let c = c.as_ref()?;
+             let form = metal::format::ExtendedRange::of(c.pixel_format)?;
+-            let write = ExtendedRangeColor::new(form, c.blending_enabled).with_rounding(rounding);
++            // PORT GAP (mondrian): Apple's extended-range attachment takes no
++            // fixed-function blend on its raw integer view, and this translator
++            // version has no in-shader blend for it (the older translator's
++            // `lower/arith/extended_range/blend.rs`, 2,576 lines, is not ported).
++            // The pass is planned and linked unblended — the descriptor's
++            // `blendingEnabled` is dropped here, matching `pipeline::link::graphics`'s
++            // dropped blend usage — so CoreAnimation's XR10 pipelines build at all.
++            // Where the source covers the target the result is Metal's; where a
++            // fragment's alpha is below one the colour differs. A known gap with the
++            // blend port as its work item.
++            let write = ExtendedRangeColor::new(form, false).with_rounding(rounding);
+             Some((i as u32, write))
+         })
+         .collect()
 diff --git a/crates/metal2vulkan/src/pipeline/link.rs b/crates/metal2vulkan/src/pipeline/link.rs
 index 48083ad73..f4b859372 100644
 --- a/crates/metal2vulkan/src/pipeline/link.rs
@@ -8136,10 +8159,32 @@ index 48083ad73..f4b859372 100644
  /// Set 1 under the identity domains: the same layout for every pipeline, so the consumer binds one
  /// set for every command. Binding 0 is the sampled-image array and binding 1 the storage-image
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index af57b35a7..f8d802c10 100644
+index af57b35a7..164d10f84 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-@@ -434,7 +434,17 @@ pub fn graphics_state(
+@@ -223,12 +223,19 @@ fn textured_fetches(r: &RenderLinkInputs, fs: Option<&StageInterface>) -> Result
+         if metal::format::rotated_channels(pf)
+             || metal::format::ycbcr_renders(pf)
+             || metal::format::ycbcr_pass_refused(pf)
+-            || ExtendedRange::of(pf).is_some()
+         {
+             let refused = Unsupported::not_implemented(Feature::Format);
+             return Err(refused.at_attachment(Attachment::Color(color)).into());
+         }
+-        if sampled_type(pf).unwrap_or(SampledType::Float) != texels {
++        // PORT GAP (mondrian): an extended-range attachment is fetched through the raw
++        // image of its own texels (the pushed texture's view), whose unsigned integer
++        // class is what the fragment decodes (`color::value`'s `tile_value`); it is not
++        // a rotation and its view does hold the codes.
++        let expected = match ExtendedRange::of(pf) {
++            Some(_) => SampledType::Uint,
++            None => sampled_type(pf).unwrap_or(SampledType::Float),
++        };
++        if expected != texels {
+             return Err(invalid());
+         }
+     }
+@@ -434,7 +441,17 @@ pub fn graphics_state(
                      // alpha, the mask's alpha bit in red, and Metal's alpha blend in red.
                      let alpha_red = metal::format::alpha_in_red(a.pixel_format, p);
                      let rotated = metal::format::rotated_channels(a.pixel_format) || alpha_red;
@@ -8158,7 +8203,7 @@ index af57b35a7..f8d802c10 100644
                      // A blend into a two-plane YCbCr `_sRGB` twin a pass renders is not measured
                      // (`metal::format::ycbcr_renders`): whether Metal's tile blends the texels'
                      // linear values or their encoding.
-@@ -493,11 +503,21 @@ pub fn graphics_state(
+@@ -493,11 +510,21 @@ pub fn graphics_state(
                              Some(RotatedBlend::Synthesized(..)) | None => None,
                          },
                      };
@@ -8182,6 +8227,24 @@ index af57b35a7..f8d802c10 100644
                      }
                      let format = mapping.format;
                      Ok(ColorAttachmentState {
+@@ -871,11 +898,13 @@ fn reads_alpha_to_coverage(
+             metal: MetalAnswer::EndsProcess,
+         }));
+     }
+-    // An extended-range attachment 0 is written as raw texels, whose alpha the coverage cannot
+-    // read: what Metal's coverage is there is unmeasured.
++    // An extended-range attachment 0 is written as raw texels, whose alpha the
++    // fixed-function coverage cannot read. PORT GAP (mondrian): the pass is linked
++    // without alpha-to-coverage rather than refused, so CoreAnimation's XR10
++    // pipelines build; an edge the alpha would modulate is harder than Metal's
++    // (the blend/coverage port is the work item, with the in-shader blend).
+     if r.color_attachments[0].is_some_and(|a| ExtendedRange::of(a.pixel_format).is_some()) {
+-        let refused = Unsupported::not_implemented(Feature::Format);
+-        return Err(refused.at_attachment(Attachment::Color(0)).into());
++        return Ok(false);
+     }
+     let reads = fs.into_iter().flat_map(|f| &f.io.outputs).any(|o| {
+         o.role
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
 index 39d866106..be3a1e303 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv

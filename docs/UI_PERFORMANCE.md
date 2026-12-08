@@ -2006,7 +2006,16 @@ fuse conditions (`can_fuse_pass_specs`), not the defer ones. The OBS-5 `PF1`
 report (`nmb_device_phase1_pf_report`, 12 words) is printed as a telemetry row
 with the `counters::can_fuse_adjacent` reasons (body-unsafe, geometry,
 attachment, load/store action, resolve/ineligible, none-active) to name the one
-that fires.
+that fires. **Measured 2026-12-08 (swipes, new stack):** `pairs 14997, fused 0,
+unsafe 12100 (80.7%), geom 2780 (18.5%), att 117, action 0, resolve 0`. So the
+fuse step is rejected on `body_unsafe` for four fifths of the adjacent pairs and
+on a geometry mismatch (the passes' area or layer count) for the rest; no pair
+fails on store/load actions. The next question is which of `pf_body_unsafe`'s
+sets - fences (`updateFence:`/`waitForFence:`), commands that interrupt the
+rendering, shader writes outside the attachments, indirect draws, or depth tests
+without a depth attachment - fires for CoreAnimation's encoders, then whether the
+geometry mismatch is the per-layer offscreen passes (which cannot fuse with the
+screen-size canvas ones) or a difference the fusion could accept.
 
 ## Measurement traps
 
