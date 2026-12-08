@@ -290,6 +290,16 @@ compared as if they were one line, and the tick does not drop a record it has. T
 not the cap; the compositor's per-frame cost is - fourteen full-screen clears and renders that
 cannot merge.
 
+**No pair is covered, so a merge cannot be justified (measured 2026-12-08).** The batch line now
+carries every pass's reach and the containment count:
+`reach 3/474/35 covered 0 chainable 211 mergeable 0`. 474 of 512 passes reach only the tiles their
+own primitives touch (`Draws`), 35 reach every texel (`Every`) and 3 reach nothing, and **not one of
+the 211 chainable pairs has its second pass covering the first's reach**. Skipping the clear is
+therefore safe only where the second pass's draw geometry contains the first's, which the runtime
+records as a boolean and not as rects; proving it needs a new per-draw geometry instrument and a much
+larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
+frame is CoreAnimation encoding fewer passes, not the runtime merging them.
+
 **The clears are the runtime's own note, not CoreAnimation's (measured 2026-12-08).** The `pf6=512`
 above is the *planned* load action, and the runtime rewrites it: `clear_reach::dont_care_loads` maps
 every `DontCare` load of a stored attachment in a pass that draws to `Clear` (`clear_reach.rs:204-234`),
