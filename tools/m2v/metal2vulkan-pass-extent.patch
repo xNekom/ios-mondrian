@@ -297,7 +297,7 @@ index 000000000..d9a25fe7a
 +        })
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render/pass_steps.rs b/crates/metal2vulkan-runtime/src/render/pass_steps.rs
-index 61e2f4039..bf237224b 100644
+index 61e2f4039..1f36b9dbd 100644
 --- a/crates/metal2vulkan-runtime/src/render/pass_steps.rs
 +++ b/crates/metal2vulkan-runtime/src/render/pass_steps.rs
 @@ -205,6 +205,10 @@ impl PassSteps {
@@ -307,16 +307,16 @@ index 61e2f4039..bf237224b 100644
 +        // PORT DIAG (mondrian): the extent of this render pass, so a scene's
 +        // render-target area can be attributed without Turnip's pass ring.
 +        note_pass_target(self.render_area, pass, framebuffer);
-+        note_pass_extent(self.render_area);
++        note_pass_extent(self.render_area, command_buffer);
          // SAFETY: the caller's contract; the moved attachments rest in `GENERAL` until here.
          unsafe {
              render_target::moved_barriers(raw, command_buffer, moved, true, self.family);
-@@ -373,9 +377,184 @@ impl PassSteps {
+@@ -373,9 +377,198 @@ impl PassSteps {
                      .framebuffer(framebuffer.raw)
                      .render_area(self.render_area)
                      .clear_values(self.clear_values.as_slice());
 +                note_pass_target(self.render_area, pass.raw, framebuffer.raw);
-+                note_pass_extent(self.render_area);
++                note_pass_extent(self.render_area, command_buffer);
                  raw.cmd_begin_render_pass(command_buffer, &begin, vk::SubpassContents::INLINE);
                  raw.cmd_end_render_pass(command_buffer);
              }
@@ -430,12 +430,17 @@ index 61e2f4039..bf237224b 100644
 +    }
 +}
 +
-+fn note_pass_extent(area: vk::Rect2D) {
++fn note_pass_extent(area: vk::Rect2D, command_buffer: vk::CommandBuffer) {
++    use ash::vk::Handle;
 +    use std::sync::atomic::{AtomicU64, Ordering};
 +    use std::sync::{Mutex, OnceLock};
 +
 +    static TABLE: OnceLock<Mutex<Vec<(u32, u32, u64)>>> = OnceLock::new();
 +    static TOTAL: AtomicU64 = AtomicU64::new(0);
++    /// The last command buffer a pass belonged to, and how many the batch spans: with the total,
++    /// the passes a command buffer carries, which is what tells a frame's shape.
++    static LAST_CB: AtomicU64 = AtomicU64::new(u64::MAX);
++    static CBS: AtomicU64 = AtomicU64::new(0);
 +
 +    const BATCH: u64 = 512;
 +    let (width, height) = (area.extent.width, area.extent.height);
@@ -457,6 +462,11 @@ index 61e2f4039..bf237224b 100644
 +    if PREV_EXTENT.swap(packed, Ordering::Relaxed) == packed {
 +        SAME_AS_PREV.fetch_add(1, Ordering::Relaxed);
 +    }
++    if LAST_CB.swap(command_buffer.as_raw() as u64, Ordering::Relaxed)
++        != command_buffer.as_raw() as u64
++    {
++        CBS.fetch_add(1, Ordering::Relaxed);
++    }
 +    let total = TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
 +    if total % BATCH != 0 {
 +        return;
@@ -470,6 +480,7 @@ index 61e2f4039..bf237224b 100644
 +    let chainable = CHAINABLE.load(Ordering::Relaxed);
 +    let mergeable = MERGEABLE.load(Ordering::Relaxed);
 +    let covered = COVERED.load(Ordering::Relaxed);
++    let cbs = CBS.load(Ordering::Relaxed);
 +    let reaches = [
 +        REACHES[0].load(Ordering::Relaxed),
 +        REACHES[1].load(Ordering::Relaxed),
@@ -483,8 +494,11 @@ index 61e2f4039..bf237224b 100644
 +        }
 +    }
 +    let mut text = format!(
-+        "MONDRIAN PASS batch {BATCH} at {total} same {same} fusable {fusable} chainable {chainable} mergeable {mergeable} covered {covered} reach {}/{}/{} encoders {encoders}{refused}\n",
-+        reaches[0], reaches[1], reaches[2]
++        "MONDRIAN PASS batch {BATCH} at {total} pid {} cbs {cbs} same {same} fusable {fusable} chainable {chainable} mergeable {mergeable} covered {covered} reach {}/{}/{} encoders {encoders}{refused}\n",
++        std::process::id(),
++        reaches[0],
++        reaches[1],
++        reaches[2]
 +    );
 +    for (width, height, count) in rows.iter() {
 +        text.push_str(&format!("MONDRIAN PASS {width}x{height} n{count}\n"));
