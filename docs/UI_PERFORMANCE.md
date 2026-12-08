@@ -280,6 +280,17 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**The queued record's own fence takes the GPU wait out of the tick (measured 2026-12-08).**
+`0576` stamps `mondrian_uc_fence` into the display record at `swap()` and the tick tests *that*
+value (`mondrian_gpu_retired_at`) instead of the live global, so it no longer waits for work the
+compositor submitted after the frame it is about to copy. Booted from RAM with
+`mondrianfb_fps=1`: `gpuwait avg` reads **0, 2552 and 3220 us** where the product kernel read
+3.4-6.0 ms, `copy avg` falls from 4.8-7.5 ms to 1.1-4.7 ms, and `vsync 8332 us` with
+`intf +115..+120` are unchanged. The scenes are not identical - the tap that opens Settings did
+not land in that run, so the frames are a mixed idle/home sequence - so this is a first reading,
+not a closed A/B: the `FA` bins read 8.34 ms for 56% of frames (`kpx 7996`) with a 42 ms tail
+from the idle gaps.
+
 **A runtime merge cannot move `rp`/`kpx`, and `fusable` is 0 by construction (read 2026-12-08).**
 `rp` and `kpx` are counted by the bridge when CoreAnimation creates each
 `MTLRenderCommandEncoder`, before the runtime sees a pass, so they identify the scene and

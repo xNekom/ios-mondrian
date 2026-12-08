@@ -236,6 +236,17 @@ The primary model does `tools/`, patch ports, docs, log reading and the first
 diagnosis. A subagent gets exact paths, the minimal diff and the error, never
 whole files, and returns a patch applied here.
 
+**Parallelise the reading, not the device (measured 2026-12-08).** Independent questions
+that need only the repository go out as several `general`/`explore` subagents at once -
+one question each, one file set each, so no two write the same file - while the primary
+keeps the phone, the builds and the docs. Measured: five at once returned the fusion
+design, the donor verdict, the dock-noise mechanism, the silent CA fallback and the
+switcher's real cost inside the time one build takes, and two of them corrected
+instruments the primary had been trusting (`fusable` counted to zero by construction;
+`rp`/`kpx` cannot move with a runtime merge). Each prompt carries its own paths, the
+measured facts it must not re-derive, and the rule that it neither edits the tree nor
+touches the device.
+
 - Two failures on one compile error, patch refusal or bug; bare-metal shim/MMU,
   UFS/SPMI and pre-flash audits: `lowlevel` (`.opencode/agents/lowlevel.md`,
   `opencode-go/glm-5.3`).
