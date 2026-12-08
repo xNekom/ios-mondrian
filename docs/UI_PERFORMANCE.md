@@ -280,6 +280,18 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**Every compositor pass reads its own destination (measured 2026-12-08).** The refusal counters
+in the batch line name the field that keeps the pairs apart, and one code answers for all 512
+passes: `pf4=512`, `fetch_inputs` - every pass draws reading its colour attachment as an input
+attachment in rasterization order, which is the destination read of the blend. That is also why
+the translator's `FieldValue::FetchedColor` path never ran here: on a device with a framebuffer
+fetch the runtime lowers `[[color(n)]]` to an input attachment, not to the pushed raw view, so
+"CoreAnimation never fetches its attachments" was true of the translator's path and false of the
+pass. The guard refused it because an input-attachment read needs the attachment in the
+feedback-loop layout; the same `vk::RenderPass` already fixes that on both sides of a pair, and
+the continuation records the pass's own self-dependency between the two executions, so `plain`
+now allows a feedback pass with that reason written where the guard is.
+
 **The merge's guards refuse every pair on the home screen (measured 2026-12-08).**
 `render/pass_chain.rs` holds the three guards - `plain` (single sample, single layer, colours that
 load and store, no depth/stencil, no input attachment, no resolve, no memoryless), `nothing_after`
@@ -2247,6 +2259,12 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
   is only reachable scene by scene - the `K` row sums a command buffer's passes into one
   `kpx`, and the `FA` bins carry the previous frame's `kpx`, which is how the animation's
   4.5 Mpix against the home screen's 14.7 was named.
+- **A gate line can pass while the diagnostic is absent (measured 2026-12-08).** `device: Turnip`
+  comes from whatever bundle is loaded; a counter added to a newer bundle prints nothing when a
+  parallel deploy of the older one landed last. Two deploys racing means the last boot wins, and the
+  dump then carries the device line, 1130 `telemetry K` rows and **no** `MONDRIAN PASS` line at all.
+  Check for the diagnostic's own line in the same dump before reading any number, and never run a
+  deploy beside another job that touches the phone.
 - **A dump without `device: Turnip` is not a measurement (measured 2026-12-08).** CoreAnimation
   picks its renderer once per process, at the window server's start: it asks Metal for a device
   and only when that answers nil falls back to GLES, and `MTLRegisterDevices` drops a plug-in that
