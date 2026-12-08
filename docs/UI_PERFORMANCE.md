@@ -312,6 +312,16 @@ form had. The next line to print is the one both readings converge on: the surfa
 the `bytes_per_row` the region is built with, and the sampled and written `VkImage` handles, in the
 same diagnostic.
 
+**The runtime records one render pass per Vulkan command buffer (measured 2026-12-08).** The batch
+line now carries the process and how many command buffers it spans: `pid 57 cbs 512` for 512 passes,
+i.e. **every pass lands in a command buffer of its own** - this runtime gives each Metal render
+encoder its own `VkCommandBuffer`. So the pass count *is* the encoder count, `rp14` is
+CoreAnimation's own number for one command buffer, and the earlier "1151 encoders to 512 passes" was
+a ratio between two different counters (encoders created against passes begun), not a split made by
+the runtime. What still does not reconcile is the area: 14 encoders at `kpx 19547` average 1.4 Mpix
+while 478 of the 512 passes in the same histogram are 1440x3200, and the per-encoder dump
+(`NATIVE_METAL_DUMP_CB`, already in the frontend) is the instrument that settles it.
+
 **"Fourteen full-screen passes" is not what the counters say (read 2026-12-08).** `rp` and `kpx` are
 counted when CoreAnimation *creates* an encoder, and `kpx` is the level-0 colour attachment's area
 (`NativeBridgeMetalFrontend.mm:3040-3047`), while the pass counter counts lowering-time instances; 14
