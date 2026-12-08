@@ -312,6 +312,15 @@ form had. The next line to print is the one both readings converge on: the surfa
 the `bytes_per_row` the region is built with, and the sampled and written `VkImage` handles, in the
 same diagnostic.
 
+**CoreAnimation names its own encoders (measured 2026-12-09).** A per-pass line armed by
+`/private/var/vm/mondrian-passlog` prints each render pass with the label CoreAnimation gave its
+encoder: `metal2vulkan: pass N draws M size WxH label ...` reads `com.apple.coreanimation.
+assembly-encoder` for the canvas composite and `com.apple.coreanimation.offscreen-encoder` for a
+layer's own pass, which is the split the counters could only guess at. Two gaps in the line as it
+stands: the size reads `0x0` because the pending-attachment list is only filled under the dump's own
+gate, and the log caught six passes because the synthetic swipes moved the screen for under a second -
+the instrument needs the probe animation or a sustained drag to cover a transition.
+
 **A transition is three canvas passes; the settled frame fits the period (measured 2026-12-08).** From the
 same 805 command buffers, commit-to-completion by shape: `rp1` (565 frames) **6.20 ms** at `kpx 4500`
 (one canvas), `rp4` (192) **14.28 ms** at `kpx 9560`, `rp10` (36) **17.80 ms** at `kpx 14201` and `rp12`
