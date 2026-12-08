@@ -2270,6 +2270,14 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
   is only reachable scene by scene - the `K` row sums a command buffer's passes into one
   `kpx`, and the `FA` bins carry the previous frame's `kpx`, which is how the animation's
   4.5 Mpix against the home screen's 14.7 was named.
+- **The kernel banner cannot prove a RAM boot once boot_b carries the same kernel (measured
+  2026-12-08).** `cycle.sh` proves the boot by the `Darwin Kernel Version` line and an uptime under
+  240 s; after the product image is built from the same kernel both images answer with the same
+  banner, so a RAM boot that dies at the shim handoff and falls back to `boot_b` passes that check.
+  The tell is the arguments: a boot meant to carry a test flag must show it in the dump's
+  `MONDRIAN BOOT: args 60x bytes ...` line. Measured: a `cycle.sh --no-build` boot with
+  `mondrianfb_fps=1` in the cmdline answered with the product line, no `MONDRIAN FB: fps` line at
+  all and `fps flag in args: False`.
 - **A gate line can pass while the diagnostic is absent (measured 2026-12-08).** `device: Turnip`
   comes from whatever bundle is loaded; a counter added to a newer bundle prints nothing when a
   parallel deploy of the older one landed last. Two deploys racing means the last boot wins, and the
