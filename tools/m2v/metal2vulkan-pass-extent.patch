@@ -1,5 +1,5 @@
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 812f5d086..0c045ac23 100644
+index 812f5d086..47fae28fc 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
 @@ -398,6 +398,7 @@ mod late_resolve;
@@ -20,7 +20,7 @@ index 812f5d086..0c045ac23 100644
          // Metal's process ends here under some protection options (`command_buffer/protection.rs`).
          self.refuse_protected_encoder("render_command_encoder")?;
          self.open_render(descriptor, None, None)
-@@ -5242,6 +5246,20 @@ impl RenderLowering {
+@@ -5242,6 +5246,25 @@ impl RenderLowering {
                  sets: Default::default(),
              },
          };
@@ -36,12 +36,17 @@ index 812f5d086..0c045ac23 100644
 +                framebuffer.layers,
 +                steps.render_area,
 +                pass_chain::first_refusal(&layout, &steps),
++                match reach {
++                    clear_reach::PassReach::Nothing => 0,
++                    clear_reach::PassReach::Draws => 1,
++                    clear_reach::PassReach::Every => 2,
++                },
 +            );
 +        }
          // An inline first instance's steps before it go before the pass, into the command buffer
          // before the pass's, as the end records them before the pass's first instance; the
          // encoder then records on in the pass's, after that instance (`render/inline_first.rs`).
-@@ -10970,6 +10988,11 @@ impl Recording<'_> {
+@@ -10970,6 +10993,11 @@ impl Recording<'_> {
      /// recorded into it bound (each recorded through it). With a pair, the pass is one
      /// `render_target` made, of no views (`snapshot::Pair::record`).
      unsafe fn record(&self, bound: &mut Bound) -> Recorded {
@@ -292,7 +297,7 @@ index 000000000..d9a25fe7a
 +        })
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render/pass_steps.rs b/crates/metal2vulkan-runtime/src/render/pass_steps.rs
-index 61e2f4039..91a1b45ef 100644
+index 61e2f4039..bf237224b 100644
 --- a/crates/metal2vulkan-runtime/src/render/pass_steps.rs
 +++ b/crates/metal2vulkan-runtime/src/render/pass_steps.rs
 @@ -205,6 +205,10 @@ impl PassSteps {
@@ -306,7 +311,7 @@ index 61e2f4039..91a1b45ef 100644
          // SAFETY: the caller's contract; the moved attachments rest in `GENERAL` until here.
          unsafe {
              render_target::moved_barriers(raw, command_buffer, moved, true, self.family);
-@@ -373,9 +377,164 @@ impl PassSteps {
+@@ -373,9 +377,184 @@ impl PassSteps {
                      .framebuffer(framebuffer.raw)
                      .render_area(self.render_area)
                      .clear_values(self.clear_values.as_slice());
@@ -336,6 +341,12 @@ index 61e2f4039..91a1b45ef 100644
 +static REFUSALS: [std::sync::atomic::AtomicU64; 37] =
 +    [const { std::sync::atomic::AtomicU64::new(0) }; 37];
 +static CHAINABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++/// The previous pass's reach (`0` nothing, `1` its draws, `2` every texel) and how many pairs a
++/// merge could take because the second covers everything the first did.
++static PREV_REACH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++static COVERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++static REACHES: [std::sync::atomic::AtomicU64; 3] =
++    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 +static MERGEABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +
 +pub(super) fn note_chain_key(
@@ -346,6 +357,7 @@ index 61e2f4039..91a1b45ef 100644
 +    layers: u32,
 +    area: vk::Rect2D,
 +    refusal: u8,
++    reach: u8,
 +) {
 +    use ash::vk::Handle;
 +    use std::sync::atomic::Ordering;
@@ -371,10 +383,16 @@ index 61e2f4039..91a1b45ef 100644
 +        | area.extent.height as u64);
 +    let repeated = PREV_CHAIN.swap(hash, Ordering::Relaxed) == hash;
 +    let before = PREV_REFUSAL.swap(refusal, Ordering::Relaxed);
++    let reached = PREV_REACH.swap(reach, Ordering::Relaxed);
++    REACHES[(reach as usize).min(2)].fetch_add(1, Ordering::Relaxed);
 +    if repeated {
 +        CHAINABLE.fetch_add(1, Ordering::Relaxed);
 +        if refusal == 0 && before == 0 {
 +            MERGEABLE.fetch_add(1, Ordering::Relaxed);
++        }
++        // The second pass covers every texel, or the first reached none.
++        if reach == 2 || reached == 0 {
++            COVERED.fetch_add(1, Ordering::Relaxed);
 +        }
 +    }
 +    REFUSALS[refusal as usize].fetch_add(1, Ordering::Relaxed);
@@ -451,6 +469,12 @@ index 61e2f4039..91a1b45ef 100644
 +    let fusable = FUSABLE.load(Ordering::Relaxed);
 +    let chainable = CHAINABLE.load(Ordering::Relaxed);
 +    let mergeable = MERGEABLE.load(Ordering::Relaxed);
++    let covered = COVERED.load(Ordering::Relaxed);
++    let reaches = [
++        REACHES[0].load(Ordering::Relaxed),
++        REACHES[1].load(Ordering::Relaxed),
++        REACHES[2].load(Ordering::Relaxed),
++    ];
 +    let mut refused = String::new();
 +    for (code, count) in REFUSALS.iter().enumerate() {
 +        let count = count.load(Ordering::Relaxed);
@@ -459,7 +483,8 @@ index 61e2f4039..91a1b45ef 100644
 +        }
 +    }
 +    let mut text = format!(
-+        "MONDRIAN PASS batch {BATCH} at {total} same {same} fusable {fusable} chainable {chainable} mergeable {mergeable} encoders {encoders}{refused}\n"
++        "MONDRIAN PASS batch {BATCH} at {total} same {same} fusable {fusable} chainable {chainable} mergeable {mergeable} covered {covered} reach {}/{}/{} encoders {encoders}{refused}\n",
++        reaches[0], reaches[1], reaches[2]
 +    );
 +    for (width, height, count) in rows.iter() {
 +        text.push_str(&format!("MONDRIAN PASS {width}x{height} n{count}\n"));
