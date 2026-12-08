@@ -232,9 +232,12 @@ moving layer on the render server's clock, no touch involved), 200 consecutive l
 read `fps 120 ... present 120 ... tick 0 120 0 0 ... copy avg 1.1 ms max 2.8 ms
 gpuwait 0 ... vsync 8333 us intf +115`. Every one of the 120 ticks finds exactly one
 record - no empty tick and no doubled tick - so CoreAnimation, the runtime, Turnip and
-this port's single-record tick swap hold the panel's period frame for frame. The
-display path is therefore not what keeps the UI at 60, and neither triple buffering nor
-the direct scan is needed for 120 presents: the floor belongs to the scene. The home
+this port's single-record tick swap hold the panel's period frame for frame. The client's
+own bins agree (`tools/frame-period.py` over the same dumps): **23,530 of 23,625 frames at
+8.33 ms** with `kpx 4506`, weighted 8.37 ms - 119 a second, and the fastest bin *reaches*
+8.33 ms. The display path is therefore not what keeps the UI at 60, and neither triple
+buffering nor the direct scan is needed for 120 presents: the floor belongs to the scene,
+which in that animation is a third of the home screen's render-target area. The home
 screen's own frame (`rp7 dr73 kpx14669`, 9-16 ms) cannot fit 8.33 ms, and that is where
 120 for the UI comes from - fewer passes or less area, not another buffer. The same
 line at rest reads `fps 0 ... tick 120 0 0 0`, so a static screen and a missing touch
