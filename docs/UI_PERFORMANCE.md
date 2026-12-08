@@ -2024,14 +2024,14 @@ draw-body conditions are now counted per cause and printed in the `PF1` row's
 snapshot grown to 21 words. **The execution counters' own reasons (measured
 2026-12-08):** `can_fuse_pass_specs` now reports why the begin refused the parked
 pass, printed in the `PFE` row (`vis cmd alias over resolve geom att action`).
-Under a swipe the compositor read `PF fused 0 parks 9143 flush 9143` and
-`PFE vis 0 cmd 0 alias 0 over 0 resolve 0 geom 0 att 8885 action 258`: almost
-every park is refused because the two encoders' attachment identity differs
-(`texture_id/image/view/level/layer/layers/format/samples/linear/home/layout`),
-and the rest because a store/load action is not the `Store`/`Load` pair. None is
-refused for visibility, command-buffer opening, aliasing, over conflicts,
-resolving or geometry. So the fusion question is now one field of the attachment
-identity, to name on the next run.
+Under a swipe the compositor read `PF fused 0 parks 9143 flush 9143` and the
+begin refused 8885 of them **on geometry** (`area/reach/layers/samples`) and 258
+on the attachment identity, with none on visibility, the command buffer, aliasing,
+over conflicts or resolving. (The first `PFE` row printed the counters one word
+off - it read reason 7 under the `att` label - and the corrected row now maps
+reason `r` to `[10+r]`.) The identity's fields and the store/load pair are counted
+at `[22..35]` and printed by the `PFEA` rows, so the next run names exactly what
+differs instead of stopping at "geometry" or "identity".
 
 ## Measurement traps
 
