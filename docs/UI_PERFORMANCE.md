@@ -224,6 +224,23 @@ fourteen - which is CoreAnimation's encoding, not the bridge's - or the display
 to compose layers in hardware planes; there is no remaining kernel or runtime
 knob in this port's stack.
 
+**The donor's two CA boot arguments reach the kernel and change the cadence, not the
+cost (measured 2026-12-08).** Built the product image with `ca-triple-buffer=1
+ca-free-wakeup=1` appended - 603 bytes, `usb=2` and the stamp kept, and the
+`mondriankill`/`mondrianaudioprobe`/`glblob`/`mondrianbt` tokens dropped to make
+room - and booted it with the older stack in the root. The line carries both
+arguments, 0 `CRASH backboardd`, a device in backboardd, SpringBoard and chronod,
+and the UI is correct (`out/restored-old.png`). The compositor's rows
+(`tools/frame-period.py`) read: idle home screen **16.0 ms** between command
+buffers (`rp7 dr73 kpx14669`, `ctc` 28 ms) against **62 ms median, wake-on-change**
+without the arguments (same screen, `kpx9842`, `ctc` 8.6 ms) - so the arguments do
+change the pacing, but into a free-running 60 Hz loop, and they never reach
+8.3 ms. With Settings open and scrolling they read **10.0 ms** median between
+rows (`rp1 dr129 kpx4500` alternating with `rp7 dr138 kpx9026`), the same frame
+cost the product line measures there (8.5 ms per frame). What unlocks 120 is
+therefore not a boot flag on this port: it is the driver's own swap path
+(`fSwapWait` and the tick) and its triple buffering, which still do not exist.
+
 **The donor proves the route, and it is three things this port lacks (read
 2026-12-07).** The same stack - AdrenoMetal, metal2vulkan, Turnip - is validated at
 120 Hz on `sheng` (SM8550, Adreno 740, 3048x2032): a full-screen 3048x2032 blur
@@ -1995,10 +2012,12 @@ image) and back on with `0x29` from the tick, so the wake needs no frame.
 fragment decodes it), the write planned unblended and the XR10 coverage dropped,
 backboardd stays up: 0 `CRASH backboardd` lines, a device in backboardd,
 SpringBoard and PosterBoard, and the compositor's frames in telemetry (`rp14
-dr70 kpx38780 ctc≈22-23 ms`, about 43 a second under a swipe). The dock and the
-widget's right edge show blocky corruption - that is the dropped blend and the
-raw-code fetch, the gaps this port stands in for - so the UI is not yet usable as
-the product, and the phone still runs the old stack for that.
+dr70 kpx38780 ctc≈22-23 ms`, about 43 a second under a swipe). The dock, the
+Search pill and the dock icons come out as saturated noise while the widget's
+opaque content is identical to the old stack's, so the corruption is in the
+blurred and translucent materials and not in a dropped blend: the compositor
+targets plain BGRA8 (see the measurement traps). The UI is therefore not usable
+as the product, and the phone still runs the old stack for that.
 **The fusion counters now read (measured 2026-12-08):** in backboardd,
 `parks 12250, flush 12250, fused 0`. Every finishing encoder parks (the defer
 conditions pass) and every park is flushed unmerged, so the rejection is in the
@@ -2045,37 +2064,45 @@ direct scan), plus the extended-range blend/coverage for correctness.
 
 ## Measurement traps
 
+- **The compositor's rows come in descending batches, and the ring keeps two boots.** A
+  `telemetry K<n>` batch is printed newest first, runs of a few dozen rows, and the dump
+  starts with a wrapped fragment plus an earlier boot's indices, so an interval computed in
+  file order reads zero, negative or 433 s (measured 2026-12-08). `tools/frame-period.py`
+  takes the newest contiguous chunk (index down by one, time down) and reports the period,
+  the `ctc` median and the `rp`/`kpx` sets; use it instead of an ad-hoc `grep`.
+- **A home-screen frame is only comparable at equal `kpx`.** The same `rp7` frame reads
+  `kpx14669` with the widget page up and `kpx9842` on the first page, so two boots that
+  show a different page cannot be compared by `ctc` or by the period alone (measured
+  2026-12-08). Pin the scene - Settings, or the same page - and read `kpx` before the cost.
 - **The runtime's artifact cache is keyed by `NMB_RUNTIME_ID`, not by the code.** The bridge
   builds with a fixed `NMB_RUNTIME_ID` (`mondrian-degrade` here) and the cache namespace is
   that name, so a rebuilt runtime reuses the previous build's compiled pipelines: measured
   2026-12-08, a build whose fragment inputs had changed failed the pipeline with
   `NeedsInput(ColorWrites)` against the stale artifact. Bump the id (a new namespace) or
   clear `/private/var/tmp/m2v/runtime-<id>` on every translator or bridge change.
-- **CoreAnimation does not fetch its attachments on this port (measured 2026-12-08).** With
-  the runtime instrumented, neither `color::select_param` (a colour input) nor
-  `FieldValue::FetchedColor` ever runs in any CoreAnimation process, so the dock/widget
-  corruption is not a framebuffer fetch and the in-shader blend would have had no
-  destination of its own to read: the extended-range path is a *write* plus a later
-  *sampler* read. The pass diagnostic (`pass c0 pf <metal> image <vk>`) works but was
-  printed once per process and the compositor's first pass has no colour attachment, so
-  it must key on the pixel format to catch the XR10 pass.
-- **The blend's destination read is the missing piece.** The in-shader source-over blend
-  is implemented in the newer translator (`BlendSpec` in `LoweringInputs`, planned in
-  `stage_io::extended_color`, the destination fetched through `color::pushed_texel` and
-  decoded with `extended_range::tile_value`, `out = src + dst * (1 - src.a)` in `f32`,
-  trimmed to the raw components at the store). Measured 2026-12-08: with it enabled the
-  pipeline builds and backboardd stays up, but the whole canvas comes out as noise - the
-  pushed raw view of the attachment does not fetch that attachment's texels. The code says
-  why: the pushed element (`texture.rs`, `second_resource_id`) is the image's *sampled*
-  view at index + `TEXTURES`, made with the image's own format; but a CoreAnimation XR10
-  target is an IOSurface whose two planes the surface import holds as separate plane
-  images, while `tile_value`'s `Planes` decode expects Metal's contiguous two-plane
-  texture (`[colour word, alpha byte]` a texel, `bind::two_plane_texels` in the older
-  translator). Reading `R32G32_UINT` from plane 0 takes the next pixel as the alpha word.
-  So the fix is either a plane-aware fetched-colour read (two views) or importing such a
-  surface as one contiguous `R32G32` image. Disabled again in `color_writes::
-  extended_range_colors` until then (the unblended gap with localized corruption is the
-  better state).
+- **The compositor's colour target is plain BGRA8, so the extended-range work is not on
+  its path (measured 2026-12-08).** The runtime's pass diagnostic (`pass c0 pf <metal>
+  image <vk>`, now printed periodically instead of once per process) reads `pf 80 image 44`
+  in backboardd, SpringBoard and chronod: `MTLPixelFormatBGRA8Unorm` into
+  `VK_FORMAT_B8G8R8A8_UNORM`, a single-plane image of the format's own. No CoreAnimation
+  pass on the home screen targets XR10 - the `w30r` surfaces exist only in boots that ran a
+  poster extension or Photos - and neither `color::select_param` nor
+  `FieldValue::FetchedColor` ever runs in the compositor, so it fetches no attachment
+  either. Consequence: the extended-range blend and the raw-code fetch cannot be what
+  corrupts the dock. The in-shader source-over is implemented in the newer translator
+  (`BlendSpec` in `LoweringInputs`, planned in `stage_io::extended_color`, the destination
+  through `color::pushed_texel` and `extended_range::tile_value`, `out = src + dst *
+  (1 - src.a)` in `f32`, trimmed to the raw components at the store) and stays disabled in
+  `color_writes::extended_range_colors`; do not spend another boot on it for this
+  corruption.
+- **What the new stack's corruption is (measured 2026-12-08).** Comparing the two stacks'
+  screens: the widget's opaque content is identical, and what is wrong is exactly the
+  blurred and translucent materials - the dock's backdrop, the Search pill and the dock
+  icons drawn through them - which come out as saturated salt-and-pepper noise, plus black
+  speckles outside the widget's rounded corners. Noise rather than sheared or mis-scaled
+  content says those passes sample memory nothing wrote (an intermediate left
+  uninitialised, a mip level never generated, or a sampled view of a second image), which
+  is a runtime binding or store problem and not a blend formula.
 - **The refusal's tail never reaches the ring.** The plug-in's stderr capture
   prints a long line in `fgets` chunks of 399 bytes and logs only chunks that are
   among the first 40 or contain `metal2vulkan:`; a runtime refusal's `symbol:` sits
