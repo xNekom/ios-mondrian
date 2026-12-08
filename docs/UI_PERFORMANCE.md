@@ -224,22 +224,21 @@ fourteen - which is CoreAnimation's encoding, not the bridge's - or the display
 to compose layers in hardware planes; there is no remaining kernel or runtime
 knob in this port's stack.
 
-**The donor's two CA boot arguments reach the kernel and change the cadence, not the
-cost (measured 2026-12-08).** Built the product image with `ca-triple-buffer=1
-ca-free-wakeup=1` appended - 603 bytes, `usb=2` and the stamp kept, and the
-`mondriankill`/`mondrianaudioprobe`/`glblob`/`mondrianbt` tokens dropped to make
-room - and booted it with the older stack in the root. The line carries both
-arguments, 0 `CRASH backboardd`, a device in backboardd, SpringBoard and chronod,
-and the UI is correct (`out/restored-old.png`). The compositor's rows
-(`tools/frame-period.py`) read: idle home screen **16.0 ms** between command
-buffers (`rp7 dr73 kpx14669`, `ctc` 28 ms) against **62 ms median, wake-on-change**
-without the arguments (same screen, `kpx9842`, `ctc` 8.6 ms) - so the arguments do
-change the pacing, but into a free-running 60 Hz loop, and they never reach
-8.3 ms. With Settings open and scrolling they read **10.0 ms** median between
-rows (`rp1 dr129 kpx4500` alternating with `rp7 dr138 kpx9026`), the same frame
-cost the product line measures there (8.5 ms per frame). What unlocks 120 is
-therefore not a boot flag on this port: it is the driver's own swap path
-(`fSwapWait` and the tick) and its triple buffering, which still do not exist.
+**The donor's two CA boot arguments change nothing measurable (measured 2026-12-08).**
+Built the product image with `ca-triple-buffer=1 ca-free-wakeup=1` appended - 603
+bytes, `usb=2` and the stamp kept, and `mondriankill=none` (absent behaves the same),
+`mondrianaudioprobe=2`, `glblob=1` and `mondrianbt=1` dropped to make room - and
+booted it with the older stack in the root: both arguments reach the kernel, 0
+`CRASH backboardd`, a device in backboardd, SpringBoard and chronod, and the UI is
+correct. With Settings open and scrolling, the compositor's rows
+(`tools/frame-period.py`) read **10.0 ms median** between command buffers on *both*
+boots - the arguments' 603-byte line and the product's 604-byte one - with the same
+`rp {1,7,8}` and `kpx {4500, 9026, 9058}` sets and `ctc` 10.4 against 13.3 ms. That is
+100 frames a second on a light scene, with or without the flags. The idle home screen
+did differ (a free-running 16.0 ms loop with the arguments, wake-on-change without),
+but those two boots showed different pages (`kpx14669` against `9842`), so it is not
+a controlled comparison and is not a gain. Triple buffering and free wakeups are
+therefore the driver's swap path (`fSwapWait` and the tick), not a boot flag.
 
 **The donor proves the route, and it is three things this port lacks (read
 2026-12-07).** The same stack - AdrenoMetal, metal2vulkan, Turnip - is validated at
@@ -2070,6 +2069,13 @@ direct scan), plus the extended-range blend/coverage for correctness.
   file order reads zero, negative or 433 s (measured 2026-12-08). `tools/frame-period.py`
   takes the newest contiguous chunk (index down by one, time down) and reports the period,
   the `ctc` median and the `rp`/`kpx` sets; use it instead of an ad-hoc `grep`.
+- **A quiet compositor swallows the synthetic touch (measured 2026-12-08).** Once the
+  screen stops changing, the compositor stops encoding (`0 panel changes` in
+  `usb-ring.py fps`, no new `telemetry K` rows for minutes) and the panel keeps the last
+  frame, which reads as a freeze. In that state `usb-ring.py tap 208 750` did not open
+  Settings and a stuck touch mark stayed on the wallpaper; after a reboot the same tap
+  opened Settings, which rendered complete (`out/tap-after-reboot.png`). Before calling
+  touch broken, confirm the compositor is live and reboot if it has gone quiet.
 - **A home-screen frame is only comparable at equal `kpx`.** The same `rp7` frame reads
   `kpx14669` with the widget page up and `kpx9842` on the first page, so two boots that
   show a different page cannot be compared by `ctc` or by the period alone (measured
