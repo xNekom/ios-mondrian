@@ -2045,6 +2045,12 @@ direct scan), plus the extended-range blend/coverage for correctness.
 
 ## Measurement traps
 
+- **The runtime's artifact cache is keyed by `NMB_RUNTIME_ID`, not by the code.** The bridge
+  builds with a fixed `NMB_RUNTIME_ID` (`mondrian-degrade` here) and the cache namespace is
+  that name, so a rebuilt runtime reuses the previous build's compiled pipelines: measured
+  2026-12-08, a build whose fragment inputs had changed failed the pipeline with
+  `NeedsInput(ColorWrites)` against the stale artifact. Bump the id (a new namespace) or
+  clear `/private/var/tmp/m2v/runtime-<id>` on every translator or bridge change.
 - **The blend's destination read is the missing piece.** The in-shader source-over blend
   is implemented in the newer translator (`BlendSpec` in `LoweringInputs`, planned in
   `stage_io::extended_color`, the destination fetched through `color::pushed_texel` and
