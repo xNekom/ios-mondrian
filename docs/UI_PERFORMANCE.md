@@ -256,6 +256,18 @@ Vulkan render area is open. What the counter settles is the shape: cutting the a
 cutting the **number of full-screen passes**, which is CoreAnimation's encoding, not a layer
 that can be hidden.
 
+**CoreAnimation opens more encoders than the runtime begins passes (measured 2026-12-08).**
+The same counter also counts `render_command_encoder` calls, and the first batch reads
+`MONDRIAN PASS batch 512 at 512 encoders 1151`: 1151 encoders produced 512 render-pass
+instances, so most of CoreAnimation's encoders never begin a Vulkan pass (state-only
+encoders, or draws the runtime serves without one). The fourteen passes a command buffer
+are therefore CoreAnimation's own non-empty encoders and not a runtime split, and cutting
+the count means CoreAnimation encoding fewer of them - which is what pass fusion was for.
+That refusal was recorded as a geometry mismatch in the newer stack, but this counter puts
+477 of 512 passes on the same 1440x3200 extent, so the field to re-read is `reach`: the
+passes cover the same attachment without covering the same viewport. (The line carries no
+pid, so a batch is one process's but not a named one.)
+
 **The wallpaper costs the copy, not a render pass (measured 2026-12-08).** Booting with
 `mondrianfb_fps=1` and toggling the hook's own knobs (`/private/var/vm/mondrian-hide-wall`,
 `mondrian-hide-replica`, polled every second, no reboot), the compositor's bins
