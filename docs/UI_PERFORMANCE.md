@@ -312,6 +312,17 @@ form had. The next line to print is the one both readings converge on: the surfa
 the `bytes_per_row` the region is built with, and the sampled and written `VkImage` handles, in the
 same diagnostic.
 
+**A transition is three canvas passes; the settled frame fits the period (measured 2026-12-08).** From the
+same 805 command buffers, commit-to-completion by shape: `rp1` (565 frames) **6.20 ms** at `kpx 4500`
+(one canvas), `rp4` (192) **14.28 ms** at `kpx 9560`, `rp10` (36) **17.80 ms** at `kpx 14201` and `rp12`
+(12) 17.85 ms at 14110. The settled home screen composites in one full-screen pass at 6.2 ms - inside
+the 8.33 ms period - while a page transition is **three canvas passes** (13.8 of its 14.2 Mpix; the
+seven to nine small captures add area but little time) and costs 14-18 ms. The transitions are what
+the 14-20 ms bins are made of, so the lever there is the number of canvas passes a transition needs,
+not the material captures. And the surfaces' pitches are padded everywhere (`1440x3200` at `bpr 5888`
+against `w*4` 5760, small ones to 128-byte steps), which is normal, so the dock noise is not a plain
+unpadded-pitch case: the pitch has to be printed at the runtime's copy, not inferred from the surfaces.
+
 **The settled home screen is one canvas pass; the transitions are ten (measured 2026-12-08).** The `K`
 rows now carry each command buffer's encoders split by size (`big` = a colour 0 of at least 3 Mpix,
 `small` otherwise). Over 805 rows: **565 read `rp1 big1 small0`** (one full-screen encoder, 39 draws
