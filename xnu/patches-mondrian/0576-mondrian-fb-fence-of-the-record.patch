@@ -1,0 +1,105 @@
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -5764,6 +5764,37 @@
+  * no, leaves the record queued for the next tick: the panel holds the frame it
+  * has, and the tick does not spend the period in the spin below.
+  */
++/*
++ * The fence this instant: what a queued display record stamps so that the tick
++ * tests the work that existed when the record was made, not everything the
++ * compositor has submitted since (the global advances with every later batch).
++ */
++uint32_t
++mondrian_gpu_fence_now(void)
++{
++	return mondrian_uc_fence;
++}
++
++/*
++ * Whether `fence` has retired: 0 when it has (or when nothing was in flight
++ * when the record was made), -1 while it is still ahead of the GPU.
++ */
++int
++mondrian_gpu_retired_at(uint32_t fence)
++{
++	volatile uint32_t *view = (volatile uint32_t *)mondrian_cp_memptr_view;
++
++	if (fence == 0) {
++		return 0;
++	}
++	if (view == NULL) {
++		return -1;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	return ((int32_t)(view[mondrian_uc_fence_word(fence)] - fence) >= 0)
++	    ? 0 : -1;
++}
++
+ int
+ mondrian_gpu_retired(void)
+ {
+@@ -5983,6 +6014,19 @@
+ 	return -1;
+ }
+ 
++uint32_t
++mondrian_gpu_fence_now(void)
++{
++	return 0;
++}
++
++int
++mondrian_gpu_retired_at(uint32_t fence)
++{
++	(void)fence;
++	return -1;
++}
++
+ int
+ mondrian_gpu_uc_wait(uint32_t fence, uint32_t timeout_ms)
+ {
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -214,6 +214,8 @@
+ /* the GPU's fence wait: this file is C++, the driver is C */
+ extern "C" int mondrian_gpu_retire(void);
+ extern "C" int mondrian_gpu_retired(void);
++extern "C" uint32_t mondrian_gpu_fence_now(void);
++extern "C" int mondrian_gpu_retired_at(uint32_t fence);
+ extern "C" uint32_t mondrian_touch_poll_count(void);
+ extern "C" uint32_t mondrian_touch_event_count(void);
+ extern "C" void mondrian_touch_event_gap_report(void);
+@@ -981,6 +983,8 @@
+ 	uint32_t      fQueueSeq[MONDRIAN_FB_QUEUE];
+ 	/* the tick serial each queued record was made in */
+ 	uint32_t      fQueueTick[MONDRIAN_FB_QUEUE];
++	/* the fence stamped into each queued record, when it was queued */
++	uint32_t      fQueueFence[MONDRIAN_FB_QUEUE];
+ 	uint32_t      fSwapSeq;
+ 	uint32_t      fPresentedSeq;
+ 	/* When in the second the empty ticks fell, and how late the swaps were. */
+@@ -1617,6 +1621,7 @@
+ 	for (unsigned i = 0; i < MONDRIAN_FB_QUEUE; i++) {
+ 		fQueueSeq[i] = 0;
+ 		fQueueTick[i] = 0;
++		fQueueFence[i] = 0;
+ 	}
+ 	fSwapWait = NULL;
+ 	for (unsigned i = 0; i < MONDRIAN_INTF_N; i++) {
+@@ -2071,7 +2076,7 @@
+ 			    fb->fQueueTick[fb->fQueueHead];
+ 
+ 			have = age >= 2 || (age >= 1 &&
+-			    mondrian_gpu_retired() == 0);
++			    mondrian_gpu_retired_at(fb->fQueueFence[fb->fQueueHead]) == 0);
+ 		}
+ 		if (have) {
+ 			memcpy(rec, fb->fQueue[fb->fQueueHead], sizeof(rec));
+@@ -2808,6 +2813,7 @@
+ 	memcpy(fQueue[tail], rec, sizeof(fQueue[0]));
+ 	fQueueSeq[tail] = seq;
+ 	fQueueTick[tail] = (uint32_t)fVsyncCount;
++	fQueueFence[tail] = mondrian_gpu_fence_now();
+ 	fQueueCount++;
+ 	IOLockUnlock(fLock);
+ 	/*
