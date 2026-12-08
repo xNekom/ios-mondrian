@@ -2051,6 +2051,14 @@ direct scan), plus the extended-range blend/coverage for correctness.
   2026-12-08, a build whose fragment inputs had changed failed the pipeline with
   `NeedsInput(ColorWrites)` against the stale artifact. Bump the id (a new namespace) or
   clear `/private/var/tmp/m2v/runtime-<id>` on every translator or bridge change.
+- **CoreAnimation does not fetch its attachments on this port (measured 2026-12-08).** With
+  the runtime instrumented, neither `color::select_param` (a colour input) nor
+  `FieldValue::FetchedColor` ever runs in any CoreAnimation process, so the dock/widget
+  corruption is not a framebuffer fetch and the in-shader blend would have had no
+  destination of its own to read: the extended-range path is a *write* plus a later
+  *sampler* read. The pass diagnostic (`pass c0 pf <metal> image <vk>`) works but was
+  printed once per process and the compositor's first pass has no colour attachment, so
+  it must key on the pixel format to catch the XR10 pass.
 - **The blend's destination read is the missing piece.** The in-shader source-over blend
   is implemented in the newer translator (`BlendSpec` in `LoweringInputs`, planned in
   `stage_io::extended_color`, the destination fetched through `color::pushed_texel` and
