@@ -1,73 +1,49 @@
 #!/usr/bin/env python3
-"""The compositor's frame period, from a ring dump's `telemetry K` rows.
+"""The compositor's commit interval, from a ring dump's `telemetry FA` rows.
 
-    tools/frame-period.py out/ring.txt [--process backboardd] [--rows 60]
+    tools/frame-period.py out/ring.txt [--process backboardd]
 
-Each `telemetry K<n>` row is one command buffer of the compositor:
-`rp` render passes, `dr` draws, `kpx` the summed render-target area and `ctc` the
-time from commit to the completion callback. The interval between consecutive
-rows is the frame period - the only rate that belongs to the compositor rather
-than to the panel, which `usb-ring.py fps` cannot resolve past its sample rate.
+The runtime bins every command buffer by the interval since the previous one and
+prints, for each bin, the frame count `n`, the mean interval `I` (microseconds)
+and the mean render-target area `kpx`:
 
-Two facts make a naive reading wrong, both measured 2026-12-08:
-the dump lists the newest row first, and the ring keeps an earlier boot's rows,
-so their indices repeat. An interval computed in file order, or after sorting by
-index, reads zero or negative. This keeps the newest run whose indices step down
-by one and whose time steps up, which is one continuous sequence of command
-buffers.
+    telemetry FA0 n420 I9138 pg8460 enc389 res1403 kpx9786 hv0
+
+`I` is the compositor's own frame period - the number that has to reach 8333 us
+for 120 Hz - and it is the only one that can: the panel's count needs the
+kernel's `MONDRIAN FB: fps ... present` line, and `usb-ring.py fps` samples the
+glass too slowly to resolve it.
+
+Do not measure the period from the spacing of `telemetry K` rows: the ring drops
+rows under load, so consecutive rows in a dump can be several frames apart
+(measured 2026-12-08: 10.0 and 16.0 ms from `K` spacing against a fast bin of
+8.8-9.1 ms in the same dump).
 """
 
 import argparse
 import re
-import statistics
 import sys
 
-ROW = re.compile(
-    rb"\[(?P<proc>\w+)[ \d]*\]: telemetry K(?P<n>\d+) t=(?P<t>[0-9.]+)s "
-    rb"rp(?P<rp>\d+) dr(?P<dr>\d+) kpx(?P<kpx>\d+).*?ctc=(?P<ctc>\d+)us"
+BIN = re.compile(
+    rb"\[(?P<proc>\w+)[ \d]*\]: telemetry FA(?P<bin>\d) n(?P<n>\d+) "
+    rb"I(?P<interval>\d+) pg(?P<pg>-?\d+) enc(?P<enc>\d+) res(?P<res>-?\d+) "
+    rb"kpx(?P<kpx>\d+)"
 )
 
 
-def rows(path, process):
-    made = []
+def bins(path, process):
+    """The last FA group: the run's totals, per bin."""
+    found = {}
     for line in open(path, "rb"):
-        m = ROW.search(line)
+        m = BIN.search(line)
         if not m or m.group("proc").decode() != process:
             continue
-        made.append(
-            (
-                int(m.group("n")),
-                float(m.group("t")),
-                int(m.group("rp")),
-                int(m.group("dr")),
-                int(m.group("kpx")),
-                int(m.group("ctc")),
-            )
+        found[int(m.group("bin"))] = (
+            int(m.group("n")),
+            int(m.group("interval")),
+            int(m.group("kpx")),
         )
-    return made
-
-
-def last_chunk(made):
-    """The newest continuous chunk: indices down by one, time down.
-
-    The runtime prints a telemetry batch as a run of descending rows, and the
-    ring keeps an earlier boot's rows plus a wrapped fragment at the start, so
-    the units are chunks of a few dozen rows and the newest one is at the end.
-    """
-    chunks, cur = [], []
-    for row in made:
-        if cur and row[0] == cur[-1][0] - 1 and row[1] < cur[-1][1]:
-            cur.append(row)
-            continue
-        if cur:
-            chunks.append(cur)
-        cur = [row]
-    if cur:
-        chunks.append(cur)
-    for chunk in reversed(chunks):
-        if len(chunk) >= 8:
-            return chunk
-    return chunks[-1] if chunks else []
+    return found
 
 
 def main():
@@ -75,22 +51,25 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ring")
     parser.add_argument("--process", default="backboardd")
-    parser.add_argument("--rows", type=int, default=60)
     args = parser.parse_args()
 
-    run = last_chunk(rows(args.ring, args.process))
-    if len(run) < 3:
-        print(f"{args.process}: {len(run)} contiguous rows, too few", file=sys.stderr)
+    found = bins(args.ring, args.process)
+    if not found:
+        print(f"no FA rows for {args.process} in {args.ring}", file=sys.stderr)
         return 1
-    run = run[:args.rows]
-    gaps = [round((a[1] - b[1]) * 1000.0, 1) for a, b in zip(run, run[1:])]
-    ctc = [r[5] for r in run]
-    print(f"{args.process}: {len(run)} frames, "
-          f"period {statistics.median(gaps)} ms median "
-          f"({min(gaps)}-{max(gaps)}), "
-          f"ctc {statistics.median(ctc) / 1000:.1f} ms median, "
-          f"rp {sorted({r[2] for r in run})}, "
-          f"kpx {sorted({r[4] for r in run})}")
+
+    frames = sum(n for n, _, _ in found.values())
+    total = sum(n * i for n, i, _ in found.values())
+    print(f"{args.process}: {frames} frames")
+    for index in sorted(found):
+        n, interval, kpx = found[index]
+        share = 100.0 * n / frames if frames else 0.0
+        print(f"  FA{index} n{n:5d} {interval / 1000:6.2f} ms kpx{kpx:6d} {share:4.0f}%")
+    if total:
+        print(f"  weighted {total / frames / 1000:.2f} ms -> {1e6 * frames / total:.0f} frames a second")
+        fastest = min(interval for _, interval, _ in found.values())
+        print(f"  fastest bin {fastest / 1000:.2f} ms "
+              f"({'reaches' if fastest <= 8333 else 'misses'} 8.33 ms)")
     return 0
 
 
