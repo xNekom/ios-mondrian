@@ -256,6 +256,18 @@ Vulkan render area is open. What the counter settles is the shape: cutting the a
 cutting the **number of full-screen passes**, which is CoreAnimation's encoding, not a layer
 that can be hidden.
 
+**The render area repeats from pass to pass, so fusion's geometry condition holds (measured
+2026-12-08).** The same extent counter now also counts a pass whose render area equals the
+one before it, and on the home screen the first batch reads
+`MONDRIAN PASS batch 512 at 512 same 447 encoders 1158`: **447 of the 511 consecutive
+pairs cover exactly the same 1440x3200 area**. That is the condition a parked
+`vkCmdBeginRendering` needs, so on this path - and in this runtime - CoreAnimation's
+canvas passes can share a render pass. The earlier "fusion is inapplicable" verdict came
+from the newer stack, whose own accounting reported a `reach` mismatch for 7524 of 8668
+pairs; on the product runtime the areas agree, and the field to distrust is that
+accounting, not the idea. The other conditions (the same attachment identity and
+`LOAD`/`STORE` on both) were already the ones the newer stack's counters cleared.
+
 **CoreAnimation opens more encoders than the runtime begins passes (measured 2026-12-08).**
 The same counter also counts `render_command_encoder` calls, and the first batch reads
 `MONDRIAN PASS batch 512 at 512 encoders 1151`: 1151 encoders produced 512 render-pass
@@ -2132,6 +2144,10 @@ surfaces - the screen-size canvas and the layer-sized offscreens - and a parked
 definition, and pass fusion is not the lever for this frame: what is left for 120
 is the display path (the donor's `ca-triple-buffer`/`ca-free-wakeup` and the
 direct scan), plus the extended-range blend/coverage for correctness.
+**Measured 2026-12-08 on the product runtime: that verdict does not hold there** -
+447 of 511 consecutive pass pairs carry exactly the same 1440x3200 render area, so
+the accounting that produced the `reach` refusal is the newer stack's own (see
+"the render area repeats"), and fusion is a lever on the product path.
 
 ## Measurement traps
 
