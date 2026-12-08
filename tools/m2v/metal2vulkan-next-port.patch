@@ -826,7 +826,7 @@ index 93a9b4438..b443091b4 100644
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index 9109e37d6..b46f07bec 100644
+index 9109e37d6..b664f8c53 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
 @@ -6,7 +6,7 @@
@@ -961,11 +961,11 @@ index 9109e37d6..b46f07bec 100644
 +    obs5_next_cb_seq: AtomicU64,
 +    obs5_next_encoder_seq: AtomicU64,
 +    obs5_next_submit_seq: AtomicU64,
-+    obs5_pf_counts: [AtomicU64; 12],
++    obs5_pf_counts: [AtomicU64; 21],
 +    /// OPT-PF Part A + OPT-FB-INPASS execution counters:
 +    /// [fused_pairs, deferred_parks, deferred_flushes, fused_chain_max, fused_saved_barriers,
 +    ///  fb_inpass_enabled, fb_inpass_barriers, fb_lazy_begins_saved, fb_inpass_cross_pixel_fallbacks].
-+    obs5_pf_exec: [AtomicU64; 9],
++    obs5_pf_exec: [AtomicU64; 20],
 +    /// M4.6 `SHENG_PHASE1_IM_DETAIL=1` bounded IC3 > 256 KiB detail table across all OverCause variants.
 +    ic3_detail: crate::obs3::Ic3DetailTable,
 +    obs5_turnip_pass_tag_fn: AtomicUsize,
@@ -1037,7 +1037,7 @@ index 9109e37d6..b46f07bec 100644
          }
          let [copies, copy_bytes] = &a.over_by_cause[kind.cause as usize];
          copies.fetch_add(1, Relaxed);
-@@ -1421,6 +1580,382 @@ impl Counters {
+@@ -1421,6 +1580,411 @@ impl Counters {
          kinds.get(from..).unwrap_or_default().to_vec()
      }
  
@@ -1110,25 +1110,43 @@ index 9109e37d6..b46f07bec 100644
 +        );
 +    }
 +
-+    /// Optional OBS-5 adjacent render-encoder pass-fusion snapshot (`PF1`, 12 cumulative `u64`
-+    /// words, `[0] = 1`). Returns `None` when phase-1 observation is inactive.
-+    pub fn phase1_pf_snapshot(&self) -> Option<[u64; 12]> {
++    /// Optional OBS-5 adjacent render-encoder pass-fusion snapshot (`PF1`, 20 cumulative `u64`
++    /// words, `[0] = 1`; `[12..20]` the body-unsafe causes, see
++    /// [`note_pf_unsafe_cause`](Self::note_pf_unsafe_cause)). Returns `None` when phase-1
++    /// observation is inactive.
++    pub fn phase1_pf_snapshot(&self) -> Option<[u64; 21]> {
 +        if !self.phase1 {
 +            return None;
 +        }
-+        let mut out = [0u64; 12];
++        let mut out = [0u64; 21];
 +        out[0] = 1;
-+        for i in 1..12 {
++        for i in 1..21 {
 +            out[i] = self.atomics.obs5_pf_counts[i].load(Relaxed);
 +        }
 +        Some(out)
++    }
++
++    /// The begin of a render encoder found the parked one incompatible
++    /// (`render_encoder::fuse_rejection`'s index).
++    pub(crate) fn note_pf_fuse_rejected(&self, reason: u8) {
++        let index = 9 + usize::from(reason);
++        if index < 20 {
++            self.atomics.obs5_pf_exec[index].fetch_add(1, Relaxed);
++        }
++    }
++
++    /// One body-unsafe condition of a draw fired (index as in the PF1 snapshot's `[12..20]`).
++    pub(crate) fn note_pf_unsafe_cause(&self, index: usize) {
++        if index < 9 {
++            self.atomics.obs5_pf_counts[12 + index].fetch_add(1, Relaxed);
++        }
 +    }
 +
 +    /// OPT-PF Part A + OPT-FB-INPASS execution snapshot (`[1, fused_pairs, deferred_parks,
 +    /// deferred_flushes, fused_chain_max, fused_saved_barriers, fb_inpass_enabled,
 +    /// fb_inpass_barriers, fb_lazy_begins_saved, fb_inpass_cross_pixel_fallbacks]`).
 +    /// Always populated regardless of `SHENG_PHASE1_OBS`.
-+    pub fn phase1_pf_exec_snapshot(&self) -> [u64; 10] {
++    pub fn phase1_pf_exec_snapshot(&self) -> [u64; 21] {
 +        let e = &self.atomics.obs5_pf_exec;
 +        [
 +            1,
@@ -1141,7 +1159,18 @@ index 9109e37d6..b46f07bec 100644
 +            e[6].load(Relaxed),
 +            e[7].load(Relaxed),
 +            e[8].load(Relaxed),
-+        ]
++            e[9].load(Relaxed),
++            e[10].load(Relaxed),
++            e[11].load(Relaxed),
++            e[12].load(Relaxed),
++            e[13].load(Relaxed),
++            e[14].load(Relaxed),
++            e[15].load(Relaxed),
++            e[16].load(Relaxed),
++            e[17].load(Relaxed),
++            e[18].load(Relaxed),
++            e[19].load(Relaxed),
++            ]
 +    }
 +
 +    pub(crate) fn note_fb_inpass_cross_pixel_fallback(&self) {
@@ -1420,7 +1449,7 @@ index 9109e37d6..b46f07bec 100644
      /// `copies` more copies of attachments' images into their shadows, of `bytes`
      /// ([`Metrics::attachment_read_copies`], [`Metrics::attachment_read_copy_bytes`]), which
      /// count in [`Metrics::bytes_copied`] too.
-@@ -3354,3 +3889,62 @@ pub struct Gauges {
+@@ -3354,3 +3918,62 @@ pub struct Gauges {
      /// the device is dropped.
      pub preprocess_idle_bytes: u64,
  }
@@ -3543,7 +3572,7 @@ index 188288057..73bc8c001 100644
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index f4c584b60..b9dc55a1f 100644
+index f4c584b60..5ce5a7138 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -87,7 +87,7 @@ use crate::alias;
@@ -3555,7 +3584,7 @@ index f4c584b60..b9dc55a1f 100644
  use crate::device::Core;
  use crate::encoder::{
      check_alignment, merge, Declared, Resource, ResourceUsage, BUFFER_SLOTS, SAMPLER_SLOTS,
-@@ -122,6 +122,599 @@ use metal2vulkan::metal::{
+@@ -122,6 +122,619 @@ use metal2vulkan::metal::{
  use metal2vulkan::pipeline::PrecisionNote;
  use std::sync::Arc;
  
@@ -3719,22 +3748,39 @@ index f4c584b60..b9dc55a1f 100644
 +    next: &PfPassSpec,
 +    cond: &PfBeginConditions,
 +) -> bool {
-+    if !enabled
-+        || cond.has_visibility
-+        || cond.opens_command_buffer
-+        || cond.has_aliased_target
-+        || cond.has_over_conflict
-+        || prev.resolving
-+        || next.resolving
-+    {
-+        return false;
++    enabled && fuse_rejection(prev, next, cond).is_ok()
++}
++
++/// Why an incoming render encoder may not fuse into a parked open rendering
++/// (`can_fuse_pass_specs`'s checks), as the index the execution counters record:
++/// 2 visibility, 3 opens a command buffer, 4 aliased target, 5 over conflict,
++/// 6 resolving, 7 geometry, 8 attachment identity, 9 store/load action or resolve.
++pub(crate) fn fuse_rejection(
++    prev: &PfPassSpec,
++    next: &PfPassSpec,
++    cond: &PfBeginConditions,
++) -> Result<(), u8> {
++    if cond.has_visibility {
++        return Err(2);
++    }
++    if cond.opens_command_buffer {
++        return Err(3);
++    }
++    if cond.has_aliased_target {
++        return Err(4);
++    }
++    if cond.has_over_conflict {
++        return Err(5);
++    }
++    if prev.resolving || next.resolving {
++        return Err(6);
 +    }
 +    if prev.area != next.area
 +        || prev.reach != next.reach
 +        || prev.layers != next.layers
 +        || prev.samples != next.samples
 +    {
-+        return false;
++        return Err(7);
 +    }
 +    let mut any_active = false;
 +    for (p, n) in prev.slots.iter().zip(&next.slots) {
@@ -3754,10 +3800,10 @@ index f4c584b60..b9dc55a1f 100644
 +                    || a.home != b.home
 +                    || a.layout != b.layout
 +                {
-+                    return false;
++                    return Err(8);
 +                }
 +                if a.store != StoreAction::Store || b.load != LoadAction::Load {
-+                    return false;
++                    return Err(9);
 +                }
 +                if a.has_resolve
 +                    || b.has_resolve
@@ -3768,13 +3814,16 @@ index f4c584b60..b9dc55a1f 100644
 +                    || a.managed_over
 +                    || b.managed_over
 +                {
-+                    return false;
++                    return Err(9);
 +                }
 +            }
-+            _ => return false,
++            _ => return Err(8),
 +        }
 +    }
-+    any_active
++    if !any_active {
++        return Err(8);
++    }
++    Ok(())
 +}
 +
 +/// An open `vkCmdBeginRendering` parked by `RenderCommandEncoder::end()` when `OPT-PF` Part A
@@ -4155,7 +4204,7 @@ index f4c584b60..b9dc55a1f 100644
  /// `MTLViewport`: an origin and size in pixels, and a depth range.
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct Viewport {
-@@ -196,6 +789,17 @@ const MAX_VIEWPORTS: usize = 16;
+@@ -196,6 +809,17 @@ const MAX_VIEWPORTS: usize = 16;
  /// the stencil test. A setter marks its state only where the value it sets differs from the one
  /// it replaces, and a draw records of the depth and stencil tests only the fields that differ from
  /// the ones the encoder last recorded.
@@ -4173,7 +4222,7 @@ index f4c584b60..b9dc55a1f 100644
  const VIEWPORT: u32 = 1;
  const CULL: u32 = 2;
  const FRONT: u32 = 4;
-@@ -415,6 +1019,10 @@ impl Facts {
+@@ -415,6 +1039,10 @@ impl Facts {
  struct AttachmentReads {
      /// Through the feedback loop: a texture reaches an attachment's level and layer.
      reads: bool,
@@ -4184,7 +4233,7 @@ index f4c584b60..b9dc55a1f 100644
      /// The images the draw moves to the feedback layout first.
      moves: Vec<Move>,
      /// Without the feedback loop: each texture that reads a shadow, and what the draw reads
-@@ -522,7 +1130,7 @@ fn slots<'a>(
+@@ -522,7 +1150,7 @@ fn slots<'a>(
          .filter(move |(_, access, texture, ..)| {
              (buffers || texture.is_some()) && (!written || access.writes())
          })
@@ -4193,7 +4242,7 @@ index f4c584b60..b9dc55a1f 100644
              (Some(texture), _) => Some((Reached::Texture(texture), *access)),
              (None, span) => span.map(|span| (Reached::Buffer(span), *access)),
          });
-@@ -734,6 +1342,27 @@ pub struct RenderCommandEncoder {
+@@ -734,6 +1362,27 @@ pub struct RenderCommandEncoder {
      /// The push bytes are those of the bound pipeline state and resources, and of the images the
      /// pass moved and the shadows the last draw read: the next draw pushes them as they are.
      push_filled: bool,
@@ -4221,7 +4270,7 @@ index f4c584b60..b9dc55a1f 100644
  }
  
  impl CommandBuffer {
-@@ -760,8 +1389,50 @@ impl CommandBuffer {
+@@ -760,8 +1409,50 @@ impl CommandBuffer {
          // nothing uses the borrow after that, and a refused descriptor drops it with no use.
          let core = unsafe { Uncounted::of(building.device.core()) };
          match begin(&mut building, &core, descriptor) {
@@ -4274,7 +4323,7 @@ index f4c584b60..b9dc55a1f 100644
                  Ok(RenderCommandEncoder {
                      command_buffer: self.clone(),
                      core,
-@@ -771,36 +1442,29 @@ impl CommandBuffer {
+@@ -771,36 +1462,29 @@ impl CommandBuffer {
                      pipeline: None,
                      factors: None,
                      renders_into: false,
@@ -4331,7 +4380,7 @@ index f4c584b60..b9dc55a1f 100644
                      owed: false,
                      moved: Vec::new(),
                      shadowed: Vec::new(),
-@@ -810,10 +1474,27 @@ impl CommandBuffer {
+@@ -810,10 +1494,27 @@ impl CommandBuffer {
                      push: Vec::new(),
                      blocks: [Vec::new(), Vec::new()],
                      push_filled: false,
@@ -4359,7 +4408,7 @@ index f4c584b60..b9dc55a1f 100644
                  self.close_encoder(building);
                  Err(error)
              }
-@@ -828,7 +1509,28 @@ fn begin(
+@@ -828,7 +1529,28 @@ fn begin(
      building: &mut Building,
      core: &Arc<Core>,
      descriptor: &RenderPassDescriptor,
@@ -4389,7 +4438,7 @@ index f4c584b60..b9dc55a1f 100644
      let pass = Pass::check(core, descriptor)?;
      if descriptor
          .visibility_result_buffer
-@@ -847,16 +1549,156 @@ fn begin(
+@@ -847,16 +1569,160 @@ fn begin(
              .into_iter()
              .flatten()
      };
@@ -4464,7 +4513,7 @@ index f4c584b60..b9dc55a1f 100644
 +                false,
 +            )
 +        }))
-+    };
+     };
 +    let overs_after_iter = || {
 +        (pass.targets().map(|t| {
 +            let skip_rb = target_skip_readback(t);
@@ -4482,12 +4531,12 @@ index f4c584b60..b9dc55a1f 100644
 +                Access::ReadWrite,
 +            )
 +        }))
-     };
++    };
 +    // OPT-PF Part A fast path: reuse E1's open `vkCmdBeginRendering` when strictly compatible.
 +    if building.deferred_rendering.is_some() {
 +        let pf_enabled = pass_fusion_enabled();
 +        let next_spec = pf_pass_spec(&pass, &[None; 10]);
-+        let can_fuse = {
++        let (can_fuse, fuse_reason) = {
 +            let prev_spec = building
 +                .deferred_rendering
 +                .as_ref()
@@ -4508,8 +4557,12 @@ index f4c584b60..b9dc55a1f 100644
 +                has_aliased_target,
 +                has_over_conflict,
 +            };
-+            can_fuse_pass_specs(pf_enabled, &prev_spec, &next_spec, &cond)
++            let reason = fuse_rejection(&prev_spec, &next_spec, &cond);
++            (pf_enabled && reason.is_ok(), if pf_enabled { reason.err() } else { None })
 +        };
++        if let Some(reason) = fuse_reason {
++            core.counters.note_pf_fuse_rejected(reason);
++        }
 +        if can_fuse {
 +            let deferred = building
 +                .deferred_rendering
@@ -4555,7 +4608,7 @@ index f4c584b60..b9dc55a1f 100644
      for t in pass.targets() {
          building.keep_texture(&t.texture);
          building.wrote_texture_managed(&t.texture);
-@@ -881,7 +1723,7 @@ fn begin(
+@@ -881,7 +1747,7 @@ fn begin(
              .map(|texture| (TextureObject::object(texture).placement(), Access::Write));
          building.places(places)?;
      }
@@ -4564,7 +4617,7 @@ index f4c584b60..b9dc55a1f 100644
      let opens = building.opens_command_buffer();
      let command = building.ordered_command()?;
      // Marked after `ordered_command`, as a blit's copy marks it: the host reads a texture over a
-@@ -891,19 +1733,38 @@ fn begin(
+@@ -891,19 +1757,38 @@ fn begin(
      if host_reads {
          building.wrote_host();
      }
@@ -4613,7 +4666,7 @@ index f4c584b60..b9dc55a1f 100644
      }
      let device = &core.device;
      // A pass that opens its command buffer and moves no attachment needs no first barrier: each
-@@ -913,20 +1774,51 @@ fn begin(
+@@ -913,20 +1798,51 @@ fn begin(
          // SAFETY: the command buffer records outside any render pass and keeps each attachment's
          // texture until it retires; each attachment is in its home layout between commands,
          // which the barrier moves to the layout the pass names.
@@ -4676,7 +4729,7 @@ index f4c584b60..b9dc55a1f 100644
  }
  
  impl RenderCommandEncoder {
-@@ -1261,6 +2153,16 @@ impl RenderCommandEncoder {
+@@ -1261,6 +2177,16 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -4693,7 +4746,7 @@ index f4c584b60..b9dc55a1f 100644
      /// `setViewport:`. Metal's default covers Metal's render area with the depth range `[0, 1]`. A
      /// viewport of no width or height draws nothing, as Metal's; so does one whose origin's x is
      /// NaN, as plain Metal draws nothing through it. A negative height flips the draw, as Metal's.
-@@ -1270,6 +2172,9 @@ impl RenderCommandEncoder {
+@@ -1270,6 +2196,9 @@ impl RenderCommandEncoder {
      /// the device's `maxViewportDimensions` and `viewportBoundsRange`.
      pub fn set_viewport(&mut self, viewport: Viewport) -> Result<(), Error> {
          let v = self.checked(viewport)?;
@@ -4703,18 +4756,17 @@ index f4c584b60..b9dc55a1f 100644
          self.viewports[0] = v;
          self.viewports_set(1);
          Ok(())
-@@ -1337,19 +2242,29 @@ impl RenderCommandEncoder {
+@@ -1337,19 +2266,29 @@ impl RenderCommandEncoder {
      /// which Metal's validation stops, is cut to it, as plain Metal cuts it; the pass's load and
      /// store reach past it to 32-pixel rounding (`RenderPassDescriptor::render_target_width`).
      pub fn set_scissor_rect(&mut self, rect: ScissorRect) {
 -        self.scissors[0] = self.cut(rect);
--        self.scissor_count = 1;
 +        let cut = self.cut(rect);
 +        if fe_dedup_enabled() && self.scissor_count == 1 && self.scissors[0] == cut {
 +            return;
 +        }
 +        self.scissors[0] = cut;
-+        self.scissor_count = 1;
+         self.scissor_count = 1;
          self.dirty |= VIEWPORT;
      }
  
@@ -4735,7 +4787,7 @@ index f4c584b60..b9dc55a1f 100644
          self.winding = winding;
          self.dirty |= FRONT;
      }
-@@ -1464,7 +2379,7 @@ impl RenderCommandEncoder {
+@@ -1464,7 +2403,7 @@ impl RenderCommandEncoder {
      /// header declares; the encoder's mode is unchanged.
      pub fn set_triangle_fill_mode(&mut self, mode: TriangleFillMode) -> Result<(), Error> {
          let profile = self.core.translator.profile();
@@ -4744,7 +4796,7 @@ index f4c584b60..b9dc55a1f 100644
              (TriangleFillMode::Fill, _) => false,
              (TriangleFillMode::Lines, Ok(_)) => true,
              _ => {
-@@ -1473,6 +2388,10 @@ impl RenderCommandEncoder {
+@@ -1473,6 +2412,10 @@ impl RenderCommandEncoder {
                  }))
              }
          };
@@ -4755,7 +4807,7 @@ index f4c584b60..b9dc55a1f 100644
          Ok(())
      }
  
-@@ -1509,6 +2428,10 @@ impl RenderCommandEncoder {
+@@ -1509,6 +2452,10 @@ impl RenderCommandEncoder {
          mode: VisibilityResultMode,
          offset: u64,
      ) -> Result<(), Error> {
@@ -4766,7 +4818,7 @@ index f4c584b60..b9dc55a1f 100644
          if mode == VisibilityResultMode::Disabled {
              // SAFETY: the command buffer is inside the pass's rendering and keeps the query's pool
              // until it retires.
-@@ -1598,6 +2521,7 @@ impl RenderCommandEncoder {
+@@ -1598,6 +2545,7 @@ impl RenderCommandEncoder {
                  .copy(&self.core.device, self.command, buffer.device_range())
          };
          building.overs_after([(Reached::Buffer(buffer.span()), Access::Write)], false);
@@ -4774,7 +4826,7 @@ index f4c584b60..b9dc55a1f 100644
          building.wrote_managed(&**buffer);
          if buffer.is_shared() {
              building.wrote_host();
-@@ -1647,6 +2571,15 @@ impl RenderCommandEncoder {
+@@ -1647,6 +2595,15 @@ impl RenderCommandEncoder {
          for (at, viewport) in checked.iter_mut().zip(viewports) {
              *at = self.checked(*viewport)?;
          }
@@ -4790,7 +4842,7 @@ index f4c584b60..b9dc55a1f 100644
          self.viewports = checked;
          self.viewports_set(viewports.len());
          Ok(())
-@@ -1663,9 +2596,17 @@ impl RenderCommandEncoder {
+@@ -1663,9 +2620,17 @@ impl RenderCommandEncoder {
                  kind: DrawKind::Viewports,
              }));
          }
@@ -4809,7 +4861,7 @@ index f4c584b60..b9dc55a1f 100644
          self.scissor_count = rects.len();
          self.dirty |= VIEWPORT;
          Ok(())
-@@ -1688,7 +2629,11 @@ impl RenderCommandEncoder {
+@@ -1688,7 +2653,11 @@ impl RenderCommandEncoder {
          action: StoreAction,
          index: usize,
      ) -> Result<(), Error> {
@@ -4822,7 +4874,7 @@ index f4c584b60..b9dc55a1f 100644
      }
  
      /// `setDepthStoreAction:`: the store action of the depth attachment, as
-@@ -1696,7 +2641,9 @@ impl RenderCommandEncoder {
+@@ -1696,7 +2665,9 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_depth_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
@@ -4833,7 +4885,7 @@ index f4c584b60..b9dc55a1f 100644
      }
  
      /// `setStencilStoreAction:`: the store action of the stencil attachment, as
-@@ -1704,7 +2651,9 @@ impl RenderCommandEncoder {
+@@ -1704,7 +2675,9 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_stencil_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
@@ -4844,7 +4896,7 @@ index f4c584b60..b9dc55a1f 100644
      }
  
      /// `memoryBarrierWithScope:afterStages:beforeStages:` and
-@@ -1737,6 +2686,95 @@ impl RenderCommandEncoder {
+@@ -1737,6 +2710,95 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -4940,7 +4992,7 @@ index f4c584b60..b9dc55a1f 100644
      /// Ends the rendering, records one global memory barrier and begins the rendering again: the
      /// encoder's draws so far are ordered before its later ones.
      fn ordered(&mut self) -> Result<(), Error> {
-@@ -1850,6 +2888,8 @@ impl RenderCommandEncoder {
+@@ -1850,6 +2912,8 @@ impl RenderCommandEncoder {
          if planned.iter().all(Vec::is_empty) {
              return Ok(());
          }
@@ -4949,7 +5001,7 @@ index f4c584b60..b9dc55a1f 100644
          let destination = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
          let read_only = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
          let (mut away, mut back, mut copies) = (Vec::new(), Vec::new(), Vec::new());
-@@ -1979,7 +3019,7 @@ impl RenderCommandEncoder {
+@@ -1979,7 +3043,7 @@ impl RenderCommandEncoder {
      ) -> Result<(), Error> {
          let writes = usage.access().is_some_and(Access::writes);
          let building = self.building();
@@ -4958,7 +5010,7 @@ index f4c584b60..b9dc55a1f 100644
              Resource::Buffer(buffer) => {
                  if !buffer.is_of(building.device.core()) {
                      return Err(Error::Refused(Refusal::OtherDevice));
-@@ -1989,6 +3029,7 @@ impl RenderCommandEncoder {
+@@ -1989,6 +3053,7 @@ impl RenderCommandEncoder {
                  }
                  building.keep(buffer);
                  let id = [buffer.id(), buffer.tracked_id()];
@@ -4966,7 +5018,7 @@ index f4c584b60..b9dc55a1f 100644
                  let place = BufferObject::object(buffer).placement().cloned();
                  (
                      id,
-@@ -1996,6 +3037,7 @@ impl RenderCommandEncoder {
+@@ -1996,6 +3061,7 @@ impl RenderCommandEncoder {
                      None,
                      None,
                      Some(buffer.span()),
@@ -4974,7 +5026,7 @@ index f4c584b60..b9dc55a1f 100644
                      place,
                  )
              }
-@@ -2016,6 +3058,7 @@ impl RenderCommandEncoder {
+@@ -2016,6 +3082,7 @@ impl RenderCommandEncoder {
                      texture.storage_gap(true, false),
                      Some(lent),
                      None,
@@ -4982,7 +5034,7 @@ index f4c584b60..b9dc55a1f 100644
                      TextureObject::object(texture).placement().cloned(),
                  )
              }
-@@ -2044,7 +3087,7 @@ impl RenderCommandEncoder {
+@@ -2044,7 +3111,7 @@ impl RenderCommandEncoder {
              Some((_, each, ..)) => *each = merge(*each, access),
              None => {
                  declared.copied += over::copied(texture.as_deref());
@@ -4991,7 +5043,7 @@ index f4c584b60..b9dc55a1f 100644
              }
          }
          self.changed();
-@@ -2083,6 +3126,7 @@ impl RenderCommandEncoder {
+@@ -2083,6 +3150,7 @@ impl RenderCommandEncoder {
      /// Err: [`Refusal::OtherDevice`] for another device's fence.
      pub fn update_fence(&mut self, fence: &Fence) -> Result<(), Error> {
          fence.check(&self.core)?;
@@ -4999,7 +5051,7 @@ index f4c584b60..b9dc55a1f 100644
          self.building().fences().update(fence);
          Ok(())
      }
-@@ -2095,6 +3139,7 @@ impl RenderCommandEncoder {
+@@ -2095,6 +3163,7 @@ impl RenderCommandEncoder {
      /// Err: as [`update_fence`](Self::update_fence).
      pub fn wait_for_fence(&mut self, fence: &Fence) -> Result<(), Error> {
          fence.check(&self.core)?;
@@ -5007,7 +5059,7 @@ index f4c584b60..b9dc55a1f 100644
          self.building().fences().wait(fence);
          Ok(())
      }
-@@ -2369,6 +3414,30 @@ impl RenderCommandEncoder {
+@@ -2369,6 +3438,30 @@ impl RenderCommandEncoder {
          (topology, restart): (vk::PrimitiveTopology, bool),
          call: Call<'_>,
          instances: Option<[u32; 2]>,
@@ -5038,7 +5090,7 @@ index f4c584b60..b9dc55a1f 100644
      ) -> Result<(), Error> {
          let Some(state) = &self.pipeline else {
              return Err(Error::Refused(Refusal::NoPipeline));
-@@ -2461,10 +3530,45 @@ impl RenderCommandEncoder {
+@@ -2461,10 +3554,45 @@ impl RenderCommandEncoder {
                  shadowed.held.clear();
              }
          }
@@ -5084,7 +5136,7 @@ index f4c584b60..b9dc55a1f 100644
          if !self.facts.held {
              // A buffer argument bound to nothing reads the nil buffer (`Ring::nil`), and a checked
              // load outside its buffer the zero range (`Ring::zero`). An execution's commands bind
-@@ -2518,6 +3622,7 @@ impl RenderCommandEncoder {
+@@ -2518,6 +3646,7 @@ impl RenderCommandEncoder {
          let pipeline = compiled.pipeline(topology, self.raster)?;
          let discards = compiled.discards();
          let writes_memory = draws.writes_memory;
@@ -5092,7 +5144,7 @@ index f4c584b60..b9dc55a1f 100644
          let building = (self.building.as_ref())
              .expect("an encoder holds its command buffer's recording until it ends");
          // An execution's shape and its preprocess region, before anything is recorded.
-@@ -2591,6 +3696,16 @@ impl RenderCommandEncoder {
+@@ -2591,6 +3720,16 @@ impl RenderCommandEncoder {
              && (commands
                  || (self.pipeline.as_ref())
                      .is_some_and(|state| state.inner.compiled.draws.reads_unbound));
@@ -5109,7 +5161,7 @@ index f4c584b60..b9dc55a1f 100644
          let building = (self.building.as_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
          if unslotted {
-@@ -2603,6 +3718,45 @@ impl RenderCommandEncoder {
+@@ -2603,6 +3742,45 @@ impl RenderCommandEncoder {
          // it keeps a buffer bound to a slot: the GPU reads them as the draw runs.
          for buffer in [index_buffer, arguments].into_iter().flatten() {
              building.keep(buffer);
@@ -5155,7 +5207,7 @@ index f4c584b60..b9dc55a1f 100644
          }
          self.wrote |= writes_memory;
          (self.drew, self.pass_drew) = (true, true);
-@@ -2649,12 +3803,20 @@ impl RenderCommandEncoder {
+@@ -2649,12 +3827,20 @@ impl RenderCommandEncoder {
              self.push_filled = !commands;
          }
          let push = !self.push.is_empty() && building.push_needed(&self.push);
@@ -5176,7 +5228,7 @@ index f4c584b60..b9dc55a1f 100644
          unsafe {
              if first {
                  core.device.cmd_bind_descriptor_sets(
-@@ -2665,17 +3827,26 @@ impl RenderCommandEncoder {
+@@ -2665,17 +3851,26 @@ impl RenderCommandEncoder {
                      &[core.arrays.set()],
                      &[],
                  );
@@ -5204,7 +5256,7 @@ index f4c584b60..b9dc55a1f 100644
              // A mode's query begins at its first draw, after what that draw ended the rendering
              // to record first: the command buffer is inside the pass's rendering, and keeps the
              // query's pool until it retires.
-@@ -2695,11 +3866,26 @@ impl RenderCommandEncoder {
+@@ -2695,11 +3890,26 @@ impl RenderCommandEncoder {
              for &(binding, buffer, offset) in &self.facts.vertex {
                  if building.vertex_needed(binding, buffer, offset) {
                      device.cmd_bind_vertex_buffers(command, binding, &[buffer], &[offset]);
@@ -5231,7 +5283,7 @@ index f4c584b60..b9dc55a1f 100644
              match (call, index) {
                  (
                      Call::Indexed {
-@@ -2823,6 +4009,14 @@ impl RenderCommandEncoder {
+@@ -2823,6 +4033,14 @@ impl RenderCommandEncoder {
                  (Call::Indexed { .. }, None) => {}
              }
          }
@@ -5246,15 +5298,15 @@ index f4c584b60..b9dc55a1f 100644
          // An execution holds its records, layout and region until the command buffer retires,
          // and leaves the push bytes undefined (and the index buffer, which every indexed draw
          // binds again).
-@@ -2830,10 +4024,52 @@ impl RenderCommandEncoder {
+@@ -2830,9 +4048,71 @@ impl RenderCommandEncoder {
              building.keep_block(buffer.records());
              building.keep_executed(executed);
              building.pushes_lost();
 +            building.feedback_loop_lost();
-         }
-         if self.facts.levels {
-             building.count(Metric::LevelFieldCommands);
-         }
++        }
++        if self.facts.levels {
++            building.count(Metric::LevelFieldCommands);
++        }
 +        if !self.pf_body_unsafe {
 +            let (dt, dw, _) = self.tests.depth();
 +            if commands
@@ -5268,8 +5320,30 @@ index f4c584b60..b9dc55a1f 100644
 +                || (self.pass.depth.is_none() && (dt || dw))
 +            {
 +                self.pf_body_unsafe = true;
++                // PORT INSTRUMENT (mondrian): which of the body conditions fired, for the
++                // PF1 row's own counters: commands, indirect, unslotted, writes_memory,
++                // writes outside attachments, aliased target, feedback loop, shadow read,
++                // depth without a depth attachment.
++                let causes = [
++                    commands,
++                    obs_indirect,
++                    unslotted,
++                    writes_memory,
++                    obs_writes_non_att,
++                    obs_aliases_target,
++                    obs_reads_loop,
++                    obs_reads_shadow,
++                    self.pass.depth.is_none() && (dt || dw),
++                ];
++                for (i, fired) in causes.iter().enumerate() {
++                    if *fired {
++                        self.core.counters.note_pf_unsafe_cause(i);
++                    }
++                }
 +            }
-+        }
+         }
+-        if self.facts.levels {
+-            building.count(Metric::LevelFieldCommands);
 +        if self.core.counters.phase1 {
 +            let unknown = commands || obs_indirect || unslotted;
 +            let feedback = obs_reads_loop || obs_reads_shadow;
@@ -5295,11 +5369,10 @@ index f4c584b60..b9dc55a1f 100644
 +            if obs_reads_shadow {
 +                self.obs_triggered_shadow_or_over = true;
 +            }
-+        }
+         }
          Ok(())
      }
- 
-@@ -3020,6 +4256,7 @@ impl RenderCommandEncoder {
+@@ -3020,6 +4300,7 @@ impl RenderCommandEncoder {
          let tables = &self.tables;
          let mut found = AttachmentReads {
              reads: false,
@@ -5307,7 +5380,7 @@ index f4c584b60..b9dc55a1f 100644
              moves: Vec::new(),
              shadow_reads: Vec::new(),
              shadow_slots: Vec::new(),
-@@ -3069,7 +4306,13 @@ impl RenderCommandEncoder {
+@@ -3069,7 +4350,13 @@ impl RenderCommandEncoder {
                  found.shadow_slots.push((table, slot));
                  continue;
              }
@@ -5322,7 +5395,7 @@ index f4c584b60..b9dc55a1f 100644
              if !moved {
                  found.moves.push(Move {
                      moved: Moved {
-@@ -3162,6 +4405,31 @@ impl RenderCommandEncoder {
+@@ -3162,6 +4449,31 @@ impl RenderCommandEncoder {
          index: [Option<&Buffer>; 2],
          overs: bool,
          commands: bool,
@@ -5354,7 +5427,7 @@ index f4c584b60..b9dc55a1f 100644
      ) -> Result<(), Error> {
          if self.results.counting() && self.ends_rendering(reads.as_ref(), index, overs) {
              return Err(self.interrupt_refused());
-@@ -3171,7 +4439,14 @@ impl RenderCommandEncoder {
+@@ -3171,7 +4483,14 @@ impl RenderCommandEncoder {
                  if !found.moves.is_empty() {
                      self.feedback_moves(found.moves)?;
                  } else if found.reads && self.owed {
@@ -5370,7 +5443,7 @@ index f4c584b60..b9dc55a1f 100644
                  }
                  if !found.shadow_reads.is_empty() {
                      self.shadow_copies(&found.shadow_reads)?;
-@@ -3323,8 +4598,9 @@ impl RenderCommandEncoder {
+@@ -3323,8 +4642,9 @@ impl RenderCommandEncoder {
                      .find(|s| s.hazard == hazard)
                      .map_or_else(|| Held::default().holds(areas), |s| s.held.holds(areas))
              };
@@ -5381,7 +5454,7 @@ index f4c584b60..b9dc55a1f 100644
                  || !found.shadow_reads.iter().all(held)
              {
                  return true;
-@@ -3375,31 +4651,49 @@ impl RenderCommandEncoder {
+@@ -3375,31 +4695,49 @@ impl RenderCommandEncoder {
          topology: vk::PrimitiveTopology,
          restart: bool,
          hidden: bool,
@@ -5448,7 +5521,7 @@ index f4c584b60..b9dc55a1f 100644
                  self.hidden = hidden;
              }
              if dirty & CULL != 0 {
-@@ -3408,39 +4702,64 @@ impl RenderCommandEncoder {
+@@ -3408,39 +4746,64 @@ impl RenderCommandEncoder {
                      CullMode::Front => vk::CullModeFlags::FRONT,
                      CullMode::Back => vk::CullModeFlags::BACK,
                  };
@@ -5525,7 +5598,7 @@ index f4c584b60..b9dc55a1f 100644
                              device.cmd_set_stencil_op(
                                  command,
                                  *face,
-@@ -3449,24 +4768,49 @@ impl RenderCommandEncoder {
+@@ -3449,24 +4812,49 @@ impl RenderCommandEncoder {
                                  f.depth_fail,
                                  f.compare,
                              );
@@ -5580,7 +5653,7 @@ index f4c584b60..b9dc55a1f 100644
              }
              // Metal biases triangles alone, where the bias or the slope scale is not zero.
              let [constant, slope, clamp] = self.depth_bias;
-@@ -3478,18 +4822,47 @@ impl RenderCommandEncoder {
+@@ -3478,18 +4866,47 @@ impl RenderCommandEncoder {
              );
              let biased = triangles && (constant != 0.0 || slope != 0.0);
              if dirty & BIAS != 0 {
@@ -5632,7 +5705,7 @@ index f4c584b60..b9dc55a1f 100644
      }
  
      /// The pixels a draw covers through viewport `at`, per axis `[first, end)`: its scissor
-@@ -3543,15 +4916,62 @@ impl RenderCommandEncoder {
+@@ -3543,15 +4960,62 @@ impl RenderCommandEncoder {
          let building = (self.building.as_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
          let core = &*self.core;
@@ -5697,7 +5770,7 @@ index f4c584b60..b9dc55a1f 100644
          self.wrote = false;
          recorded
      }
-@@ -3563,35 +4983,181 @@ impl RenderCommandEncoder {
+@@ -3563,35 +5027,181 @@ impl RenderCommandEncoder {
      }
  
      fn end(&mut self) {
@@ -5896,7 +5969,7 @@ index f4c584b60..b9dc55a1f 100644
          }
          self.copy_results(&mut building);
          if self.pass.resolving {
-@@ -3606,16 +5172,38 @@ impl RenderCommandEncoder {
+@@ -3606,16 +5216,38 @@ impl RenderCommandEncoder {
          } else {
              // SAFETY: the command buffer records outside any rendering; each attachment the
              // barrier moves is in the layout the pass rendered it in.
@@ -5942,7 +6015,7 @@ index f4c584b60..b9dc55a1f 100644
          // A resolve into a resolve image copies its render area into the buffer's bytes, at the
          // texture's pitch, after the barrier that moved the image home; the barrier that orders
          // the copy before later commands, and their reads of the bytes through the texture's
-@@ -3968,3 +5556,859 @@ pub(crate) fn viewport_pixels(v: &Viewport, extent: [u32; 2]) -> [[u32; 2]; 2] {
+@@ -3968,3 +5600,859 @@ pub(crate) fn viewport_pixels(v: &Viewport, extent: [u32; 2]) -> [[u32; 2]; 2] {
          axis(v.origin_y, v.height, extent[1]),
      ]
  }

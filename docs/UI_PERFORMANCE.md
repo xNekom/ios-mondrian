@@ -2021,7 +2021,17 @@ the counters where they were (`unsafe` 12 951/15 990 with fences unmarked, 12 68
 15 710 with the barrier unmarked), so the flag comes from a draw's body. The
 draw-body conditions are now counted per cause and printed in the `PF1` row's
 `causes` field (`cmd ind unsl wmem wnon alias loop shad dep`), with the PF1
-snapshot grown to 21 words.
+snapshot grown to 21 words. **The execution counters' own reasons (measured
+2026-12-08):** `can_fuse_pass_specs` now reports why the begin refused the parked
+pass, printed in the `PFE` row (`vis cmd alias over resolve geom att action`).
+Under a swipe the compositor read `PF fused 0 parks 9143 flush 9143` and
+`PFE vis 0 cmd 0 alias 0 over 0 resolve 0 geom 0 att 8885 action 258`: almost
+every park is refused because the two encoders' attachment identity differs
+(`texture_id/image/view/level/layer/layers/format/samples/linear/home/layout`),
+and the rest because a store/load action is not the `Store`/`Load` pair. None is
+refused for visibility, command-buffer opening, aliasing, over conflicts,
+resolving or geometry. So the fusion question is now one field of the attachment
+identity, to name on the next run.
 
 ## Measurement traps
 
