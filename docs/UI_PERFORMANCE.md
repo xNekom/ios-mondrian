@@ -2032,9 +2032,14 @@ fields are counted per field (`PFEA`) and the only one that fires is `texture`
 (236 pairs), so where the attachments disagree at all the textures themselves
 differ. (The first `PFE` row printed the counters one word off - it read reason 7
 under the `att` label - and the corrected row now maps reason `r` to `[10+r]`.)
-The geometry's four fields are now counted as well (`PFEG`), so the next run says
-whether it is the area, the reach, the layer count or the sample count that
-stops the fusion.
+The geometry's four fields are counted and printed (`PFEG`), and the answer is
+**`area`**: 8704 of 8874 refusals are a different attachment extent (reach,
+layers and samples are 0). The adjacent encoders of a CoreAnimation frame draw
+into different surfaces - the screen-size canvas and the layer-sized offscreens -
+and a parked `vkCmdBeginRendering` has its area fixed, so those pairs cannot fuse
+by definition. Pass fusion is therefore not the lever for this frame: what is
+left for 120 is the display path (the donor's `ca-triple-buffer`/`ca-free-wakeup`
+and the direct scan), plus the extended-range blend/coverage for correctness.
 
 ## Measurement traps
 
