@@ -280,6 +280,21 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**The s24-ultra donor's "post-submit scheduling" does not transfer (read 2026-12-08).** Their
+`0031` is a one-frame-late flush: the scanout flush ran from CoreAnimation's `didSchedule`
+handler, which in their runtime fired *before* the frame's own `vkQueueSubmit`, so each flush
+carried the previous frame's pixels. That is a virtio-gpu/KGSL transport and a later runtime
+lineage (`WorkState`, `hold`/`stage`) than ours; our pin has none of it, our present is the
+kernel's tick over queued records, and our `scheduled` is 0.3-1.4 ms against a `ctc` of
+10-30 ms, so the invariant has nothing to buy here. Their `0032` (`A8Unorm` fetch) does not
+apply either: our `[[color(n)]]` lowers to a real input attachment with no component swizzle on
+the image, and a BGRA8 canvas never enters that path. What does transfer from the same donor
+document is their swap-fence snapshot: their flip waited on a "latest submitted" fence that
+moved with the next frame and they now take the fence at the swap. Ours has that shape -
+`mondrian_gpu_retired()` reads the live `mondrian_uc_fence`, so the tick can wait on work
+submitted *after* the record it is about to copy. The change is to stamp the fence into the
+queued record at `swap()` and test that value in the tick.
+
 **The wallpaper costs the copy, not a render pass (measured 2026-12-08).** Booting with
 `mondrianfb_fps=1` and toggling the hook's own knobs (`/private/var/vm/mondrian-hide-wall`,
 `mondrian-hide-replica`, polled every second, no reboot), the compositor's bins
@@ -2164,6 +2179,20 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
   is only reachable scene by scene - the `K` row sums a command buffer's passes into one
   `kpx`, and the `FA` bins carry the previous frame's `kpx`, which is how the animation's
   4.5 Mpix against the home screen's 14.7 was named.
+- **A dump without `device: Turnip` is not a measurement (measured 2026-12-08).** CoreAnimation
+  picks its renderer once per process, at the window server's start: it asks Metal for a device
+  and only when that answers nil falls back to GLES, and `MTLRegisterDevices` drops a plug-in that
+  returns nil without a word. The boundary is invisible: the kernel says what it published
+  (`MONDRIAN FB: IOAcceleratorES metalca 1 plugin MondrianMetal class HakiosMetalDevice`) and the
+  plug-in says what it did (`device: Turnip ...`), and nothing between them says whether Metal ever
+  opened the bundle. Read both lines in the *same* dump before believing any number from it -
+  `MONDRIAN FB: layer ... canvas 1` proves the panel got frames and proves nothing about which
+  renderer made them. Two failures are silent, in this order: the bundle directory missing (`wfile`
+  does not create it) and a bundle whose `NSPrincipalClass` is not the class the kernel publishes -
+  two builders write the same `out/gpu/MondrianMetal.bundle` with different classes
+  (`MondrianMetalDevice` against `HakiosMetalDevice`), which a kernel carrying the class name from
+  `0571` can never resolve. A push is only in effect on the next boot: `tools/deploy-userspace.sh`
+  does not reboot and a respring does not reload the bundle.
 - **The spacing of `telemetry K` rows is not the frame period.** The ring drops rows under
   load, so consecutive rows in a dump can be several frames apart: measured 2026-12-08, the
   `K` spacing read 10.0 ms and 16.0 ms for boots whose own `FA` bins put 43-45% of the
