@@ -243,6 +243,19 @@ screen's own frame (`rp7 dr73 kpx14669`, 9-16 ms) cannot fit 8.33 ms, and that i
 line at rest reads `fps 0 ... tick 120 0 0 0`, so a static screen and a missing touch
 look identical in it: `present` 0 with `intf +120` means the compositor supplied nothing.
 
+**Every render pass of the compositor draws the whole screen (measured 2026-12-08).** With
+the runtime counting its own render-pass extents - `tools/m2v/metal2vulkan-pass-extent.patch`,
+one line per extent every 512 Vulkan render passes, written to `/dev/console` because a
+CoreAnimation bundle never sets the bridge's stderr relay - the first batch of 512 passes on
+the home screen reads `1440x3200 n478`, `602x435 n29`, `1356x318 n2`, `776x24 n2`,
+`128x64 n1`. Nine of every ten passes cover the whole 4.6 Mpix panel; there is no small
+canvas with a few layer passes around it. The same dump's per-command-buffer rows read
+`rp14 dr97 kpx19547`, so the plugin's `kpx` and this counter do not measure the same thing
+(19.5 Mpix over fourteen passes is 1.4 Mpix a pass, not 4.6), and which of the two is the
+Vulkan render area is open. What the counter settles is the shape: cutting the area means
+cutting the **number of full-screen passes**, which is CoreAnimation's encoding, not a layer
+that can be hidden.
+
 **The wallpaper costs the copy, not a render pass (measured 2026-12-08).** Booting with
 `mondrianfb_fps=1` and toggling the hook's own knobs (`/private/var/vm/mondrian-hide-wall`,
 `mondrian-hide-replica`, polled every second, no reboot), the compositor's bins
