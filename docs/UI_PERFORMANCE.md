@@ -290,16 +290,27 @@ compared as if they were one line, and the tick does not drop a record it has. T
 not the cap; the compositor's per-frame cost is - fourteen full-screen clears and renders that
 cannot merge.
 
-**Pass fusion cannot apply: every canvas pass clears its target (measured 2026-12-08).** With the
-command buffer in the key the pairs are real intra-frame ones (`chainable 214`, about thirteen a
+**The clears are the runtime's own note, not CoreAnimation's (measured 2026-12-08).** The `pf6=512`
+above is the *planned* load action, and the runtime rewrites it: `clear_reach::dont_care_loads` maps
+every `DontCare` load of a stored attachment in a pass that draws to `Clear` (`clear_reach.rs:204-234`),
+announced as the precision note `DontCareLoadTiles` (`degradation.rs:774`) because Metal leaves a
+`DontCare` attachment's tiles undefined where nothing draws and the port chooses zero. So the
+compositor's descriptor says `DontCare` and the fourteen clears are the port's answer to it, which is
+why a merged instance would keep the previous pass's texels exactly where Metal promised nothing: the
+merge is refused by the note, not by CoreAnimation. The corrected condition for a merge is therefore
+narrower and measurable: the second pass's draws must cover every texel the first filled, i.e. the
+first pass's reach has to be inside the second's, and until that is counted the guard stays.
+
+**Pass fusion is refused by the port's own clear, not by CoreAnimation (measured 2026-12-08).** With
+the command buffer in the key the pairs are real intra-frame ones (`chainable 214`, about thirteen a
 frame), and with `fetch_inputs` and `DontCare` allowed the one guard left is the colour attachment's
-load action: `pf6=512`, i.e. **every pass clears**. A merged instance would skip the second pass's
-clear and keep the first pass's pixels where the compositor meant to start from the clear value, so
-the merge is not merely unimplemented - it is wrong for this frame. The fourteen passes are fourteen
-clears and full-screen renders of the same surface, which makes the cost CoreAnimation's encoding
-here and the lever CoreAnimation or the display path, not the runtime's render passes. That also
-retires the newer stack's "fusion rejected on geometry" reading: the geometry matches (447 of 512
-pairs), and the clear is what makes the pair untouchable.
+load action: `pf6=512`, every pass clearing - and that clear is the port's note, not the compositor's
+descriptor. A merged instance would skip it and keep the first pass's pixels where Metal promised
+nothing, which changes what the port shows rather than what CoreAnimation asked for, so the guard
+stays until the second pass is known to draw over everything the first filled. The fourteen passes
+remain fourteen clears and full-screen renders of the same surface, and with the display path proven
+1:1 the lever is CoreAnimation's encoding. That also retires the newer stack's "fusion rejected on
+geometry" reading: the geometry matches (447 of 512 pairs).
 
 **Every compositor pass reads its own destination (measured 2026-12-08).** The refusal counters
 in the batch line name the field that keeps the pairs apart, and one code answers for all 512
