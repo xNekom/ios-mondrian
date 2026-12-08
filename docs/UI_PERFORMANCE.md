@@ -280,6 +280,17 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**Pass fusion cannot apply: every canvas pass clears its target (measured 2026-12-08).** With the
+command buffer in the key the pairs are real intra-frame ones (`chainable 214`, about thirteen a
+frame), and with `fetch_inputs` and `DontCare` allowed the one guard left is the colour attachment's
+load action: `pf6=512`, i.e. **every pass clears**. A merged instance would skip the second pass's
+clear and keep the first pass's pixels where the compositor meant to start from the clear value, so
+the merge is not merely unimplemented - it is wrong for this frame. The fourteen passes are fourteen
+clears and full-screen renders of the same surface, which makes the cost CoreAnimation's encoding
+here and the lever CoreAnimation or the display path, not the runtime's render passes. That also
+retires the newer stack's "fusion rejected on geometry" reading: the geometry matches (447 of 512
+pairs), and the clear is what makes the pair untouchable.
+
 **Every compositor pass reads its own destination (measured 2026-12-08).** The refusal counters
 in the batch line name the field that keeps the pairs apart, and one code answers for all 512
 passes: `pf4=512`, `fetch_inputs` - every pass draws reading its colour attachment as an input
