@@ -300,6 +300,27 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**The copy form does not clean the dock (measured 2026-12-08).** The test both of them pointed at -
+a host-page texture whose Vulkan usage has `COLOR_ATTACHMENT|SAMPLED` returns
+`Err(OverCause::ImageMemory)` in `texture.rs`'s `check_over`, so the surface takes `Form::Copied`
+instead of being bound in place - was built and captured: the dock, the Search pill and the dock
+icons are speckled exactly as before. So the two-image story alone is not the cause. The copy form
+builds its `vkCmdCopyBufferToImage` from the caller's `bytes_per_row`, and the bridge *synthesizes* a
+64-byte-rounded pitch for a `b3a8` surface that reports no plane rows
+(`NativeBridgeMetalFrontend.mm:1794-1796`), so the copy can inherit the same wrong pitch the in-place
+form had. The next line to print is the one both readings converge on: the surface's real plane pitch,
+the `bytes_per_row` the region is built with, and the sampled and written `VkImage` handles, in the
+same diagnostic.
+
+**"Fourteen full-screen passes" is not what the counters say (read 2026-12-08).** `rp` and `kpx` are
+counted when CoreAnimation *creates* an encoder, and `kpx` is the level-0 colour attachment's area
+(`NativeBridgeMetalFrontend.mm:3040-3047`), while the pass counter counts lowering-time instances; 14
+encoders at `kpx 19547` is 4.3 canvases, so a home-screen frame is about four canvas-sized encoders
+plus ten small ones - the donor Pixel 4a reads 7 passes and 2.2 screens per command buffer - and the
+`MONDRIAN PASS` histogram carries no pid, so its 478 canvas-sized passes may come from another
+process. The experiment that settles whether CoreAnimation or our runtime makes the split is one
+counter: the encoders of each command buffer beside its `rp`, printed in the `K` row.
+
 **The clears are the runtime's own note, not CoreAnimation's (measured 2026-12-08).** The `pf6=512`
 above is the *planned* load action, and the runtime rewrites it: `clear_reach::dont_care_loads` maps
 every `DontCare` load of a stored attachment in a pass that draws to `Clear` (`clear_reach.rs:204-234`),
