@@ -280,6 +280,16 @@ That refusal was recorded as a geometry mismatch in the newer stack, but this co
 passes cover the same attachment without covering the same viewport. (The line carries no
 pid, so a batch is one process's but not a named one.)
 
+**`present` equals `fps` in every line: the display path loses nothing (measured 2026-12-08).**
+Across 95 lines from two boots and both kernels, the driver's own line reads `fps N ... present M`
+with M = N or N+-1: `107/105`, `48/46`, `33/33`, `28/29`, `23/24`, `10/10`, `12/12`, and the tick
+histogram accounts for it - `fps 107 ... tick 17 99 4 0` is 99 ticks with one record, 4 with two and
+17 empty. So the panel shows what the compositor produces: with `fps 12` and `copy 6896 gpuwait 5851`
+it still presents 12. The "present 33-63 against 63-81 produced" figure was two different scenes
+compared as if they were one line, and the tick does not drop a record it has. The display path is
+not the cap; the compositor's per-frame cost is - fourteen full-screen clears and renders that
+cannot merge.
+
 **Pass fusion cannot apply: every canvas pass clears its target (measured 2026-12-08).** With the
 command buffer in the key the pairs are real intra-frame ones (`chainable 214`, about thirteen a
 frame), and with `fetch_inputs` and `DontCare` allowed the one guard left is the colour attachment's
