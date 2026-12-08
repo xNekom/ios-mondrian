@@ -2098,6 +2098,19 @@ direct scan), plus the extended-range blend/coverage for correctness.
 
 ## Measurement traps
 
+- **The per-pass trace is not in the deployed bridge (measured 2026-12-08).** AdrenoMetal
+  records every render pass - type 7 of `frames.trace`: extent, memory mode, format, `kpx`
+  and the GPU's own begin and end - when the plug-in starts with `SHENG_DIAG`, which
+  `sheng-diag=1` sets. On this port it never writes the file: the bridge the product bundle
+  links (`out/m2v/out/libadreno_metal_bridge.a`) carries neither `frames.trace` nor the
+  `sheng-diag` string, so it predates `out/m2v/AdrenoMetal`, and the records would also need
+  Turnip's `tu_pass_ring_read`, which this Mesa does not carry. Booted with `sheng-diag=1`,
+  created both cache directories by hand (`mkdir` answers 0, the writer does not make them)
+  and read the path back: `rf ... at : -2` (ENOENT) with the directory listed empty.
+  `tools/pass-cost.py` parses the file the day a build carries it. Until then a pass's area
+  is only reachable scene by scene - the `K` row sums a command buffer's passes into one
+  `kpx`, and the `FA` bins carry the previous frame's `kpx`, which is how the animation's
+  4.5 Mpix against the home screen's 14.7 was named.
 - **The spacing of `telemetry K` rows is not the frame period.** The ring drops rows under
   load, so consecutive rows in a dump can be several frames apart: measured 2026-12-08, the
   `K` spacing read 10.0 ms and 16.0 ms for boots whose own `FA` bins put 43-45% of the
