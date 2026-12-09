@@ -300,6 +300,18 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**A pass submission carries one command buffer with bindings and no copies; the copies are
+submitted apart (measured 2026-12-09).** The submission trace reads `submit seq 4 cbs
+0x157029610(c0s2)`, `seq 11 cbs 0x15689c010(c0s2)`, `seq 19 cbs 0x1598a3610(c0s3)`, `seq 27 cbs
+0x15604e210(c0s3)`, `seq 47 ... (c0s3)`, `seq 79 ... (c0s3)`: each submission carries **one** command
+buffer with two or three texture bindings and **zero copies**, and one line carries an empty list
+(`submit seq 0 cbs`), which is a submission whose command buffer is not in the pass list at all. The
+canvas copy's buffers (`0x15bb6c000`, `0x155f2c000`, `0x15aca0000`) never appear in a pass
+submission, so the copies travel in a submission of their own. The order that can go wrong is
+therefore between **two distinct submissions**, and the copy path has to name its own segment before
+that order can be checked - which is the next line to print, in the same place, with the identity of
+the copy command buffer.
+
 **Copies are recorded in command buffers of their own, so "same buffer" was the wrong question
 (measured 2026-12-09).** With the per-buffer event log carried on every copy line, twenty-six copies
 came back with their buffer's log: `copy cb 0x127f2c000 seq 5 img 0x128057a00 back 1 1440x3200 ...

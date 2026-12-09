@@ -1,18 +1,17 @@
-# PORT DIAG (mondrian): the order of a copy against the bindings of the same image.
+# PORT DIAG (mondrian): the order of a copy against the submission that samples it.
 #
 # The dock's backdrops come out as salt-and-pepper noise on this stack while the product,
 # which copies a target only after the instances wrote it, is clean. Pitch, the fact of the
-# copy and its region are ruled out by measurement, so the question left is order. Each
-# copy and each texture binding is recorded in a per-command-buffer event log that every
-# copy line prints, so one line carries the order:
+# copy and its region are ruled out by measurement. Each copy and each texture binding is
+# recorded in a per-command-buffer event log that every copy line prints:
 #
 #   metal2vulkan: copy cb 0xCB seq N img 0xIMAGE in|back L WxH at X,Y,Z row R into I bytes B
 #     | copy:0x..@N sample:0x..@N ...
+#   metal2vulkan: submit seq N cbs 0xCB(cCOPIES sSAMPLES) ...
 #
-# Armed by /private/var/vm/mondrian-texlog, deduplicated per buffer and image. Measured with
-# it: the copies are recorded in command buffers of their own, so the order that can go wrong
-# is the submission order between the copy segment and the pass segment, not the recording
-# order inside one buffer.
+# Armed by /private/var/vm/mondrian-texlog, bounded. Measured with it: every pass submission
+# carries one command buffer with two or three bindings and no copies, the copies live in
+# command buffers of their own, and the submission shape is what has to be ordered.
 #
 # It applies to the runtime as the mondrian port leaves it, which is the tree
 # out/next-build.sh builds:
@@ -31,6 +30,18 @@
  
      /// A new command buffer of `queue`, which counted it live, keeping its objects in `kept`,
      /// empty, the lists of a retired one where the queue had them.
+@@ -1882,6 +1887,11 @@
+ }
+ 
+ impl CbInner {
++    /// PORT DIAG (mondrian): this command buffer's identity, the same value `CommandBuffer`'s
++    /// `diag_key` answers, so a submission's segments and their recorded events can be matched.
++    pub(crate) fn diag_key(&self) -> u64 {
++        self as *const CbInner as u64
++    }
+ 
+     /// The last segment joined a submission at `now`: passed to `vkQueueSubmit2` at once, or held
+     /// in its queue's group. With `handlers`, its scheduled handlers are still to run
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
 @@ -5663,6 +5663,13 @@
@@ -171,3 +182,46 @@
                          );
                      }
                  }
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -2866,6 +2866,40 @@
+             } else {
+                 0
+             };
++            // PORT DIAG (mondrian): what this submission carries, command buffer by command
++            // buffer, with how many of each one's events were copies and how many were texture
++            // bindings. The copies are recorded in command buffers of their own, so the order
++            // that can go wrong is this one: a copy segment after the pass segment that samples
++            // the same surface. Armed by /private/var/vm/mondrian-texlog, 40 lines.
++            if std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok() {
++                use std::sync::atomic::{AtomicU32, Ordering};
++
++                static LEFT: AtomicU32 = AtomicU32::new(40);
++                if LEFT.load(Ordering::Relaxed) > 0 {
++                    LEFT.fetch_sub(1, Ordering::Relaxed);
++                    let events = crate::over::DIAG_EVENTS
++                        .lock()
++                        .unwrap_or_else(|poison| poison.into_inner());
++                    let mut text = String::new();
++                    for (cb, _, _) in &finished {
++                        let key = cb.diag_key();
++                        let copies = events
++                            .iter()
++                            .filter(|(buffer, _, kind, _)| *buffer == key && *kind == 0)
++                            .count();
++                        let samples = events
++                            .iter()
++                            .filter(|(buffer, _, kind, _)| *buffer == key && *kind == 1)
++                            .count();
++                        text.push_str(&format!(" {key:#x}(c{copies}s{samples})"));
++                    }
++                    eprintln!(
++                        "metal2vulkan: submit seq {} cbs{}",
++                        crate::over::DIAG_SEQ.fetch_add(1, Ordering::Relaxed),
++                        text
++                    );
++                }
++            }
+             // SAFETY: every command buffer is executable and in no other pending submission;
+             // the one wait, a sparse bind's, is on a signal submitted earlier, and every signal
+             // raises its semaphore;
