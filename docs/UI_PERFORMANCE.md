@@ -320,6 +320,14 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**The app switcher is not reachable with the ring's synthetic swipes (measured 2026-12-09).** Four
+gestures from the panel's bottom edge - `720,3100 -> 720,1200` at 800 ms, `-> 720,1000` at 1500 ms,
+and two diagonals to `900,1500` and `300,1500` - each leave the **home screen** (`out/g1.png` ..
+`out/g4.png`), so the phone resolves the injected flick as "go home" and never holds the switcher.
+The card cache's A/B therefore has no drive: the switcher has to be opened by hand (swipe up and
+hold) with the dump taken while it is on screen, or the hook needs a switch that opens it itself.
+Until one of those exists, the switcher's 12-25 fps cannot be measured or improved from the ring.
+
 **The card cache is in, and the A/B could not be judged because the switcher never opened (measured
 2026-12-09).** The layer bridge's single filled card is now eight slots keyed by `(source, width,
 height)`, capped at 24 MiB, with the marker read per call so both arms fit in one boot
