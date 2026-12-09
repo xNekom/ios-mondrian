@@ -300,6 +300,18 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**Copies carry a command buffer and an order now; the sample trace needs a per-buffer summary
+(measured 2026-12-09).** The copy line reads `copy cb 0x10b890000 seq 0 img 0x1060fea00 back 1
+1440x3200 at 0,0,0 row 1472 into 0 bytes 18432000`, and twenty-one distinct copies arrived with
+their buffers and sequence numbers: the canvas four times out of four different buffers
+(`0x10b890000`, `0x103b60000` twice, `0x116ba4000`), `510x510` and `1356x318` out, and the small
+sampled targets in. The sample line (`sample cb 0x.. seq N img 0x.. index I`) exists and compiles,
+and its events are visible **only as gaps in the sequence** - 3, 11, 14, 19, 20 and 22 are missing
+from the copy list - because the console relay drops the rest: six samples printed and were lost.
+So the order question cannot be answered by one line per binding either; it needs **one summary
+line per command buffer at commit**, carrying that buffer's copies and samples in sequence, which
+is about one line a frame and survives the relay.
+
 **Every copy is a whole level, with the surface's own row length (measured 2026-12-09).** Fifteen
 distinct copies on the next stack, from `over.rs`: the panel canvas goes **out** (image to buffer)
 four times, `1440x3200 ... row 1472` - the surface's 5888 bytes per row - and once `row 1440` for a

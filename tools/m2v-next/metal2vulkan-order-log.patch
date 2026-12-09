@@ -1,0 +1,104 @@
+# PORT DIAG (mondrian): the order of a copy against the sampling of the same image.
+#
+# The dock's backdrops come out as salt-and-pepper noise on this stack while the product,
+# which copies a target only after the instances wrote it, is clean. Pitch, the fact of the
+# copy and its region are ruled out by measurement, so the question left is order:
+#
+#   metal2vulkan: copy cb 0xCB seq N img 0xIMAGE in|back L WxH at X,Y,Z row R into I bytes B
+#   metal2vulkan: sample cb 0xCB seq N img 0xIMAGE index I
+#
+# both armed by /private/var/vm/mondrian-texlog, deduplicated per buffer and image, 40 lines,
+# and ordered by one sequence shared by the two traces. A copy of an image that carries a
+# smaller sequence than the draw sampling it, in the same command buffer, is the defect.
+#
+# It applies to the runtime as the mondrian port leaves it, which is the tree
+# out/next-build.sh builds:
+#   git apply metal2vulkan-order-log.patch
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -417,6 +417,11 @@
+ }
+ 
+ impl CommandBuffer {
++    /// PORT DIAG (mondrian): a stable identity for this command buffer, so the copy and the
++    /// sample traces can be ordered and compared per buffer.
++    pub(crate) fn diag_key(&self) -> u64 {
++        std::sync::Arc::as_ptr(&self.inner) as u64
++    }
+ 
+     /// A new command buffer of `queue`, which counted it live, keeping its objects in `kept`,
+     /// empty, the lists of a retired one where the queue had them.
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -5663,6 +5663,13 @@
+         self.object().index.is_none() && reached(d.pixel_format, usage_taken(d))
+     }
+ 
++    /// PORT DIAG (mondrian): the `VkImage` this texture reads or writes, for the sample trace to
++    /// name the same image the copy trace does.
++    fn diag_image(&self) -> u64 {
++        use ash::vk::Handle;
++        self.object().imaged().image.as_raw() as u64
++    }
++
+     /// Its image. A texture buffer has none: every call that reaches this refuses one first
+     /// ([`texels`](Self::texels)).
+     fn image(&self) -> vk::Image {
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -619,6 +619,32 @@
+         let held = &mut self.textures[index as usize];
+         self.copied = self.copied - over::copied(held.as_deref()) + over::copied(lent.as_deref());
+         *held = lent;
++        // PORT DIAG (mondrian): a texture bound into this command buffer, with the buffer's
++        // identity and a sequence shared with the copy trace, so a copy of that image that lands
++        // before the draw which samples it can be seen. Armed by
++        // /private/var/vm/mondrian-texlog; 40 distinct bindings.
++        if let Some(texture) = texture {
++            use std::sync::atomic::Ordering;
++
++            static SEEN: std::sync::Mutex<Vec<(u64, u64, u32)>> = std::sync::Mutex::new(Vec::new());
++            let mut seen = SEEN.lock().unwrap_or_else(|poison| poison.into_inner());
++            if seen.len() < 40
++                && std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok()
++            {
++                let image = texture.diag_image();
++                let buffer = self.command_buffer.diag_key();
++                let key = (buffer, image, index);
++                if !seen.contains(&key) {
++                    seen.push(key);
++                    eprintln!(
++                        "metal2vulkan: sample cb {:#x} seq {} img {:#x} index {}",
++                        buffer,
++                        over::DIAG_SEQ.fetch_add(1, Ordering::Relaxed),
++                        image,
++                        index
++                    );
++                }
++            }
+         }
+         self.changed();
+         Ok(())
+--- a/crates/metal2vulkan-runtime/src/over.rs
++++ b/crates/metal2vulkan-runtime/src/over.rs
+@@ -513,6 +513,9 @@
+ ///
+ /// `command` is recording outside any render pass, and holds each image and buffer until it
+ /// retires; each image is in its home layout between commands.
++/// PORT DIAG (mondrian): orders the copy and sample traces of the next stack, which share it.
++pub(crate) static DIAG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
+ pub(crate) unsafe fn record(
+     device: &ash::Device,
+     command: vk::CommandBuffer,
+@@ -632,7 +635,9 @@
+                     if !seen.contains(&key) {
+                         seen.push(key);
+                         eprintln!(
+-                            "metal2vulkan: copy img {:#x} {} {} {}x{} at {},{},{} row {} into {} bytes {}",
++                            "metal2vulkan: copy cb {:#x} seq {} img {:#x} {} {} {}x{} at {},{},{} row {} into {} bytes {}",
++                            command.as_raw(),
++                            DIAG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                             copy.image.as_raw(),
+                             if into { "in" } else { "back" },
+                             copy.region.image_subresource.layer_count,
