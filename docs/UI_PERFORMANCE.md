@@ -300,6 +300,26 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**Both stacks copy the panel canvas, and only the next stack speckles (measured 2026-12-09).** The same
+line on the same screen, from each stack's runtime at texture creation:
+
+| texture | product (624bab3) | next (87a869f) |
+|---|---|---|
+| `1440x3200` BGRA8 `ShaderRead\|RenderTarget` | **shadow** (copied) | **copied(ImageMemory)** |
+| `594x594` SpringBoard layers | image (its own) | plain (its own) |
+| `510x510` chronod | shadow | copied(ImageMemory) |
+| `192x192` | **alias** (in place) | none in 78 textures |
+
+Their captures are the same home screen: the product's is clean, the next stack's has the speckled
+dock background, Search pill and widget card. So the canvas round-trips through a copy in **both**
+stacks and the product stays clean, which rules the copy's existence and the pitch out together: the
+defect is inside the next stack's copy - its extent, or its order against the pass that reads it.
+The product copies by shadow only what a pass's instances drew and only after they wrote it
+(`texture/attached_reads.rs`), while the next stack's `over` copy takes the whole level per
+submission, which is where the two behaviours part. One numbering difference to keep in mind: the
+product prints Metal's format (80 = `BGRA8Unorm`), the next stack Vulkan's (44 = `B8G8R8A8_UNORM`),
+the same format.
+
 **The canvas and every sampled-and-written texture take the copy form, and the noise is in the
 backdrops (measured 2026-12-09).** A per-texture print at creation (`tools/m2v-next/
 metal2vulkan-texture-log.patch`) shows what the next stack binds: the panel surface
