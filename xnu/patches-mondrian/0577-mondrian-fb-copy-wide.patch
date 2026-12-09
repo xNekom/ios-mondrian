@@ -1,0 +1,43 @@
+xnu 0577: copy the panel a row at a time in 64-byte steps
+
+The panel copy is the framebuffer's largest single cost: 18.4 MB at 2.6 GB/s, 7.17 ms
+of a launch frame, measured with mondrianfb_fps=1 (copy avg 7170 us max 12851 us). The
+surface's mapping is Normal Non-Cacheable, so the cost is bus transactions, and the
+byte-wise memcpy asks for them four at a time. A fixed 64-byte block lets the compiler
+build the widest loads the target has.
+
+No behaviour change: the same bytes, in the same order, to the same rows.
+
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -3328,10 +3328,27 @@
+ 				fCleanTicks += mach_absolute_time() - cleanBegan;
+ 				cleaned = true;
+ 			}
++			/*
++			 * A row at a time, in 64-byte steps. The surface's mapping is Normal
++			 * Non-Cacheable, so the copy is a stream of bus transactions and a
++			 * fixed-size block asks for more of them per instruction than a
++			 * byte-wise memcpy does. 18.4 MB took 7.17 ms with the row memcpy
++			 * (measured with mondrianfb_fps=1).
++			 */
+ 			for (int32_t y = 0; y < h; y++) {
+-				memcpy((void *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
+-				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+-				    (size_t)w * 4);
++				const uint8_t *srow = (const uint8_t *)(src + s->offset +
++				    (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4);
++				uint8_t *drow = (uint8_t *)(fPixels +
++				    (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4);
++				size_t bytes = (size_t)w * 4;
++				size_t at = 0;
++
++				for (; at + 64 <= bytes; at += 64) {
++					__builtin_memcpy(drow + at, srow + at, 64);
++				}
++				if (at < bytes) {
++					memcpy(drow + at, srow + at, bytes - at);
++				}
+ 			}
+ 		}
+ 		if (mondrian_fb_probe > 0) {
