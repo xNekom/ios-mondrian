@@ -300,6 +300,18 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**The canvas copy-out is recorded in an upload command buffer, before the pass buffers (measured
+2026-12-09).** The copy segment names itself now: `copies cb 0x10ed24000 seq 215 back 0 in 7
+in:0x10506fc00 in:0x10383ea00 …`, and every one of the forty-three lines carries **back 0** with six
+to eight `in` images - the masks, gradients and material inputs. The canvas copy **out** appears on
+the copy line of a different buffer (`copy cb 0x10b890000 … back 1 1440x3200`), and that buffer is
+one of the uploads' (`order_fills` puts the uploads first), while every pass submission carries one
+command buffer with two or three bindings and no copy of its own. So the copies are recorded into
+upload buffers that run **before** the frame's passes, which is double buffering, not a wrong
+order - the ordering hypothesis weakens with this too. What is left to measure is the **content**:
+whether an `in` copy of one of those six to eight material images lands after the pass that wrote
+it, which the traces can now answer image by image.
+
 **A pass submission carries one command buffer with bindings and no copies; the copies are
 submitted apart (measured 2026-12-09).** The submission trace reads `submit seq 4 cbs
 0x157029610(c0s2)`, `seq 11 cbs 0x15689c010(c0s2)`, `seq 19 cbs 0x1598a3610(c0s3)`, `seq 27 cbs

@@ -8,6 +8,7 @@
 #   metal2vulkan: copy cb 0xCB seq N img 0xIMAGE in|back L WxH at X,Y,Z row R into I bytes B
 #     | copy:0x..@N sample:0x..@N ...
 #   metal2vulkan: submit seq N cbs 0xCB(cCOPIES sSAMPLES) ...
+#   metal2vulkan: copies cb 0xCB seq N back B in I back:0x.. in:0x..
 #
 # Armed by /private/var/vm/mondrian-texlog, bounded. Measured with it: every pass submission
 # carries one command buffer with two or three bindings and no copies, the copies live in
@@ -184,7 +185,7 @@
                  }
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -2866,6 +2866,40 @@
+@@ -2899,6 +2899,40 @@
              } else {
                  0
              };
@@ -225,3 +226,45 @@
              // SAFETY: every command buffer is executable and in no other pending submission;
              // the one wait, a sparse bind's, is on a signal submitted earlier, and every signal
              // raises its semaphore;
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -2661,6 +2661,39 @@
+             last.manifest.record_over_copies(&copies, false);
+             let up = over::record_side(device, last.command, &overs, true, &core.counters);
+             last.manifest.record_over_copies(&overs, true);
++            // PORT DIAG (mondrian): the segment the copies are recorded into, with the images
++            // they carry, so the copy submission can be named and ordered against the pass
++            // submission that samples the same surface. Armed by
++            // /private/var/vm/mondrian-texlog, deduplicated by segment and image set.
++            if std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok() {
++                use ash::vk::Handle;
++                use std::sync::atomic::Ordering;
++
++                static SEEN: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
++                let segment = last.command.as_raw() as u64;
++                let mut images: u64 = 0xcbf29ce484222325;
++                for copy in backs.iter().map(|(_, copy, _)| copy).chain(overs.iter()) {
++                    images = (images ^ copy.image.as_raw() as u64).wrapping_mul(0x100000001b3);
++                }
++                let mut seen = SEEN.lock().unwrap_or_else(|poison| poison.into_inner());
++                if seen.len() < 40 && !seen.contains(&(segment, images)) {
++                    seen.push((segment, images));
++                    let mut text = String::new();
++                    for copy in backs.iter().map(|(_, copy, _)| copy) {
++                        text.push_str(&format!(" back:{:#x}", copy.image.as_raw()));
++                    }
++                    for copy in &overs {
++                        text.push_str(&format!(" in:{:#x}", copy.image.as_raw()));
++                    }
++                    eprintln!(
++                        "metal2vulkan: copies cb {segment:#x} seq {} back {} in {}{}",
++                        over::DIAG_SEQ.fetch_add(1, Ordering::Relaxed),
++                        backs.len(),
++                        overs.len(),
++                        text
++                    );
++                }
++            }
+             up
+         };
+         for (img, st, tag, gpu_gen) in &seed_uploads {
