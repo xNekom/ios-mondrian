@@ -320,6 +320,15 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**A 64-byte copy loop does not make the panel copy cheaper (measured 2026-12-09).** Replacing the row
+`memcpy` with a 64-byte `__builtin_memcpy` step (the compiler's widest loads) gives, on the active
+rows of a launch and scroll: `fps 30 copy 5393 us`, `fps 50 copy 5185 us`, `fps 21 copy 9839 us`,
+against the row copy's `fps 24 copy 7170 us`. The mean of the working rows is 6.8 ms against 7.17 -
+inside the run-to-run spread, and one row is worse. The copy is bound by the surface's **Normal
+Non-Cacheable** reads, not by instruction width; the remaining avenue is a cacheable mapping for the
+read, whose creation is not in `out/mondrian-fb-live.cpp` (the surface's `IOMemoryMap` is made where
+the surface is imported) - that is where the next change goes.
+
 **Correction (measured 2026-12-09, later window): `mfs=4` does not take - the copy stays.** In a clean
 launch window on the `mfs=4` boot the framebuffer reads `fps 11 copy avg 9033 us gpuwait 8050` and
 `fps 13 copy avg 5392 us`: the copy is still 5-9 ms of a launch frame and the launch runs at 11-13 fps
