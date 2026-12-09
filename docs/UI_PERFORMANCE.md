@@ -320,6 +320,18 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**The cost follows the area, and the area is copy traffic (measured 2026-12-09, model).** The `K`
+rows of the launch put the three scenes side by side: settled home `rp1 dr3 kpx4500` at 8.13 ms,
+Settings scroll `rp4 dr37 kpx9602` at 17.40 ms, app launch `rp22 dr215 kpx34825` at 42.08 ms. A fit
+on area alone (1.8 ms per 1000 kpx) predicts the scroll to 17.3 ms and the launch to about 62, and
+ignores draws and passes: the cost is the area. One canvas is 4.6 Mpix, so **one full-screen canvas
+costs about 8 ms - a whole 120 Hz period**, which is why the hook's probe animation (kpx 4506) is the
+only scene that ever reached 120. And 18.4 MB of surface bytes per 4500 kpx puts that area at about
+10 GB/s of read-plus-write, which is what a **copy** of the full surface costs, not what a shaded
+full-screen pass costs: the area-proportional part is very likely the shadow copy's traffic, one
+18.4 MB round trip per canvas area. That ties the two open problems together - the frame cost and
+the copies - and says the next number to take is the bytes copied per frame, beside the area.
+
 **An app launch is the most expensive frame in the system: 42.08 ms, kpx 30k (measured 2026-12-09).**
 Driven by a tap on Settings, with the window taken from two dumps (`tools/frame-period.py fp1
 --since fp0`): 28 compositor frames - one at 12.64 ms (`kpx 34759`), **14 at 29.32 ms** (`kpx 30770`),
