@@ -1,0 +1,61 @@
+# PORT DIAG (mondrian): the image a texture is bound to, and how it got it.
+#
+# One line per texture: its id, size, format and usage, the form the runtime gave it
+# (in place over the bytes, managed, or a copy of them), the cause of that copy, the
+# pitch the caller reported, and the VkImage handle. Armed by
+# /private/var/vm/mondrian-texlog, 80 lines per process:
+#   metal2vulkan: tex ID WxH fmt F usage U FORM pitch P img 0xHANDLE
+#
+# It applies to the runtime as the mondrian port leaves it (87a869f plus the port's
+# patches), which is the tree out/next-build.sh builds:
+#   git apply metal2vulkan-texture-log.patch
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2019,6 +2019,47 @@
+             shadow,
+             levels: Mutex::new(None),
+         };
++        // PORT DIAG (mondrian): the image a texture is bound to, and how it got it - the handle, the
++        // form (in place over the bytes, managed, or a copy of them) and, for a copy, its cause.
++        // The dock's salt-and-pepper noise is a layout question, so a sampled texture's image and a
++        // render target's image have to be named side by side. Armed by
++        // /private/var/vm/mondrian-texlog, 80 lines.
++        {
++            use std::sync::atomic::{AtomicU32, Ordering};
++
++            static LEFT: AtomicU32 = AtomicU32::new(0);
++            let mut left = LEFT.load(Ordering::Relaxed);
++            if left == 0 && std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok() {
++                left = 80;
++            }
++            if left > 0 {
++                LEFT.store(left - 1, Ordering::Relaxed);
++                use ash::vk::Handle;
++                let form = match inner.named.as_ref().map(|n| n.form) {
++                    Some(Form::InPlace) => "in-place".to_owned(),
++                    Some(Form::Managed) => "managed".to_owned(),
++                    Some(Form::Copied(cause)) => format!("copied({cause:?})"),
++                    None => "plain".to_owned(),
++                };
++                let pitch = inner
++                    .named
++                    .as_ref()
++                    .and_then(|n| n.places.first())
++                    .map_or(0, |place| place.bytes_per_row);
++                let image = inner.imaged();
++                eprintln!(
++                    "metal2vulkan: tex {:?} {}x{} fmt {} usage {:?} {} pitch {} img {:#x}",
++                    inner.id,
++                    d.width,
++                    d.height,
++                    inner.format.as_raw(),
++                    d.usage,
++                    form,
++                    pitch,
++                    image.image.as_raw()
++                );
++            }
++        }
+         // Over a buffer of no device copy, the commands track what they write while it lives
+         // (`crate::over`).
+         let copied = (inner.named.as_ref()).filter(|named| matches!(named.form, Form::Copied(_)));

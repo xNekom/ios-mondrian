@@ -300,6 +300,25 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**The canvas and every sampled-and-written texture take the copy form, and the noise is in the
+backdrops (measured 2026-12-09).** A per-texture print at creation (`tools/m2v-next/
+metal2vulkan-texture-log.patch`) shows what the next stack binds: the panel surface
+`1440x3200 fmt 44 (BGRA8) ShaderRead|RenderTarget **copied(ImageMemory)** pitch 5888 img 0x10583a800`,
+a second `1440x3200 ... copied(ImageMemory) pitch 5760`, `chronod`'s `510x510 ... copied(ImageMemory)
+pitch 2048`, SpringBoard's `594x594` layers `plain` (the runtime's own image), a `635x79 fmt 9`
+mask and the `256x1` gradients `copied(ImageMemory)`, and exactly one `copied(Pitch)`: the `230x186
+fmt 16` at pitch 480. So the linear-image path is refused for memory reasons - not for pitch - on
+everything a render target and a sampler share, and the display's own surface is among them: the
+canvas round-trips through a copy of the whole screen every time it is used.
+
+Where the corruption lands is narrower than "the dock": on the same capture the **app icons are
+clean** (Phone, Safari, Messages, Photos, App Store, Settings) while the **backdrops are speckled** -
+the dock's background, the Search pill's background, the Photos widget's card - and two isolated
+specks sit in the wallpaper. Settings, a plain full-screen app, renders clean. Those backdrops are
+the layers CoreAnimation draws through its blur/material passes, the ones the pass log shows as the
+`O362x802 → O186x406` scale chain, i.e. a downsampled read of the canvas. So the suspect is the
+sampled copy of a target that the same submission also writes, not the pitch of a surface.
+
 **The pitch the runtime is handed is the surface's own (measured 2026-12-09).** The next stack's
 bridge now prints every surface texture at the caller both the plane and the single-plane paths pass:
 `surf id 2 1440x3200 fmt 0x42475241 ('BGRA') planes 0 | plane 0 offset 0 row 5888 | tex 1440x3200
