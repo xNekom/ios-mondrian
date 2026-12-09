@@ -1,0 +1,92 @@
+# PORT DIAG (mondrian): the shape of every render pass CoreAnimation encodes.
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+#
+# One line every 200 ms per process carries the window's histogram (A the canvas
+# assembly-encoder, O an offscreen layer, F the framebuffer, X other) and the window's
+# last twelve entries as [tag]WxH lLOAD sSTORE. Armed by /private/var/vm/mondrian-passlog.
+# The windowing exists because the console relay drops a process's stderr in bursts:
+# one line per pass lost seven of a frame's ten (measured 2026-12-09).
+#
+# The shape comes from the render pass descriptor at encoder creation, because the label
+# CoreAnimation sets is only there when the encoder ends.
+#
+# Apply inside an AdrenoMetal checkout after the other adrenometal-*.patch files:
+#   git apply adrenometal-pass-log.patch
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1827,6 +1827,9 @@
+ // waiting for their encoder (dumpPending), how many passes and kernels it encoded so far, and whether it is the plugin's own readback.
+ @property(nonatomic,strong) NSMutableArray *dumpTargets,*dumpPending;
+ @property(nonatomic) uint32_t dumpPasses,dumpKernels;
++// PORT DIAG (mondrian): the shape of the last render pass, taken from its descriptor when the
++// encoder is created - the label is only set later, so endEncoding needs these carried over.
++@property(nonatomic) uint64_t logW,logH;@property(nonatomic) uint32_t logFmt,logLoad,logStore;
+ @property(nonatomic) BOOL dumpReadback;
+ @property(nonatomic,strong) NBTexture *wallpaperOutput;
+ @property(nonatomic,strong) NSMutableArray<NSString *> *dumpLog;   // its passes and first draws, as encoded (NBEncoder dumpDraw:)
+@@ -2178,6 +2181,51 @@
+ - (void)endEncoding {
+  if(self.label.length)for(NSMutableDictionary *entry in _dumpEntries)entry[@"encoder"]=self.label;
+  if(_dumpDraws)dumpLine(_commandBuffer,[NSString stringWithFormat:@"pass %u: %u draws %@",_commandBuffer.dumpPasses,_dumpDraws,self.label?:@""]);
++ // PORT DIAG (mondrian): the shape of the render passes, in windows. The console relay drops a
++ // process's stderr in bursts, so one line per pass loses most of them (measured: three of a
++ // frame's ten survived); every pass is recorded in a small ring instead and one line every
++ // 200 ms carries the window's histogram and its last entries. Armed by a file, bounded.
++ //   tag: A the canvas (assembly-encoder), O an offscreen layer, F the framebuffer, - other
++ //   each tail entry is [tag]WxH lLOAD sSTORE, so a transition frame reads in order.
++ {
++  struct PassEntry {uint64_t w,h;uint32_t load,store;char tag;};
++  static PassEntry ring[64];
++  static unsigned wrote=0,prev=0,lines=0;
++  static uint64_t lastMs=0;
++  NSString *lb=self.label;
++  char tag='-';
++  if([lb containsString:@"coreanimation.assembly-encoder"])tag='A';
++  else if([lb containsString:@"coreanimation.offscreen-encoder"])tag='O';
++  else if([lb containsString:@"MONDRIAN FB"])tag='F';
++  ring[wrote&63]=PassEntry{_commandBuffer.logW,_commandBuffer.logH,
++      _commandBuffer.logLoad,_commandBuffer.logStore,tag};
++  wrote++;
++  struct timespec ts={};clock_gettime(CLOCK_MONOTONIC,&ts);
++  const uint64_t now=(uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
++  if(now-lastMs>=200) {
++   const bool armed=access("/private/var/vm/mondrian-passlog",F_OK)==0;
++   lastMs=now;
++   if(armed && lines<300) {
++    lines++;
++    unsigned counts[4]={0,0,0,0};
++    const unsigned first=prev>(wrote>64?wrote-64:0)?prev:(wrote>64?wrote-64:0);
++    for(unsigned k=first;k<wrote;k++) {
++     const char t=ring[k&63].tag;
++     counts[t=='A'?0:t=='O'?1:t=='F'?2:3]++;
++    }
++    char tail[420]={0};size_t at=0;
++    const unsigned from=wrote>12?wrote-12:0;
++    for(unsigned k=from;k<wrote && at<sizeof(tail)-24;k++) {
++     at+=snprintf(tail+at,sizeof(tail)-at,"%c%llux%llul%us%u ",
++         ring[k&63].tag,(unsigned long long)ring[k&63].w,(unsigned long long)ring[k&63].h,
++         ring[k&63].load,ring[k&63].store);
++    }
++    fprintf(stderr,"metal2vulkan: passlog %u A%u O%u F%u X%u | %s\n",
++        wrote-first,counts[0],counts[1],counts[2],counts[3],tail);
++    prev=wrote;
++   }
++  }
++ }
+  if(_dumpRuns.count>1 || _dumpDraws>6)for(NSArray *run in _dumpRuns)
+   dumpLine(_commandBuffer,[NSString stringWithFormat:@"pass %u run: draws %@..%lu | %@ | depth %@",_commandBuffer.dumpPasses,run[2],
+                            (unsigned long)([run[2] unsignedIntegerValue]+[run[3] unsignedIntegerValue]-1),run[0],run[1]]);
+@@ -2939,6 +2987,13 @@
+  NmbRenderPassDescriptor pass={};
+  std::vector<SingleSampleCopy> resolveCopies;
+  _dumpPasses++;
++ {
++  MTLRenderPassColorAttachmentDescriptor *c=d.colorAttachments[0];
++  const uint64_t w=d.renderTargetWidth?d.renderTargetWidth:(c.texture?c.texture.width:0);
++  const uint64_t h=d.renderTargetHeight?d.renderTargetHeight:(c.texture?c.texture.height:0);
++  self.logW=w;self.logH=h;self.logFmt=c.texture?(uint32_t)c.texture.pixelFormat:0;
++  self.logLoad=(uint32_t)c.loadAction;self.logStore=(uint32_t)c.storeAction;
++ }
+  if(dumpMaybe(self)) {
+   if(!_dumpTargets)_dumpTargets=[NSMutableArray array];
+   _dumpPending=[NSMutableArray array];

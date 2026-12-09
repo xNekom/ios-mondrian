@@ -314,12 +314,32 @@ same diagnostic.
 
 **CoreAnimation names its own encoders (measured 2026-12-09).** A per-pass line armed by
 `/private/var/vm/mondrian-passlog` prints each render pass with the label CoreAnimation gave its
-encoder: `metal2vulkan: pass N draws M size WxH label ...` reads `com.apple.coreanimation.
-assembly-encoder` for the canvas composite and `com.apple.coreanimation.offscreen-encoder` for a
-layer's own pass, which is the split the counters could only guess at. Two gaps in the line as it
-stands: the size reads `0x0` because the pending-attachment list is only filled under the dump's own
-gate, and the log caught six passes because the synthetic swipes moved the screen for under a second -
-the instrument needs the probe animation or a sustained drag to cover a transition.
+encoder: `metal2vulkan: pass N draws M size WxH f F lL sS label ...` reads
+`com.apple.coreanimation.assembly-encoder` for the canvas composite and
+`com.apple.coreanimation.offscreen-encoder` for a layer's own pass, which is the split the counters
+could only guess at, and the framebuffer's own composite carries `com.MONDRIAN FB`. The shape comes
+from the render pass descriptor (`renderTargetWidth/Height`, colour 0's format and its load and store
+actions), taken when the encoder is created because the label is only set by the time it ends.
+
+**An app launch is about five passes a frame and the canvas loads, it does not clear (measured
+2026-12-09).** With the windowed line, three consecutive windows of 64 passes while Settings opened
+read `A49 O15`, `A10 O54` and `A11 O53` - about five passes per frame at 60 Hz, the canvas
+(`A1440x3200 l1 s1`) once or twice a frame with load action **Load**, and the rest offscreens
+(`O1358x320 l2 s1`, `A816x224 l2 s1`, `O335x124`, `O62x36` and smaller). The launch's zoom shows as
+`O722x1602 l1 s1` (the half-size snapshot) followed by `O1443x3203 l2 s1`, one pixel row and column
+wider than the panel. So the canvas composite is already incremental - it loads the previous frame
+and draws its three to thirty-nine draws into it - and the `Clear` in the pass counters belongs to
+the layer offscreens and the kernel passes, not to the canvas. A frame's cost is therefore its draws
+and its offscreen captures, not a full-screen clear plus composite.
+
+**The console relay drops a process's stderr in bursts (measured 2026-12-09).** One line per pass
+does not work: two separate captures of an app launch, on two boots, each delivered **three** of the
+ten or more passes a frame encodes (the ring read `pass 9`, `pass 10`, `pass 23` and nothing between),
+and a three-second drag delivered two. The passes are not lost by the budget in the diagnostic - it
+counts 800 - but by the relay between the process's stderr and the ring, which paces what it takes
+from one process. So a pass diagnostic has to aggregate: record every pass in memory and print one
+line every 200 ms carrying the window's histogram and its last entries, which is five lines a second
+and survives the relay.
 
 **A transition is three canvas passes; the settled frame fits the period (measured 2026-12-08).** From the
 same 805 command buffers, commit-to-completion by shape: `rp1` (565 frames) **6.20 ms** at `kpx 4500`
