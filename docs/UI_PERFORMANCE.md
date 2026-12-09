@@ -320,6 +320,17 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**In place corrupts a second canvas: the App Library's lower half is noise (measured 2026-12-09).**
+With the presented-surface declaration working (the framebuffer publishes `MondrianPanelSurface`,
+the frontend marks that surface's texture, the runtime keeps the copy for it) and Turnip's linear
+relaxation in, the panel's surfaces come back `copied(Surface)` while another canvas is `plain`/in
+place - and the screen is worse than before: the dock icons had speckled, and the App Library shows
+its lower half as noise over a clean upper half (`out/panel-screen.png`). The declaration is right -
+the panel's surfaces are the ones the framebuffer names, and they keep their copy - so what corrupts
+is the **in-place form itself** on the other canvases, the same texel permutation the 2026-12-08 note
+described. Until that is fixed at the source, the copy stays for every canvas and the in-place lever
+is closed: it is not a missing declaration, it is a correctness defect in the in-place path.
+
 **`isDrawable` is false on every canvas, so no Metal property names the panel (measured
 2026-12-09).** The texture line now prints both flags (`... img 0x.. fb1 dr0`), and a full boot reads
 `fb1 dr0` on all three surface canvases, `fb0 dr0` on the runtime's own images - **not one texture
