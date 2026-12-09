@@ -300,6 +300,17 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**The pitch the runtime is handed is the surface's own (measured 2026-12-09).** The next stack's
+bridge now prints every surface texture at the caller both the plane and the single-plane paths pass:
+`surf id 2 1440x3200 fmt 0x42475241 ('BGRA') planes 0 | plane 0 offset 0 row 5888 | tex 1440x3200
+fmt 80 usage 5 storage 0 | bpr 5888`, `id 77 510x510 ... row 2048 | bpr 2048` and `id 44 230x186
+fmt 0x4c413038 ('LA08') ... row 480 | bpr 480`. The row and offset handed to the runtime **are** the
+surface's own bytes per row and base offset in all three, so the copy cannot inherit a wrong pitch
+there and the synthesized 64-byte rounding has nothing to correct. Two instrument lessons came with
+it: a texture window prints nothing because a boot makes only a handful of surfaces (three), and
+arming after the boot prints nothing because they are all made before it - the line has to be per
+texture with the marker written before the reboot.
+
 **The copy form does not clean the dock (measured 2026-12-08).** The test both of them pointed at -
 a host-page texture whose Vulkan usage has `COLOR_ATTACHMENT|SAMPLED` returns
 `Err(OverCause::ImageMemory)` in `texture.rs`'s `check_over`, so the surface takes `Form::Copied`
