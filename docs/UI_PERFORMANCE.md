@@ -320,6 +320,17 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**`mfs=4` is direct scanout and it works: the copy drops from 7.17 ms to 1.5 ms (measured 2026-12-09).**
+The framebuffer hands SRC0 the compositor's surface only at `mondrian_fb_scan >= 4` - `mfs=2` was
+below it, which is why that boot kept copying. With `mfs=4` the phone reports `MONDRIAN FB: scan 4`,
+the screen renders correctly (`out/mfs4-home.png`, `out/mfs4-launch.png`: Settings open, no
+artefacts), and the active frame rows read `copy avg 1062-2334 us` (max 5359) where the copy path read
+`7170 us` (max 12851), with one row at **65 fps** and `gpuwait` down to 0-1218 us. The mode string
+still says `copy` (it names the configuration, not the frame's path). The clean launch window could
+not be captured in this session: the first attempt ran with Settings already open (no new frames), the
+second lost the USB link. What is measured is enough to keep `mfs=4`: the display path stops copying
+the full canvas and the picture stays right.
+
 **The display's copy is measurable and is 7 ms of a launch frame; `mfs=2` does not remove it (measured
 2026-12-09).** With the framebuffer's periodic line back (`mondrianfb_fps=1`), the launch reads `fps
 24 copy avg 7170 us max 12851 us clean avg 231 us gpuwait avg 6071 us mode copy`: **7.17 ms copying
