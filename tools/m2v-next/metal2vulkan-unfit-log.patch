@@ -1,0 +1,51 @@
+# PORT DIAG (mondrian): why an in-place linear image was refused, with the numbers.
+#
+#   metal2vulkan: unfit CAUSE WxH fmt F bpr B pitch P off O layout L req R align A
+#     ded D type_ok T at AT block BLOCK reach REACH
+#
+# Armed by /private/var/vm/mondrian-texlog, 40 lines. Measured with it on the panel surface:
+# `unfit ImageMemory 1440x3200 fmt 44 bpr 5888 pitch 5888 off 0 layout 18841600 req 18841600
+# align 64 ded 1 type_ok 1 ...` - everything fits but the driver's dedicated-allocation
+# requirement, which is what forces the canvas onto the copy path.
+#
+# It applies to the runtime as the mondrian port leaves it, which is the tree
+# out/next-build.sh builds:
+#   git apply metal2vulkan-unfit-log.patch
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -4063,6 +4063,35 @@
+                 None
+             };
+             if let Some(cause) = unfit {
++                // PORT DIAG (mondrian): why the in-place linear image was refused, with the numbers
++                // that refused it, so the canvas's copy can be attacked at the requirement that
++                // fails instead of guessed at. Armed by /private/var/vm/mondrian-texlog, 40 lines.
++                if std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok() {
++                    use std::sync::atomic::{AtomicU32, Ordering};
++
++                    static LEFT: AtomicU32 = AtomicU32::new(40);
++                    if LEFT.load(Ordering::Relaxed) > 0 {
++                        LEFT.fetch_sub(1, Ordering::Relaxed);
++                        eprintln!(
++                            "metal2vulkan: unfit {:?} {}x{} fmt {} bpr {} pitch {} off {} layout {} req {} align {} ded {} type_ok {} at {} block {} reach {}",
++                            cause,
++                            d.width,
++                            d.height,
++                            plan.format.as_raw(),
++                            bytes_per_row,
++                            layout.row_pitch,
++                            layout.offset,
++                            layout.size,
++                            requirements.size,
++                            requirements.alignment,
++                            u8::from(req_dedicated),
++                            u8::from(mem_type_ok),
++                            at,
++                            block_len,
++                            reach.map_or(0, |reach| reach)
++                        );
++                    }
++                }
+                 let imported = handle == Some(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
+                 let ic3_info = core.counters.phase1_im_detail.then(|| {
+                     let cause_id = match cause {

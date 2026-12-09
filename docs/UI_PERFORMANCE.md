@@ -320,6 +320,19 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**The canvas is copied because the driver wants a dedicated allocation, and the numbers say so
+(measured 2026-12-09).** With the refusal probed, the panel surface reads `unfit ImageMemory
+1440x3200 fmt 44 bpr 5888 pitch 5888 off 0 layout 18841600 req 18841600 align 64 ded 1 type_ok 1 at 0
+block 18841600 reach 18841600` - the image's layout size and the driver's requirement are the same
+18841600 bytes, the block is the same size, the alignment is 64 and the memory type matches. The one
+thing that fails is `ded 1`: Turnip **requires a dedicated allocation** for that linear render-target
+image, and the runtime refuses to bind the caller's imported block to it. The second canvas (`bpr
+5760`) is refused for the other reason (`Pitch`: the driver lays it out at 5888), and `chronod`'s
+`510x510` for `RenderReach`. So the copy the whole display path pays is one driver requirement away
+from gone, and the way around it is a **dedicated import of the same surface** (a `VkDeviceMemory`
+imported from the surface's handle with `VkMemoryDedicatedAllocateInfo` naming the image, which
+matches size and alignment exactly), not a different format or pitch.
+
 **The canvas is written before it is copied out, so the schedule is right (measured 2026-12-09).** With
 the pass's colour 0 recorded as a `write:` event in the same log, the canvas reads `copy cb
 0x148ab0000 seq 6 img 0x14504e400 back 1 1440x3200 ... | write:0x14504e400@2 write:0x14504e400@5
