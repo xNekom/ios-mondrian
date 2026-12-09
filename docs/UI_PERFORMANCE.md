@@ -300,6 +300,15 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**The canvas is written before it is copied out, so the schedule is right (measured 2026-12-09).** With
+the pass's colour 0 recorded as a `write:` event in the same log, the canvas reads `copy cb
+0x148ab0000 seq 6 img 0x14504e400 back 1 1440x3200 ... | write:0x14504e400@2 write:0x14504e400@5
+copy:0x14504e400@6` - the pass writes the canvas at sequence 2 and 5, and the copy out follows at 6 -
+and the copy back in comes at 19, with no write of that image in between. So the round trip is
+**writes, then out, then in**, in that order: the schedule is right and the ordering hypothesis is
+refuted as well. The corruption is in the content - what the backdrop passes draw or sample - not in
+when the copies run.
+
 **Nothing copied in is a material a pass wrote; the whole canvas round-trips in one segment
 (measured 2026-12-09).** Matching the two traces image by image (`tools/match-copies.py`), the
 sixteen images the copy segments carry in are **fourteen read-only textures** - masks and gradients
