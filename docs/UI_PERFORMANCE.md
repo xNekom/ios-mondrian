@@ -320,6 +320,16 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**An app launch is the most expensive frame in the system: 42.08 ms, kpx 30k (measured 2026-12-09).**
+Driven by a tap on Settings, with the window taken from two dumps (`tools/frame-period.py fp1
+--since fp0`): 28 compositor frames - one at 12.64 ms (`kpx 34759`), **14 at 29.32 ms** (`kpx 30770`),
+13 at 58.08 ms (`kpx 19270`) - weighted **42.08 ms, 24 frames a second**, against the 17.40 ms of a
+Settings scroll and the 14-18 ms the page swipes were believed to cost. `kpx` near 31k is about 6.7
+canvas areas per frame: the launch zoom composites the outgoing home screen, the app's snapshot, the
+wallpaper and the dock every frame. The phone's `device: Turnip` line was not in the window dump (the
+ring had wrapped by then); `out/fp-launch.png` shows Settings open, and the FA rows are the
+runtime's own counters. That is the frame to attack: six to seven full-screen passes, not two.
+
 **The app switcher is not reachable with the ring's synthetic swipes (measured 2026-12-09).** Four
 gestures from the panel's bottom edge - `720,3100 -> 720,1200` at 800 ms, `-> 720,1000` at 1500 ms,
 and two diagonals to `900,1500` and `300,1500` - each leave the **home screen** (`out/g1.png` ..
