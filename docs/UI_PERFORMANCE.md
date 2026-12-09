@@ -300,6 +300,14 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**The feedback probe printed nothing, and no binding is ever recorded (measured 2026-12-09).** Two
+deployments with the pass-end probe armed produced **zero** `feedback` lines and, in every log the
+copy lines carry, **zero `sample:` events** - only `write:` and `copy:`. So either no pass samples an
+image it also writes, or the hook that records a binding is not on the path CoreAnimation binds
+through; the trace cannot tell the two apart yet. The funnel every caller passes is
+`DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
+rather than in the outer function.
+
 **The canvas is written before it is copied out, so the schedule is right (measured 2026-12-09).** With
 the pass's colour 0 recorded as a `write:` event in the same log, the canvas reads `copy cb
 0x148ab0000 seq 6 img 0x14504e400 back 1 1440x3200 ... | write:0x14504e400@2 write:0x14504e400@5

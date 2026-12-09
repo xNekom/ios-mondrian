@@ -1,0 +1,69 @@
+# PORT DIAG (mondrian): a pass that samples an image it also writes.
+#
+# Printed when a render encoder ends, with the handles and the buffer's events in order:
+#   metal2vulkan: feedback cb 0xCB images 0x.. writes N samples M | write:0x..@N copy:0x..@N
+# Armed by /private/var/vm/mondrian-texlog, 40 lines.
+#
+# Measured with it: no line at all, and no `sample:` event in any log, so the binding hook it
+# reads is not on the path CoreAnimation binds through; the next place for it is the funnel
+# every caller passes, `DrawState::set_texture`.
+#
+# It applies to the runtime as the mondrian port leaves it, which is the tree
+# out/next-build.sh builds:
+#   git apply metal2vulkan-feedback-log.patch
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -5093,6 +5093,42 @@
+     /// `endEncoding`: ends the pass, one `vkCmdEndRendering`, the copies of its visibility
+     /// results, and the pass's second barrier, owed where no attachment moves home.
+     pub fn end_encoding(mut self) {
++        // PORT DIAG (mondrian): a pass that samples an image it also writes - the feedback the
++        // dock's backdrops would need - named with the handles and the buffer's events in order.
++        // Its colour 0 handle is the one thing left to compare: if the pass samples a different
++        // image than the one it writes, that pair is the corruption. Armed by
++        // /private/var/vm/mondrian-texlog, 40 lines.
++        if std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok() {
++            use std::sync::atomic::{AtomicU32, Ordering};
++
++            static LEFT: AtomicU32 = AtomicU32::new(40);
++            let buffer = self.command_buffer.diag_key();
++            let events = crate::over::DIAG_EVENTS
++                .lock()
++                .unwrap_or_else(|poison| poison.into_inner());
++            let wrote: Vec<u64> = events
++                .iter()
++                .filter(|(b, _, kind, _)| *b == buffer && *kind == 2)
++                .map(|(_, _, _, image)| *image)
++                .collect();
++            let sampled: Vec<u64> = events
++                .iter()
++                .filter(|(b, _, kind, _)| *b == buffer && *kind == 1)
++                .map(|(_, _, _, image)| *image)
++                .collect();
++            let feedback: Vec<&u64> = wrote.iter().filter(|image| sampled.contains(image)).collect();
++            drop(events);
++            if !feedback.is_empty() && LEFT.load(Ordering::Relaxed) > 0 {
++                LEFT.fetch_sub(1, Ordering::Relaxed);
++                let handles: String = feedback.iter().map(|image| format!(" {image:#x}")).collect();
++                eprintln!(
++                    "metal2vulkan: feedback cb {buffer:#x} images{handles} writes {} samples {} |{}",
++                    wrote.len(),
++                    sampled.len(),
++                    crate::over::diag_events(buffer)
++                );
++            }
++        }
+         self.end();
+     }
+ 
+--- a/crates/metal2vulkan-runtime/src/over.rs
++++ b/crates/metal2vulkan-runtime/src/over.rs
+@@ -524,7 +524,7 @@
+     std::sync::Mutex::new(Vec::new());
+ 
+ /// PORT DIAG (mondrian): the log of one command buffer, oldest first, as `kind:img@seq`.
+-fn diag_events(buffer: u64) -> String {
++pub(crate) fn diag_events(buffer: u64) -> String {
+     let events = DIAG_EVENTS.lock().unwrap_or_else(|poison| poison.into_inner());
+     let mut text = String::new();
+     for (cb, seq, kind, image) in events.iter().filter(|(cb, ..)| *cb == buffer) {
