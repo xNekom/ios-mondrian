@@ -1,0 +1,22 @@
+# Turnip: drop the dedicated-allocation requirement for linear external images.
+#
+# Why: metal2vulkan's in-place path binds an imported host block to a linear image created for
+# an external handle, and Turnip answers requiresDedicatedAllocation for every external image.
+# The runtime then refuses the in-place form and copies the surface around every pass.
+#
+# Apply in a Mesa 25.0.7 tree, then tools/mk-turnip-ios.sh:
+#   patch -p1 < turnip-linear-dedicated.patch
+#
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -1007,7 +1007,15 @@
+          VkMemoryDedicatedRequirements *req =
+             (VkMemoryDedicatedRequirements *) ext;
+          req->requiresDedicatedAllocation =
+-            image->vk.external_handle_types != 0;
++            image->vk.external_handle_types != 0 &&
++            image->vk.tiling != VK_IMAGE_TILING_LINEAR &&
++            image->vk.tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+          req->prefersDedicatedAllocation = req->requiresDedicatedAllocation;
+          break;
+       }

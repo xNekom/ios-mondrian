@@ -320,6 +320,19 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**In-place works, and without a flush it speckles the whole screen (measured 2026-12-09).** Turnip
+answers `requiresDedicatedAllocation` for **every** external image (`tu_image.cc`:
+`image->vk.external_handle_types != 0`), and an image over an imported host pointer is created for
+one, so the in-place form was refused for a reason that is one condition wide. With that condition
+relaxed for linear and explicit-modifier images (tracked as `tools/mesa/turnip-linear-dedicated.
+patch`), the canvases come back as `tex 1440x3200 ... in-place pitch 5888` - three of the four; the
+packed `5760` one stays `copied(Pitch)` because the driver lays it at 5888. The copies go. And the
+screen gets **worse**: the dock icons, which the copy form left clean, turn speckled along with the
+Search pill's text and dots across the wallpaper. So the copy was also doing the display's coherence
+work: with the surface written by the GPU in place, the display path reads the pages without a clean
+in between. In place plus a surface flush (or a copy out only for the panel) is the next shape to
+measure; the patch is kept for that, not applied.
+
 **The canvas is copied because the driver wants a dedicated allocation, and the numbers say so
 (measured 2026-12-09).** With the refusal probed, the panel surface reads `unfit ImageMemory
 1440x3200 fmt 44 bpr 5888 pitch 5888 off 0 layout 18841600 req 18841600 align 64 ded 1 type_ok 1 at 0
