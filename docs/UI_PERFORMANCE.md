@@ -320,6 +320,15 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**The display's copy is measurable and is 7 ms of a launch frame; `mfs=2` does not remove it (measured
+2026-12-09).** With the framebuffer's periodic line back (`mondrianfb_fps=1`), the launch reads `fps
+24 copy avg 7170 us max 12851 us clean avg 231 us gpuwait avg 6071 us mode copy`: **7.17 ms copying
+the panel** (18.4 MB, 2.6 GB/s - a slow `memcpy` over the surface's non-cacheable mapping), 6.07 ms
+waiting for the GPU, 0.23 ms cleaning, and the rest of the 42 ms is the compositor's own 22 passes.
+With `mfs=2` in the command line the framebuffer reports `scan 2` but keeps `mode copy` and still
+copies (`copy avg 6125-9131 us`), so direct scanout needs more than the argument - the SRC0 path
+through the SMMU's 32-bit IOVA window has to be proven on its own before it can be measured.
+
 **The cost follows the area, and the area is copy traffic (measured 2026-12-09, model).** The `K`
 rows of the launch put the three scenes side by side: settled home `rp1 dr3 kpx4500` at 8.13 ms,
 Settings scroll `rp4 dr37 kpx9602` at 17.40 ms, app launch `rp22 dr215 kpx34825` at 42.08 ms. A fit
