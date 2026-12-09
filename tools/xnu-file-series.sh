@@ -33,5 +33,11 @@ done
 echo "$file: $ok patches applied, $bad failed"
 [ "$bad" = 0 ] || exit 1
 if [ "${2:-}" = "--check" ] && [ -n "${3:-}" ]; then
-	git apply --include="$file" -p1 --unsafe-paths --check "$3" && echo "the new patch applies"
+	# Resolve the patch before the cd above, or a relative path is looked up in the scratch tree.
+	case ${3} in
+	/*) new=${3} ;;
+	*) new="$root/${3}" ;;
+	esac
+	git apply --include="$file" -p1 --unsafe-paths --check "$new" &&
+	    echo "the new patch applies"
 fi
