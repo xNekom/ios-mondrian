@@ -320,6 +320,17 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**Every CoreAnimation canvas is framebufferOnly, so that flag does not name the panel (measured
+2026-12-09).** The frontend's `framebufferOnly` is already in the C ABI and in the bridge, and the
+runtime's descriptor lacked it; with the field plumbed through (`NmbTextureDescriptor` ->
+`NativeMetalTexture::runtime` -> `texture::TextureDescriptor`) and `check_over` keeping the copy form
+for framebuffer-only textures, **all four** `1440x3200` canvases come back `copied(Surface)` - so CA
+marks its whole set of canvases framebufferOnly, not just the drawable's, and the flag cannot
+separate the panel. Geometry cannot either (all four are the same size), nor usage, nor pitch. The
+only side that knows which surface the display reads is the display's, which is why Reims carries a
+patch for exactly this ("tells metal2vulkan which texture the display presents", macbox's Reims
+0009): the hybrid needs that declaration from the frontend, not another property of the texture.
+
 **The geometry probe for the panel catches every canvas, so the hybrid was not tested (measured
 2026-12-09).** Forcing the copy form on `1440x3200` under a marker put **all three** canvases back on
 `copied(Surface)` - the panel and the two others share the geometry - so the run measured "all
