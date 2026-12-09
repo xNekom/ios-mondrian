@@ -1,0 +1,66 @@
+# PORT DIAG (mondrian): each copy between a buffer's bytes and an image, once per
+# distinct destination, region and row length:
+#   metal2vulkan: copy img 0xHANDLE in|back LAYERS WxH at X,Y,Z row ROWLEN into FLAG bytes N
+#
+# The dock's backdrops come out as salt-and-pepper noise on this stack while the product,
+# which copies only what a pass drew, is clean, so the region and the order are the
+# question. Armed by /private/var/vm/mondrian-texlog; 40 distinct copies.
+#
+# It applies to the runtime as the mondrian port leaves it, which is the tree
+# out/next-build.sh builds:
+#   git apply metal2vulkan-copy-log.patch
+--- a/crates/metal2vulkan-runtime/src/over.rs
++++ b/crates/metal2vulkan-runtime/src/over.rs
+@@ -602,6 +602,52 @@
+                 .image_memory_barriers(&away),
+         );
+         for copy in copies {
++            // PORT DIAG (mondrian): each copy of a buffer's bytes into or out of an image, once
++            // per distinct destination, image region and row length: the handle, the region
++            // (offset, row length, extent) and the byte count. The dock's backdrops come out as
++            // salt-and-pepper noise on this stack while the product, which copies only what a
++            // pass drew, is clean, so the region and the order are the question. Armed by
++            // /private/var/vm/mondrian-texlog; 40 distinct copies.
++            {
++                use std::sync::atomic::{AtomicU32, Ordering};
++                use std::sync::Mutex;
++
++                static SEEN: Mutex<Vec<(u64, u64, u32)>> = Mutex::new(Vec::new());
++                static LEFT: AtomicU32 = AtomicU32::new(0);
++                let mut seen = SEEN.lock().unwrap_or_else(|poison| poison.into_inner());
++                if LEFT.load(Ordering::Relaxed) == 0
++                    && seen.len() < 40
++                    && std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok()
++                {
++                    LEFT.store(400, Ordering::Relaxed);
++                }
++                if LEFT.load(Ordering::Relaxed) > 0 {
++                    LEFT.fetch_sub(1, Ordering::Relaxed);
++                    use ash::vk::Handle;
++                    let key = (
++                        copy.image.as_raw() as u64,
++                        copy.region.buffer_offset,
++                        copy.region.buffer_row_length,
++                    );
++                    if !seen.contains(&key) {
++                        seen.push(key);
++                        eprintln!(
++                            "metal2vulkan: copy img {:#x} {} {} {}x{} at {},{},{} row {} into {} bytes {}",
++                            copy.image.as_raw(),
++                            if into { "in" } else { "back" },
++                            copy.region.image_subresource.layer_count,
++                            copy.region.image_extent.width,
++                            copy.region.image_extent.height,
++                            copy.region.image_offset.x,
++                            copy.region.image_offset.y,
++                            copy.region.image_offset.z,
++                            copy.region.buffer_row_length,
++                            u8::from(into),
++                            copy.bytes
++                        );
++                    }
++                }
++            }
+             match into {
+                 true => device.cmd_copy_buffer_to_image(
+                     command,

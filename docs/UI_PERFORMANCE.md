@@ -300,6 +300,18 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**Every copy is a whole level, with the surface's own row length (measured 2026-12-09).** Fifteen
+distinct copies on the next stack, from `over.rs`: the panel canvas goes **out** (image to buffer)
+four times, `1440x3200 ... row 1472` - the surface's 5888 bytes per row - and once `row 1440` for a
+packed buffer; the dock-sized `1356x318` goes out with `row 1360` (5440 bytes); and the small
+sampled-and-written textures (`635x79`, `230x186`, `23x23`, `170x62`, `181x62`, the `256x1`
+gradients) go **in** with their own padded rows. No canvas copy goes *in*: the runtime keeps the
+image authoritative and pushes it to the surface's bytes, which is the product's shadow shape too.
+So the region is not the difference either - the extents and row lengths match the surfaces' real
+pitches, which the surface print measured independently - and what is left is the **order**: whether
+a copy back lands before the composite that samples that surface. The next line to print is that
+order: the command buffer a copy lands in, beside the command buffers that sample the same image.
+
 **Both stacks copy the panel canvas, and only the next stack speckles (measured 2026-12-09).** The same
 line on the same screen, from each stack's runtime at texture creation:
 
