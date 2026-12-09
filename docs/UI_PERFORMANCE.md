@@ -320,6 +320,14 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**The geometry probe for the panel catches every canvas, so the hybrid was not tested (measured
+2026-12-09).** Forcing the copy form on `1440x3200` under a marker put **all three** canvases back on
+`copied(Surface)` - the panel and the two others share the geometry - so the run measured "all
+copied", not the hybrid, and its rate (`42 panel changes in 8.27 s`, a still screen) is not
+comparable. The panel has to be named by something structural the runtime can see; the frontend's
+descriptor carries `framebufferOnly` (`textureFlag(d,"framebufferOnly")`), and the runtime's
+`TextureDescriptor` does not, which is the field to plumb through before the hybrid can be measured.
+
 **The display already cleans the surface before reading it, so the missing flush is not the gap
 (read 2026-12-09).** `out/mondrian-fb-live.cpp` has `mondrian_fb_clean(s)` (`mondrian_gpu_uc_flush`
 over each physical segment, `clean avg` in the frame line) and calls it before the copy
