@@ -320,6 +320,13 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**Correction (measured 2026-12-09, later window): `mfs=4` does not take - the copy stays.** In a clean
+launch window on the `mfs=4` boot the framebuffer reads `fps 11 copy avg 9033 us gpuwait 8050` and
+`fps 13 copy avg 5392 us`: the copy is still 5-9 ms of a launch frame and the launch runs at 11-13 fps
+against the copy path's 24. The `copy avg 1062-2334 us` rows that looked like a win were frames with
+few or no canvas copies (overlays), and the `mode copy` in every row was the tell: SRC0 never took
+over. Direct scanout remains unimplemented in practice - `scan 4` only reads the argument.
+
 **`mfs=4` is direct scanout and it works: the copy drops from 7.17 ms to 1.5 ms (measured 2026-12-09).**
 The framebuffer hands SRC0 the compositor's surface only at `mondrian_fb_scan >= 4` - `mfs=2` was
 below it, which is why that boot kept copying. With `mfs=4` the phone reports `MONDRIAN FB: scan 4`,
