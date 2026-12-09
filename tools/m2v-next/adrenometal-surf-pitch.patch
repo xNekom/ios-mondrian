@@ -1,0 +1,46 @@
+# PORT DIAG (mondrian): a surface texture's own pitch against the row and offset handed to
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+# the runtime, and the rows its planes report.
+#
+# The dock, the Search pill and the dock icons come out as salt-and-pepper noise on this
+# stack, and the first question is whether the pitch the copy or the in-place image uses is
+# the surface's. Armed by /private/var/vm/mondrian-surfpitch, 60 lines:
+#   metal2vulkan: surf id ID WxH fmt 0x.. plane P offset O row R | bpr B r0 R0 r1 R1 planes N alloc A
+#
+# Apply inside an AdrenoMetal checkout: git apply adrenometal-surf-pitch.patch
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1828,7 +1828,32 @@
+   seedContext ? surfaceSeed : nullptr, seedContext);
+  if(!handle){NBLOG(@"native-metal: texture over surface refused: %@",lastError());return nil;}
+  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
+- texture.buffer=buffer;texture.offset=offset;texture.rowBytes=row;return texture;
++ texture.buffer=buffer;texture.offset=offset;texture.rowBytes=row;
++ // PORT DIAG (mondrian): a surface texture's own pitch against the row and offset the caller hands
++ // the runtime, and the plane rows the surface reports. The dock and Search pill come out as
++ // salt-and-pepper noise on this stack, so the first question is whether the pitch the copy uses is
++ // the surface's: this prints both, armed by /private/var/vm/mondrian-surfpitch, bounded to 60.
++ {
++  static std::atomic<int> left{0};
++  static std::atomic<unsigned> tick{0};
++  int n=left.load(std::memory_order_relaxed);
++  if(n<=0 && (tick.fetch_add(1,std::memory_order_relaxed)&7)==0 &&
++     access("/private/var/vm/mondrian-surfpitch",F_OK)==0) {
++   n=60;left.store(n,std::memory_order_relaxed);
++  }
++  if(n>0) {
++   left.store(n-1,std::memory_order_relaxed);
++   const size_t planes=IOSurfaceGetPlaneCount(surface);
++   const size_t r0=planes>0?IOSurfaceGetBytesPerRowOfPlane(surface,0):0;
++   const size_t r1=planes>1?IOSurfaceGetBytesPerRowOfPlane(surface,1):0;
++   fprintf(stderr,"metal2vulkan: surf id %u %lux%lu fmt 0x%x plane %lu offset %lu row %lu | bpr %lu r0 %lu r1 %lu planes %lu alloc %lu\n",
++       IOSurfaceGetID(surface),(unsigned long)IOSurfaceGetWidth(surface),(unsigned long)IOSurfaceGetHeight(surface),
++       (unsigned)IOSurfaceGetPixelFormat(surface),(unsigned long)plane,(unsigned long)offset,(unsigned long)row,
++       (unsigned long)IOSurfaceGetBytesPerRow(surface),(unsigned long)r0,(unsigned long)r1,
++       (unsigned long)planes,(unsigned long)IOSurfaceGetAllocSize(surface));
++  }
++ }
++ return texture;
+ }
+ // Textures over host pages whose rows or offset are not whole 64-byte steps, which no linear image of this GPU lays out (fd6_layout: a
+ // linear pitch of 64 bytes): the runtime keeps them as shadows and copies their bytes in. Count, bytes, and the largest one's size and
