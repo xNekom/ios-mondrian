@@ -320,6 +320,17 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**`isDrawable` is false on every canvas, so no Metal property names the panel (measured
+2026-12-09).** The texture line now prints both flags (`... img 0x.. fb1 dr0`), and a full boot reads
+`fb1 dr0` on all three surface canvases, `fb0 dr0` on the runtime's own images - **not one texture
+is a drawable**. CoreAnimation does not mark the canvas it presents as `isDrawable`, so neither that
+flag nor `framebufferOnly` (set on every canvas) nor geometry, usage or pitch separates the panel
+from the other canvases. The display's own side is the only one that knows, which is what Reims
+patched for itself ("tells metal2vulkan which texture the display presents", macbox's Reims patch
+0009). A hybrid therefore starts with a **display-side declaration** - the framebuffer or the hook
+publishing the surface it scans out, and the frontend handing that to the runtime - not with another
+look at the descriptor.
+
 **Every CoreAnimation canvas is framebufferOnly, so that flag does not name the panel (measured
 2026-12-09).** The frontend's `framebufferOnly` is already in the C ABI and in the bridge, and the
 runtime's descriptor lacked it; with the field plumbed through (`NmbTextureDescriptor` ->
