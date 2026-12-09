@@ -1,15 +1,18 @@
-# PORT DIAG (mondrian): the order of a copy against the sampling of the same image.
+# PORT DIAG (mondrian): the order of a copy against the bindings of the same image.
 #
 # The dock's backdrops come out as salt-and-pepper noise on this stack while the product,
 # which copies a target only after the instances wrote it, is clean. Pitch, the fact of the
-# copy and its region are ruled out by measurement, so the question left is order:
+# copy and its region are ruled out by measurement, so the question left is order. Each
+# copy and each texture binding is recorded in a per-command-buffer event log that every
+# copy line prints, so one line carries the order:
 #
 #   metal2vulkan: copy cb 0xCB seq N img 0xIMAGE in|back L WxH at X,Y,Z row R into I bytes B
-#   metal2vulkan: sample cb 0xCB seq N img 0xIMAGE index I
+#     | copy:0x..@N sample:0x..@N ...
 #
-# both armed by /private/var/vm/mondrian-texlog, deduplicated per buffer and image, 40 lines,
-# and ordered by one sequence shared by the two traces. A copy of an image that carries a
-# smaller sequence than the draw sampling it, in the same command buffer, is the defect.
+# Armed by /private/var/vm/mondrian-texlog, deduplicated per buffer and image. Measured with
+# it: the copies are recorded in command buffers of their own, so the order that can go wrong
+# is the submission order between the copy segment and the pass segment, not the recording
+# order inside one buffer.
 #
 # It applies to the runtime as the mondrian port leaves it, which is the tree
 # out/next-build.sh builds:
@@ -46,7 +49,7 @@
      fn image(&self) -> vk::Image {
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -619,6 +619,32 @@
+@@ -619,6 +619,27 @@
          let held = &mut self.textures[index as usize];
          self.copied = self.copied - over::copied(held.as_deref()) + over::copied(lent.as_deref());
          *held = lent;
@@ -57,48 +60,114 @@
 +        if let Some(texture) = texture {
 +            use std::sync::atomic::Ordering;
 +
-+            static SEEN: std::sync::Mutex<Vec<(u64, u64, u32)>> = std::sync::Mutex::new(Vec::new());
-+            let mut seen = SEEN.lock().unwrap_or_else(|poison| poison.into_inner());
-+            if seen.len() < 40
-+                && std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok()
-+            {
++            if std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok() {
 +                let image = texture.diag_image();
 +                let buffer = self.command_buffer.diag_key();
-+                let key = (buffer, image, index);
-+                if !seen.contains(&key) {
-+                    seen.push(key);
-+                    eprintln!(
-+                        "metal2vulkan: sample cb {:#x} seq {} img {:#x} index {}",
++                let mut events = over::DIAG_EVENTS.lock().unwrap_or_else(|p| p.into_inner());
++                if events.len() < 4096 {
++                    events.push((
 +                        buffer,
 +                        over::DIAG_SEQ.fetch_add(1, Ordering::Relaxed),
++                        1,
 +                        image,
-+                        index
-+                    );
++                    ));
 +                }
 +            }
-         }
++        }
          self.changed();
          Ok(())
+     }
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -2109,6 +2109,27 @@
+             None => None,
+         };
+         self.tables[table].set_texture(index, lent);
++        // PORT DIAG (mondrian): the texture bindings of a render pass, in the same per-command-
++        // buffer event log as the copies, so a copy of an image against the draw that samples it
++        // can be ordered. This is the path CoreAnimation binds through; `Encoder::set_texture`
++        // never sees it. Armed by /private/var/vm/mondrian-texlog.
++        if let Some(texture) = texture {
++            use std::sync::atomic::Ordering;
++
++            if std::fs::metadata("/private/var/vm/mondrian-texlog").is_ok() {
++                let image = texture.diag_image();
++                let buffer = self.command_buffer.diag_key();
++                let mut events = over::DIAG_EVENTS.lock().unwrap_or_else(|p| p.into_inner());
++                if events.len() < 4096 {
++                    events.push((
++                        buffer,
++                        over::DIAG_SEQ.fetch_add(1, Ordering::Relaxed),
++                        1,
++                        image,
++                    ));
++                }
++            }
++        }
+         self.changed();
+         Ok(())
+     }
 --- a/crates/metal2vulkan-runtime/src/over.rs
 +++ b/crates/metal2vulkan-runtime/src/over.rs
-@@ -513,6 +513,9 @@
+@@ -513,6 +513,28 @@
  ///
  /// `command` is recording outside any render pass, and holds each image and buffer until it
  /// retires; each image is in its home layout between commands.
 +/// PORT DIAG (mondrian): orders the copy and sample traces of the next stack, which share it.
 +pub(crate) static DIAG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +
++/// PORT DIAG (mondrian): every copy (kind 0) and every texture binding (kind 1) of the next
++/// stack, per command buffer, in sequence: `(buffer, sequence, kind, image)`. The copy line
++/// prints its buffer's log, so one line carries the order and the console relay's burst drop
++/// cannot lose it.
++pub(crate) static DIAG_EVENTS: std::sync::Mutex<Vec<(u64, u64, u8, u64)>> =
++    std::sync::Mutex::new(Vec::new());
++
++/// PORT DIAG (mondrian): the log of one command buffer, oldest first, as `kind:img@seq`.
++fn diag_events(buffer: u64) -> String {
++    let events = DIAG_EVENTS.lock().unwrap_or_else(|poison| poison.into_inner());
++    let mut text = String::new();
++    for (cb, seq, kind, image) in events.iter().filter(|(cb, ..)| *cb == buffer) {
++        let _ = cb;
++        text.push_str(if *kind == 0 { " copy:" } else { " sample:" });
++        text.push_str(&format!("{image:#x}@{seq}"));
++    }
++    text
++}
++
  pub(crate) unsafe fn record(
      device: &ash::Device,
      command: vk::CommandBuffer,
-@@ -632,7 +635,9 @@
+@@ -631,8 +653,21 @@
+                     );
                      if !seen.contains(&key) {
                          seen.push(key);
++                        {
++                            let mut events = DIAG_EVENTS.lock().unwrap_or_else(|p| p.into_inner());
++                            if events.len() < 4096 {
++                                events.push((
++                                    command.as_raw() as u64,
++                                    DIAG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
++                                    0,
++                                    copy.image.as_raw() as u64,
++                                ));
++                            }
++                        }
                          eprintln!(
 -                            "metal2vulkan: copy img {:#x} {} {} {}x{} at {},{},{} row {} into {} bytes {}",
-+                            "metal2vulkan: copy cb {:#x} seq {} img {:#x} {} {} {}x{} at {},{},{} row {} into {} bytes {}",
++                            "metal2vulkan: copy cb {:#x} seq {} img {:#x} {} {} {}x{} at {},{},{} row {} into {} bytes {} |{}",
 +                            command.as_raw(),
-+                            DIAG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
++                            DIAG_SEQ.load(std::sync::atomic::Ordering::Relaxed) - 1,
                              copy.image.as_raw(),
                              if into { "in" } else { "back" },
                              copy.region.image_subresource.layer_count,
+@@ -643,7 +678,8 @@
+                             copy.region.image_offset.z,
+                             copy.region.buffer_row_length,
+                             u8::from(into),
+-                            copy.bytes
++                            copy.bytes,
++                            diag_events(command.as_raw() as u64)
+                         );
+                     }
+                 }

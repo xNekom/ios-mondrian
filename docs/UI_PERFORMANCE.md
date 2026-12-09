@@ -300,6 +300,17 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**Copies are recorded in command buffers of their own, so "same buffer" was the wrong question
+(measured 2026-12-09).** With the per-buffer event log carried on every copy line, twenty-six copies
+came back with their buffer's log: `copy cb 0x127f2c000 seq 5 img 0x128057a00 back 1 1440x3200 ...
+| copy:0x128057a00@5`, then the same buffer at `seq 163`, `seq 835` and `seq 896` with logs holding
+**only copies** - while the global sequence jumps from 5 to 163 between two of them, so 158 texture
+bindings were recorded in between, in other buffers. Every copy of a submission lands in one of a
+few buffers of its own (`0x127f2c000`, `0x12cf80000`, `0x12cba0000`), and the passes that sample
+those images are in different ones. The order that can go wrong is therefore **the submission order
+between the copy segment and the pass segment**, not the recording order inside one command buffer -
+the initial form of the question was structurally impossible.
+
 **Copies carry a command buffer and an order now; the sample trace needs a per-buffer summary
 (measured 2026-12-09).** The copy line reads `copy cb 0x10b890000 seq 0 img 0x1060fea00 back 1
 1440x3200 at 0,0,0 row 1472 into 0 bytes 18432000`, and twenty-one distinct copies arrived with
