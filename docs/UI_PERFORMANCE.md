@@ -320,6 +320,17 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**Correction: the panel copy lives in the XNU tree, and the file edited was a stale copy (measured
+2026-12-09).** `out/mondrian-fb-live.cpp` is not compiled by anything in this repository (no script
+names it, and `git grep` finds it only under the ignored `out/`). The framebuffer that prints the
+`MONDRIAN FB:` lines is `iokit/Kernel/arm/MondrianFramebuffer.cpp` in the XNU tree, created by
+`xnu/patches-mondrian/0085-mondrian-display-iomobileframebuffer.patch` and changed by about twenty
+patches of the series. The 64-byte copy loop written into that stale file therefore never reached an
+image: the `copy avg 5185-5393 us` rows against `7170` were run-to-run spread of the same `memcpy`,
+not a gain. Any change to the panel copy is a new numbered patch in the series, applied with
+`tools/apply-series.py`, built by the kernel CI and downloaded with `gh run download` before it can be
+measured.
+
 **A 64-byte copy loop does not make the panel copy cheaper (measured 2026-12-09).** Replacing the row
 `memcpy` with a 64-byte `__builtin_memcpy` step (the compiler's widest loads) gives, on the active
 rows of a launch and scroll: `fps 30 copy 5393 us`, `fps 50 copy 5185 us`, `fps 21 copy 9839 us`,
