@@ -320,6 +320,16 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**The card cache is in, and the A/B could not be judged because the switcher never opened (measured
+2026-12-09).** The layer bridge's single filled card is now eight slots keyed by `(source, width,
+height)`, capped at 24 MiB, with the marker read per call so both arms fit in one boot
+(`/private/var/vm/mondrian-card-cache-off` brings the single slot back). The image built and the
+phone booted it (Dec 8 kernel, 4 device lines), but the synthetic up-swipe from the panel's bottom
+edge leaves the home screen (`out/cardA.png`, `out/cardB.png` are both the home screen), so neither
+dump carries a switcher frame and the two arms' card lines are identical (54 each, and none of them
+the `filled WxH` message). The cache is harmless and stays; the measurement needs a gesture that
+actually opens the switcher, verified by a screenshot before the dump.
+
 **`TU_DEBUG=gmem` at the compositor's device open does not boot (measured 2026-12-09).** The
 TU_DEBUG lever is not read by either frontend (grep finds no `tu-debug` in them), so the boot
 argument would have been a silent no-op; it was injected with `setenv("TU_DEBUG", "gmem")` in the CA

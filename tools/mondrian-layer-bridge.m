@@ -93,9 +93,21 @@ static unsigned bridge_app_snap_next;
 #define BRIDGE_CARD_QUEUE 8
 static char bridge_card_queue[BRIDGE_CARD_QUEUE][96];
 static unsigned bridge_card_queue_head, bridge_card_queue_tail;
-static CGImageRef bridge_card_filled;
-static CGImageRef bridge_card_filled_src;
-static size_t bridge_card_filled_w, bridge_card_filled_h;
+/*
+ * The cards' filled slots, one per (source, size). The switcher's strip draws every card from
+ * its own app image, so a single slot rescales the whole strip on each pass; eight slots keep
+ * them (measured 2026-12-09: the strip is the switcher's cost). The cap is 24 MiB of pixels,
+ * and `mondrian-card-cache-off` brings back the single slot for an A/B in one boot.
+ */
+#define BRIDGE_CARD_SLOTS 8
+#define BRIDGE_CARD_BYTES (24u * 1024u * 1024u)
+static struct {
+	CGImageRef src;
+	CGImageRef scaled;
+	size_t w, h;
+	unsigned long used;
+} bridge_card_slots[BRIDGE_CARD_SLOTS];
+static unsigned long bridge_card_clock;
 
 /*
  * A second channel for the dump.
@@ -1385,6 +1397,75 @@ bridge_is_card_layer(id layer)
 	    bounds.size.height >= 500 && bounds.size.height <= 1200;
 }
 
+/*
+ * The filled copy of `src` at `w`x`h`, from the slots or made now. The oldest slot that is not
+ * the one asked for gives way; the cap keeps the pixels under 24 MiB. A NULL answer means the
+ * copy failed and the caller leaves the contents alone.
+ */
+static CGImageRef
+bridge_card_scaled(CGImageRef src, size_t w, size_t h)
+{
+	unsigned slot, oldest = 0, i;
+	size_t bytes = 0;
+	/* Read per call: a card's contents are set once per open, so the syscall is free, and the
+	 * two arms can be compared in one boot. */
+	int off = access("/private/var/vm/mondrian-card-cache-off",
+	    F_OK) == 0;
+	if (off) {
+		for (i = 0; i < BRIDGE_CARD_SLOTS; i++) {
+			if (bridge_card_slots[i].src == src &&
+			    bridge_card_slots[i].w == w &&
+			    bridge_card_slots[i].h == h &&
+			    bridge_card_slots[i].scaled != NULL) {
+				return bridge_card_slots[i].scaled;
+			}
+		}
+		slot = 0;
+	} else {
+		for (slot = 0; slot < BRIDGE_CARD_SLOTS; slot++) {
+			if (bridge_card_slots[slot].src == src &&
+			    bridge_card_slots[slot].w == w &&
+			    bridge_card_slots[slot].h == h &&
+			    bridge_card_slots[slot].scaled != NULL) {
+				bridge_card_slots[slot].used =
+				    ++bridge_card_clock;
+				return bridge_card_slots[slot].scaled;
+			}
+			if (bridge_card_slots[slot].used <
+			    bridge_card_slots[oldest].used ||
+			    bridge_card_slots[oldest].scaled == NULL) {
+				oldest = slot;
+			}
+		}
+		slot = oldest;
+	}
+	for (i = 0; i < BRIDGE_CARD_SLOTS; i++) {
+		if (bridge_card_slots[i].scaled != NULL &&
+		    i != slot) {
+			bytes += bridge_card_slots[i].w *
+			    bridge_card_slots[i].h * 4;
+		}
+	}
+	if (bytes + w * h * 4 > BRIDGE_CARD_BYTES) {
+		for (i = 0; i < BRIDGE_CARD_SLOTS; i++) {
+			if (i != slot && bridge_card_slots[i].scaled != NULL) {
+				CGImageRelease(bridge_card_slots[i].scaled);
+				bridge_card_slots[i].scaled = NULL;
+				bridge_card_slots[i].src = NULL;
+			}
+		}
+	}
+	if (bridge_card_slots[slot].scaled != NULL) {
+		CGImageRelease(bridge_card_slots[slot].scaled);
+	}
+	bridge_card_slots[slot].scaled = bridge_scaled_copy(src, w, h);
+	bridge_card_slots[slot].src = src;
+	bridge_card_slots[slot].w = w;
+	bridge_card_slots[slot].h = h;
+	bridge_card_slots[slot].used = ++bridge_card_clock;
+	return bridge_card_slots[slot].scaled;
+}
+
 static void
 bridge_set_contents(id self, SEL cmd, id contents)
 {
@@ -1442,24 +1523,13 @@ bridge_set_contents(id self, SEL cmd, id contents)
 					 * replacement is the app's picture drawn at
 					 * the size of the image it replaces.
 					 */
-					if (bridge_card_filled == NULL ||
-					    bridge_card_filled_src != src ||
-					    bridge_card_filled_w != w ||
-					    bridge_card_filled_h != h) {
-						if (bridge_card_filled != NULL) {
-							CGImageRelease(
-							    bridge_card_filled);
-						}
-						bridge_card_filled =
-						    bridge_scaled_copy(src, w, h);
-						bridge_card_filled_src = src;
-						bridge_card_filled_w = w;
-						bridge_card_filled_h = h;
-					}
-					if (bridge_card_filled != NULL) {
+					CGImageRef filled =
+					    bridge_card_scaled(src, w, h);
+
+					if (filled != NULL) {
 						char line[200];
 
-						image = bridge_card_filled;
+						image = filled;
 						snprintf(line, sizeof(line),
 						    "CARD %s filled %zux%zu",
 						    bid[0] != '\0' ? bid : "-",
