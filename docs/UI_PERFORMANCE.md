@@ -300,6 +300,18 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**CoreAnimation binds no texture through `set*Texture`, so the sample trace is empty by construction
+(measured 2026-12-09).** Moving the binding event into the funnel every caller passes
+(`DrawState::set_texture`, which the public `set_fragment_texture` and `set_vertex_texture` reach
+through their one call site) changed nothing: **zero `sample:` events and zero `feedback` lines** in
+a full boot with the marker armed, while the same dump carries the passes' `write:` events and the
+copies. A pass that draws 39 draws without one binding is not binding per draw: this runtime gives
+the pipeline its textures through **set 1, the heap arrays** (`AGENTS.md`, "link numbers set 0
+densely in `ResourceSlot` order; set 1 holds the heap arrays"), so CoreAnimation's textures arrive
+through heaps and argument buffers, not through `setTexture:atIndex:`. The question "does the
+backdrop sample what it writes" therefore cannot be answered on this path at all, and the next probe
+has to sit on the heap binding (`use_resource`/`use_heap`, the argument-buffer writer).
+
 **The feedback probe printed nothing, and no binding is ever recorded (measured 2026-12-09).** Two
 deployments with the pass-end probe armed produced **zero** `feedback` lines and, in every log the
 copy lines carry, **zero `sample:` events** - only `write:` and `copy:`. So either no pass samples an
