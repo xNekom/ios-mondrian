@@ -320,6 +320,18 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**The display already cleans the surface before reading it, so the missing flush is not the gap
+(read 2026-12-09).** `out/mondrian-fb-live.cpp` has `mondrian_fb_clean(s)` (`mondrian_gpu_uc_flush`
+over each physical segment, `clean avg` in the frame line) and calls it before the copy
+(`mondrian_fb_coherent = 1` by default, at the swap and in the probe), with the comment that
+CoreAnimation's own mapping of the same pages is cacheable and DRAM is not what a plain read sees
+until it runs. So the plan's "add a flush" step is already in the shim, and the in-place screen's
+speckle has a different cause: the copy was also the **double buffer** - with the surface in place,
+the renderer writes the next frame into the pages the framebuffer is reading - or the GPU's in-place
+writes fall outside what the flush orders. The experiment to tell them apart is ordering: the same
+patch with the framebuffer's wait pinned on (`mondrianfb_gpuwait=1`, its default), then the hybrid of
+a panel-only copy with the other canvases in place.
+
 **In-place works, and without a flush it speckles the whole screen (measured 2026-12-09).** Turnip
 answers `requiresDedicatedAllocation` for **every** external image (`tu_image.cc`:
 `image->vk.external_handle_types != 0`), and an image over an imported host pointer is created for
