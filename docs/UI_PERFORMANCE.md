@@ -300,6 +300,18 @@ records as a boolean and not as rects; proving it needs a new per-draw geometry 
 larger change than the merge itself. That closes fusion on this port: the lever for the compositor's
 frame is CoreAnimation encoding fewer passes, not the runtime merging them.
 
+**Nothing copied in is a material a pass wrote; the whole canvas round-trips in one segment
+(measured 2026-12-09).** Matching the two traces image by image (`tools/match-copies.py`), the
+sixteen images the copy segments carry in are **fourteen read-only textures** - masks and gradients
+at `23x23`, `121x43`, `170x62`, `230x186`, `256x1`, `510x510`, `635x79`, `704x387`, none with
+`ShaderWrite` - and **two render targets**, the `1440x3200` canvases at pitches 5888 and 5760. So no
+material image is copied in before the pass that wrote it: the materials are never written by a pass
+at all. What the traces do show is the canvas's **whole round trip inside one upload buffer**: `copy
+cb 0x10b890000 seq 4 img 0x10383ea00 back 1440x3200` then `copies cb 0x10b890000 seq 13 back 0 in 1
+in:0x10383ea00`, with six to eight material images between the two - image to surface and back in
+the same segment, around the passes of the frame. `tools/list-targets.py` names the four
+`1440x3200` BGRA8 targets: one `plain` (the runtime's own image) and three `copied(ImageMemory)`.
+
 **The canvas copy-out is recorded in an upload command buffer, before the pass buffers (measured
 2026-12-09).** The copy segment names itself now: `copies cb 0x10ed24000 seq 215 back 0 in 7
 in:0x10506fc00 in:0x10383ea00 …`, and every one of the forty-three lines carries **back 0** with six
