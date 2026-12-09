@@ -327,6 +327,17 @@ is presented, because a static screen composites no frames. A rate measurement t
 drive the UI first (the page swipes of the `FA` rows did), and a `fps 0` line in a dump is only
 evidence of idleness - claiming a stall from it, or a present from it, would be wrong either way.
 
+**A page transition is two full-canvas assembly passes plus a quarter-size scale chain (measured
+2026-12-09).** Five 200 ms windows during one-second drags read `A17 O47`, `A13 O51`, `A16 O48`,
+`A14 O50` and `A12 O52` for 64 passes each, against `A49 O15` on the idle home screen. At about six
+passes a frame that is one canvas pass at rest and **two `A1440x3200 l1 s1` assembly passes a frame
+during the transition**, the second drawing into the same loaded canvas, beside eight offscreens: the
+dock (`O1358x320`), the page's snapshot chain (`O362x802 l1` then `O186x406 l2` and `O203x423 l2` -
+quarter size, a quarter of the pixels of the page) and a run of text-sized captures (`O32x56`,
+`O22x25`, `O24x27`). So the three canvas-sized passes the `K` rows counted are two assembly passes
+and one offscreen (`O1443x3203 l2` in the launch window), and the cheap part is the offscreens: the
+lever is the count of assembly passes, not the captures.
+
 **An app launch is about five passes a frame and the canvas loads, it does not clear (measured
 2026-12-09).** With the windowed line, three consecutive windows of 64 passes while Settings opened
 read `A49 O15`, `A10 O54` and `A11 O53` - about five passes per frame at 60 Hz, the canvas
