@@ -321,6 +321,12 @@ could only guess at, and the framebuffer's own composite carries `com.MONDRIAN F
 from the render pass descriptor (`renderTargetWidth/Height`, colour 0's format and its load and store
 actions), taken when the encoder is created because the label is only set by the time it ends.
 
+**`fps 0` at rest is not a stall (measured 2026-12-09).** The framebuffer line reads `fps 0 ...
+tick 120 0 0 0 ... vsync 8329` on an idle home screen: the display link ticks at 120 Hz and nothing
+is presented, because a static screen composites no frames. A rate measurement therefore has to
+drive the UI first (the page swipes of the `FA` rows did), and a `fps 0` line in a dump is only
+evidence of idleness - claiming a stall from it, or a present from it, would be wrong either way.
+
 **An app launch is about five passes a frame and the canvas loads, it does not clear (measured
 2026-12-09).** With the windowed line, three consecutive windows of 64 passes while Settings opened
 read `A49 O15`, `A10 O54` and `A11 O53` - about five passes per frame at 60 Hz, the canvas
