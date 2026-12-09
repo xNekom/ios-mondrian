@@ -174,6 +174,12 @@ open_patch = (
     '\t\tif (access("/private/var/vm/mondrian-phase1", F_OK) == 0) {\n'
     '\t\t\tsetenv("SHENG_PHASE1_OBS", "1", 1);\n'
     '\t\t}\n'
+    '\t\t/* TU_DEBUG is a Turnip switch and is read when it opens the device,\n'
+    '\t\t * so it has to be set here, before the first open. Armed by its file, so\n'
+    '\t\t * a boot can A/B it without rebuilding the bundle. */\n'
+    '\t\tif (access("/private/var/vm/mondrian-tudebug", F_OK) == 0) {\n'
+    '\t\t\tsetenv("TU_DEBUG", "gmem", 1);\n'
+    '\t\t}\n'
     + open_anchor)
 s = s.replace(open_anchor, open_patch, 1)
 p.write_text(s)

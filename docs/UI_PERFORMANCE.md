@@ -320,6 +320,16 @@ through; the trace cannot tell the two apart yet. The funnel every caller passes
 `DrawState::set_texture`, which the public `set_fragment_texture` calls, so the event belongs there
 rather than in the outer function.
 
+**`TU_DEBUG=gmem` at the compositor's device open does not boot (measured 2026-12-09).** The
+TU_DEBUG lever is not read by either frontend (grep finds no `tu-debug` in them), so the boot
+argument would have been a silent no-op; it was injected with `setenv("TU_DEBUG", "gmem")` in the CA
+bundle's device-open patch, armed by `/private/var/vm/mondrian-tudebug`. The boot after it never
+answered on the ring, and it took two fastboot recoveries (`out/product-image/shim-boot.img`,
+8781824 B) to bring the phone back; the second reboot, with the marker already deleted and the
+product bundle pushed, also failed to come up. What that means for the plan: the tile-memory lever
+cannot be A/B'd from the compositor's process, and a bundle that changes the device open needs a
+recovery path planned before the reboot, not after. The lever itself is untested.
+
 **In place corrupts a second canvas: the App Library's lower half is noise (measured 2026-12-09).**
 With the presented-surface declaration working (the framebuffer publishes `MondrianPanelSurface`,
 the frontend marks that surface's texture, the runtime keeps the copy for it) and Turnip's linear
