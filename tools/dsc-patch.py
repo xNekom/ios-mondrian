@@ -11,10 +11,13 @@ patched through their fork extents, so a read-only or dirty volume is no
 obstacle. Every patch is a 4-byte write addressed by its cache VM address, so
 the table below works for both.
 
-The patches close the gate that keeps the mondrian HAL's devices out of
-kAudioHardwarePropertyDevices; docs/MONDIAN_AUDIO.md carries the derivation.
-They only ever touch instructions verified by content first, so a cache from
-another build fails loudly instead of patching the wrong function.
+The patches close two gates. The first two keep the mondrian HAL's devices in
+kAudioHardwarePropertyDevices; the other two replace the NULL bundle id that
+HALS_System::DeviceManagerCreated uses as its sort key, which crashed
+mediaserverd at CoreFoundation+0x7ab64 on every boot. docs/MONDIAN_AUDIO.md
+carries the derivation. They only ever touch instructions verified by content
+first, so a cache from another build fails loudly instead of patching the
+wrong function.
 
 --check reports each site as `expected`, `patched` or `mismatch` and exits 1 on
 a mismatch. --apply and --revert are idempotent.
@@ -58,6 +61,25 @@ PATCHES = (
         0x1AF7E0858,   # tbnz w0, #0, 0x1af7e0888  (skip the device)
         0x37000180, NOP,
         "append every device the manager list returns, as kind==2 already does",
+    ),
+    (
+        # HALS_System::DeviceManagerCreated: `ldr x0, [x26,#0x168]` is the
+        # HALB_CFPlugIn, `bl GetBundleID` answers a CFStringRef that is NULL
+        # for a manager inserted without one, and `mov x1,x0` forwards NULL as
+        # the sort key. The next insert then compares against NULL and dies in
+        # CFStringCompare (CoreFoundation+0x7ab64). These two words drop the
+        # call and point x1 at CoreAudio's own __cfstring entry
+        # `com.apple.audio.CoreAudio` (0x1d8907b20), so the key is never NULL.
+        "DeviceManagerCreated bundle-id (call)",
+        0x1AF7E8B38,   # bl 0x1af9526c0 (HALB_CFPlugIn::GetBundleID)
+        0x9405A6E2, 0xF01488E1,
+        "adrp x1 -> CoreAudio __cfstring, instead of a NULL bundle id",
+    ),
+    (
+        "DeviceManagerCreated bundle-id (sort key)",
+        0x1AF7E8B3C,   # mov x1, x0
+        0xAA0003E1, 0x912C8021,
+        "add x1, x1, #0xb20: the __cfstring entry named above",
     ),
 )
 
