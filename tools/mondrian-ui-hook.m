@@ -20866,11 +20866,178 @@ mondrian_audio_client(void *unused)
 	return NULL;
 }
 
+/*
+ * UI haptics: the feedback generators UIKit exposes do not reach the PMIC on
+ * this port. Measured 2026-11-25 on a live boot: the kernel's actuator node
+ * (`/dev/mondrian-haptic`, patch 0511) opens only when the HAL's Actuator
+ * device streams a frame, and no UIKit client was seen opening it, while
+ * `ButtonResolver`'s `BRInterfaceAOP` decides in userland whether a haptic is
+ * played at all (`docs/REFERENCE_FINDINGS.md`, "Haptics"). UIKit itself asks
+ * `-[UIDevice _feedbackSupportLevel]`, and this port's answer is 0, so every
+ * `prepare`/`impactOccurred` returns without a request. This bridge gives the
+ * generators an answer and a sink: the level says 2 and every entry point
+ * writes one short burst to the actuator node, whose close plays the vendor's
+ * PTN click (0579). `mondrianhaptic=1` is the switch, because a generator
+ * swizzle in every process is not something a boot should do by default.
+ */
+static unsigned int mondrian_haptic_count;
+static int mondrian_haptic_logged;
+
+static void
+mondrian_haptic_tap(void)
+{
+	int16_t buf[96];
+	size_t i;
+	int fd;
+
+	/* The cdev only needs one non-zero sample and a frame count. */
+	for (i = 0; i < sizeof(buf) / sizeof(buf[0]); i++) {
+		buf[i] = 0x2000;
+	}
+	fd = open("/dev/mondrian-haptic", O_WRONLY);
+	if (fd < 0) {
+		if (mondrian_haptic_logged++ < 2) {
+			mondrian_probe_fmt(
+			    "MONDRIAN HAPTIC: actuator node open failed %d\n", errno);
+		}
+		return;
+	}
+	(void)write(fd, buf, sizeof(buf));
+	close(fd);
+	mondrian_haptic_count++;
+	if (mondrian_haptic_count <= 3 || (mondrian_haptic_count % 50) == 0) {
+		mondrian_probe_fmt("MONDRIAN HAPTIC: tap %u\n", mondrian_haptic_count);
+	}
+}
+
+static void
+mondrian_haptic_impact(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	mondrian_haptic_tap();
+}
+
+static void
+mondrian_haptic_impact_intensity(id self, SEL _cmd, double intensity)
+{
+	(void)self; (void)_cmd; (void)intensity;
+	mondrian_haptic_tap();
+}
+
+static void
+mondrian_haptic_selection(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	mondrian_haptic_tap();
+}
+
+static void
+mondrian_haptic_notification(id self, SEL _cmd, NSInteger type)
+{
+	(void)self; (void)_cmd; (void)type;
+	mondrian_haptic_tap();
+}
+
+/*
+ * UISwitch and the pickers drive private generator subclasses; the base
+ * class's `prepare` is the one call every generator makes before it plays, so
+ * it is the widest single entry point without naming a private class.
+ */
+static void
+mondrian_haptic_prepare(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	mondrian_haptic_tap();
+}
+
+static NSInteger
+mondrian_haptic_level(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	return 2;
+}
+
+static void
+mondrian_haptic_swizzle(const char *class_name, const char *selector, IMP imp)
+{
+	Class cls = objc_getClass(class_name);
+	Method method;
+
+	if (cls == Nil) {
+		return;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName(selector));
+	if (method != NULL) {
+		method_setImplementation(method, imp);
+	}
+}
+
+static void
+mondrian_haptic_install(void)
+{
+	mondrian_haptic_swizzle("UIImpactFeedbackGenerator", "impactOccurred",
+	    (IMP)mondrian_haptic_impact);
+	mondrian_haptic_swizzle("UIImpactFeedbackGenerator",
+	    "impactOccurredWithIntensity:", (IMP)mondrian_haptic_impact_intensity);
+	mondrian_haptic_swizzle("UISelectionFeedbackGenerator",
+	    "selectionChanged", (IMP)mondrian_haptic_selection);
+	mondrian_haptic_swizzle("UINotificationFeedbackGenerator",
+	    "notificationOccurred:", (IMP)mondrian_haptic_notification);
+	mondrian_haptic_swizzle("UIFeedbackGenerator", "prepare",
+	    (IMP)mondrian_haptic_prepare);
+	mondrian_haptic_swizzle("UIDevice", "_feedbackSupportLevel",
+	    (IMP)mondrian_haptic_level);
+	mondrian_probe_fmt("MONDRIAN HAPTIC: generators bridged in %s\n",
+	    getprogname());
+}
+
+/*
+ * An app's constructor runs before its UIKit is loaded, so `objc_getClass`
+ * answers Nil there and an immediate install would be skipped silently
+ * (measured 2026-12-10: SpringBoard bridged, Preferences not). Wait for the
+ * image instead, for fifteen seconds.
+ */
+static void *
+mondrian_haptic_deferred(void *unused)
+{
+	int i;
+
+	(void)unused;
+	for (i = 0; i < 150; i++) {
+		usleep(100 * 1000);
+		if (objc_getClass("UIImpactFeedbackGenerator") != Nil ||
+		    objc_getClass("UIDevice") != Nil) {
+			mondrian_haptic_install();
+			return NULL;
+		}
+	}
+	return NULL;
+}
+
+static void
+mondrian_haptic_bridge(void)
+{
+	pthread_t thread;
+
+	if (!boot_arg_set("mondrianhaptic=1")) {
+		return;
+	}
+	if (objc_getClass("UIImpactFeedbackGenerator") != Nil ||
+	    objc_getClass("UIDevice") != Nil) {
+		mondrian_haptic_install();
+		return;
+	}
+	if (pthread_create(&thread, NULL, mondrian_haptic_deferred, NULL) == 0) {
+		(void)pthread_detach(thread);
+	}
+}
+
 __attribute__((constructor))
 static void
 mondrian_install_ui_hooks(void)
 {
 	console_fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	mondrian_haptic_bridge();
 	/*
 	 * The icons daemon is the one process whose own wait is invisible to the
 	 * fixed watch: it has no window yet, and lsd's only worker never returns

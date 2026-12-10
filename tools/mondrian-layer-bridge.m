@@ -46,6 +46,8 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -3339,10 +3341,180 @@ bridge_image_added(const struct mach_header *header, intptr_t slide)
 	}
 }
 
+/*
+ * Haptics, for the app process.
+ *
+ * UIKit's feedback generators are the app-side entry point, and on this port
+ * `-[UIDevice _feedbackSupportLevel]` answers 0, so every generator returns
+ * before a request exists (docs/REFERENCE_FINDINGS.md). The app receives this
+ * dylib and not tools/mondrian-ui-hook.m (an app gets the picture bridge
+ * alone), so the sink lives here: the level answers 2 and each generator call
+ * writes one short burst to /dev/mondrian-haptic, whose close plays the
+ * vendor's PTN click (0579). `mondrianhaptic=1` gates it, the same switch the
+ * hook uses.
+ */
+static unsigned bridge_haptic_taps;
+static int bridge_haptic_said;
+
+static int
+bridge_haptic_on(void)
+{
+	char args[2048];
+	size_t size = sizeof(args);
+
+	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0 ||
+	    size == 0) {
+		return 0;
+	}
+	args[sizeof(args) - 1] = 0;
+	return strstr(args, "mondrianhaptic=1") != NULL;
+}
+
+static void
+bridge_haptic_tap(void)
+{
+	int16_t buf[96];
+	size_t i;
+	int fd;
+
+	for (i = 0; i < sizeof(buf) / sizeof(buf[0]); i++) {
+		buf[i] = 0x2000;
+	}
+	fd = open("/dev/mondrian-haptic", O_WRONLY);
+	if (fd < 0) {
+		if (bridge_haptic_said++ < 2) {
+			dprintf(bridge_console >= 0 ? bridge_console : 2,
+			    "MONDRIAN HAPTIC: actuator node open failed %d\n",
+			    errno);
+		}
+		return;
+	}
+	(void)write(fd, buf, sizeof(buf));
+	close(fd);
+	bridge_haptic_taps++;
+	if (bridge_haptic_taps <= 3 || (bridge_haptic_taps % 50) == 0) {
+		dprintf(bridge_console >= 0 ? bridge_console : 2,
+		    "MONDRIAN HAPTIC: tap %u\n", bridge_haptic_taps);
+	}
+}
+
+static void
+bridge_haptic_impact(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	bridge_haptic_tap();
+}
+
+static void
+bridge_haptic_impact_intensity(id self, SEL _cmd, double intensity)
+{
+	(void)self; (void)_cmd; (void)intensity;
+	bridge_haptic_tap();
+}
+
+static void
+bridge_haptic_selection(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	bridge_haptic_tap();
+}
+
+static void
+bridge_haptic_notification(id self, SEL _cmd, NSInteger type)
+{
+	(void)self; (void)_cmd; (void)type;
+	bridge_haptic_tap();
+}
+
+static void
+bridge_haptic_prepare(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	bridge_haptic_tap();
+}
+
+static NSInteger
+bridge_haptic_level(id self, SEL _cmd)
+{
+	(void)self; (void)_cmd;
+	return 2;
+}
+
+static void
+bridge_haptic_swizzle(const char *class_name, const char *selector, IMP imp)
+{
+	Class cls = objc_getClass(class_name);
+	Method method;
+
+	if (cls == Nil) {
+		return;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName(selector));
+	if (method != NULL) {
+		method_setImplementation(method, imp);
+	}
+}
+
+static void
+bridge_haptic_install(void)
+{
+	bridge_haptic_swizzle("UIImpactFeedbackGenerator", "impactOccurred",
+	    (IMP)bridge_haptic_impact);
+	bridge_haptic_swizzle("UIImpactFeedbackGenerator",
+	    "impactOccurredWithIntensity:", (IMP)bridge_haptic_impact_intensity);
+	bridge_haptic_swizzle("UISelectionFeedbackGenerator",
+	    "selectionChanged", (IMP)bridge_haptic_selection);
+	bridge_haptic_swizzle("UINotificationFeedbackGenerator",
+	    "notificationOccurred:", (IMP)bridge_haptic_notification);
+	bridge_haptic_swizzle("UIFeedbackGenerator", "prepare",
+	    (IMP)bridge_haptic_prepare);
+	bridge_haptic_swizzle("UIDevice", "_feedbackSupportLevel",
+	    (IMP)bridge_haptic_level);
+	dprintf(bridge_console >= 0 ? bridge_console : 2,
+	    "MONDRIAN HAPTIC: generators bridged in %s\n", getprogname());
+}
+
+/* An app's constructor runs before its UIKit is loaded (measured 2026-12-10). */
+static void *
+bridge_haptic_deferred(void *unused)
+{
+	int i;
+
+	(void)unused;
+	for (i = 0; i < 150; i++) {
+		usleep(100 * 1000);
+		if (objc_getClass("UIImpactFeedbackGenerator") != Nil ||
+		    objc_getClass("UIDevice") != Nil) {
+			bridge_haptic_install();
+			return NULL;
+		}
+	}
+	return NULL;
+}
+
+static void
+bridge_haptic_start(void)
+{
+	pthread_t thread;
+
+	if (!bridge_haptic_on() || access("/dev/mondrian-haptic", W_OK) != 0) {
+		return;
+	}
+	if (objc_getClass("UIImpactFeedbackGenerator") != Nil ||
+	    objc_getClass("UIDevice") != Nil) {
+		bridge_haptic_install();
+		return;
+	}
+	if (pthread_create(&thread, NULL, bridge_haptic_deferred, NULL) == 0) {
+		(void)pthread_detach(thread);
+	}
+}
+
 __attribute__((constructor))
 static void
 bridge_load(void)
 {
 	bridge_install();
 	_dyld_register_func_for_add_image(bridge_image_added);
+	bridge_haptic_start();
 }
