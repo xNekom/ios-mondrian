@@ -98,6 +98,15 @@ from the binary's `_mondrian_gmu_b0..b3` compare equal, so the public blob can s
 in for the phone's `/vendor/firmware/gmu_gen70000.bin`. The `xnu.yml` workflow
 fetches and verifies the same file, so a CI kernel carries the firmware too.
 
+**The workflow is disabled, and a mondrian kernel comes from the local build (2026-12-10).** Three
+dispatches on `xNekom/ios-mondrian` were spent learning that its macOS arm64 runners are capacity
+starved: two sat fifteen minutes and died with `The job was not acquired by Runner of type hosted`,
+one built and failed on the series (which is what found the missing GMU header). Every dispatch mails
+its failure, and a CI kernel would still lack the CP headers, so `tools/wsl/build-kernel.sh` is the
+gate: it applies the same series and carries the four local headers. Re-enable with
+`gh workflow enable xnu.yml -R xNekom/ios-mondrian` when an arm64 runner is free and a
+header-less kernel is what the question needs.
+
 The CP path wants `mondrian_cp_profile.h`, `mondrian_sqe_fw.h` and
 `mondrian_zap_fw.h`. All of them are generated from the phone's own firmware and
 from Qualcomm's open driver, so a Windows build needs no Mac for them:
