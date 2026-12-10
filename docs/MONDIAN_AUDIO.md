@@ -41,6 +41,16 @@ suspect. The graph ops come and go with the media client (`pid 231 rc 0`), and
 whether the speaker sounds on this path is the next thing to hear; the CPU TDM
 below is the proven one.
 
+**A reflashed root loses `/private/var/vm/adsp.mbn` (measured 2026-12-10).**
+The worker logs `worker start; waiting for /private/var/vm/adsp.mbn (last
+read=-999)`, then `still waiting (last read=-2)` every 10 s and gives up after
+60 s with `firmware unavailable; no ADSP load`; the hook then spawns
+`mondrian-audio-play` and exits `rc 2` because the aggregate client is missing
+too. Restore both before a boot that expects the DSP: the 23.6 MB `adsp.mbn`
+joined from the phone's own `modem_b` FAT and the aggregate built by
+`tools/wsl/install-audio-clients.sh`. The `/private/var/vm` listing after a
+fresh root is the check.
+
 **The ringtone never reaches the HAL (measured 2026-12-03).** After a root
 flash the patched cache and the bundle are gone, and both are needed:
 `tools/dsc-patch.py` applied to the image, `tools/install-mondrian-hal.sh` for
@@ -112,6 +122,29 @@ aggregate when present and spawns it in `hold` mode 25 s into every SpringBoard;
 `/private/var/vm` and verifies the Mach-O magic with `rf`. Measured: the hook
 spawned it (`holding aggregate 108`), a tap on a Spotlight key produced
 `audio node: PCM 256 frames` and both amplifiers restarted at `0x0311`/-24 dB.
+
+**Measured 2026-12-10: the WAV plays through the DSP.** With the kind-1 dsc
+patch, the HAL as its own `MondrianAudio.driver`, `adsp.mbn` and the VAD
+parked, the file player's aggregate answers `start -> 0`, writes 369465 frames
+(7.7 s at 48 kHz) with peak 22297, and the kernel logs
+`audio node: PCM 256 frames peak 32768` with both AW88261 at `0x0311`/-24 dB.
+The hook spawns the same binary at `/private/var/vm/mondrian-audio-aggregate`
+with `hold`; its hold fallback plays `/private/var/vm/mondrian-sample.wav` once
+and exits. The system-sound VAD route is the separate configuration above.
+
+**A file mode is built (2026-12-10; device proof pending).**
+`tools/mondrian-audio-aggregate.c` takes `play PATH`: a RIFF/WAVE PCM16 file,
+mono or stereo at any rate, resampled to the 48000 Hz S16 stereo the plug-in's
+`Speaker` publishes and rendered by the aggregate's own IOProc. Install it under
+a new name (`mondrian-audio-file`), because overwriting the held aggregate
+truncates a mapped binary, and request it through the run watcher:
+
+    /private/var/vm/mondrian-audio-file play /private/var/vm/mondrian-sample.wav
+
+The ring answers `MONDRIAN AGG: wav <rate> Hz <ch> ch 16 bit, <n> frames ->
+<m> at 48000` and `played <m> frames, peak <p>`; the kernel follows with the
+`0563` amp restart and `audio node: PCM ... peak`. A 44.1 kHz file handed over
+unchanged plays 8.8 % fast.
 The `AudioServicesPlaySystemSound` probe from `mondrian-audio-play sysonly`
 produces no frames in a spawned process (no session), but a real UI sound does.
 While no client writes, the keep-graph loop still re-queues the eight periods
@@ -1039,6 +1072,50 @@ what the phone's amplifier actually runs.
   moves the plug-in to `HAL.disabled`: do not re-enable it for routing. Copying
   it back with `wfile` also re-damages the HFS volume, so a reflash is needed
   to recover.
+
+  **Measured 2026-12-10, after the patched root flash and the HAL as its own
+`.driver`:** `kAudioHardwarePropertyDevices` answers 28 bytes and names
+Speaker 41, PuffinOutput 47, Hawking 51, Actuator 54, Codec 58, Null_Device 67
+and `com.mondrian.aggregate` 72. The image parks VirtualAudio, so the VAD
+devices are absent; the aggregate over Speaker holds `'dOut'`/`'sOut'`. The
+patch is in the root image (run `tools/dsc-patch.py` on the raw image before
+`tools/mk-simg.py`), and the HAL is installed as
+`/System/Library/Audio/Plug-Ins/HAL/MondrianAudio.driver` with its own
+`Info.plist`, not inside `AppleAOPAudioPlugin.driver`: each manager then has a
+bundle id, so the `HALS_System::DeviceManagerCreated` sort key is never NULL.
+
+**VirtualAudio and the kind-1 patch are incompatible (measured 2026-12-10).**
+With the VAD restored into `/Library/Audio/Plug-Ins/HAL` on that root, the
+device list grows to 48 bytes - the HAL's five, `VirtualAudioDevice_Default`
+and `VirtualAudioDevice_Actuator`, three VAD aggregates and `Null_Device` - and
+`mediaserverd` dies nine times in one boot in `GetNumberDevices`
+(`pc 0x1af7e2b64`, the function the kind-1 patch rewrites at `0x1af7e2b48`).
+The same root with the VAD parked runs the 28-byte list and the DSP graph with
+no audio crash. The kind-1 patch is the **media/aggregate** path; the
+system-sound VAD path needs the bundle-id patch instead
+(`docs/REFERENCE_FINDINGS.md`), not both.
+
+**The aggregate's own meta-manager is a third keyless manager (measured
+2026-12-10).** With VirtualAudio removed from both HAL trees, the file player's
+aggregate (`start -> 0`, 369465 frames, `audio node: PCM` peak 32768) still
+made `mediaserverd` crash twice at `CoreFoundation+0x7ab64`: the manager is the
+`HALS_MetaManager` that `AudioHardwareCreateAggregateDevice` inserts
+(`CreateAndInsert<HALS_MetaManager>`, `0x1af7e492c`), not the VAD and not the
+HAL's own `.driver`. The media plays, but the system-sound server's insert is
+keyless; the bundle-id patch has to cover that site too.
+
+**Measured 2026-12-10: this root runs VirtualAudio live and does not crash.**
+  With `VirtualAudio.plugin` in `/Library/Audio/Plug-Ins/HAL`, the DSP graph
+  started, the hook's aggregate held `'dOut'`/`'sOut'` (`agg=76`) and the boot
+  read `MONDRIAN PROC: exec 460 crash 2`, with no `CRASH mediaserverd` and the
+  aggregate's device list naming `VirtualAudioDevice_Default`,
+  `VirtualAudioDevice_Actuator` and the two VAD aggregates. The difference from
+  the 2026-11-27 crash is the HAL bundle layout: a manager whose
+  `HALB_CFPlugIn::GetBundleID()` is NULL is inserted with a NULL sort key, so
+  the next `DeviceManagerCreated` compares against NULL; installing our HAL as
+  its own `.driver` with a valid `Info.plist` avoids it. Do not park VirtualAudio
+  on this root without reading `docs/REFERENCE_FINDINGS.md` and the bundle
+  layout first.
 - **The SMMU driver allowed only one PCM buffer.** With `mondrianadsp=1` the
   boot worker mapped the buffer once; a HAL client's second run allocated a
   different VA and `mondrian_audio_smmu_map()` refused it (`one buffer already

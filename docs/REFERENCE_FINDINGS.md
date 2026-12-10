@@ -114,6 +114,35 @@ host: no `hfsplus` kernel module, `7z u` fails, `hfsutils` cannot mount HFS+)
 or accept VirtualAudio disabled and route from our plug-in without it. The
 other ports' fallback is exactly that: "no route, all clients see Null_Device".
 
+## The VirtualAudio crash is a NULL sort key (read 2026-12-10)
+
+`HALS_System::DeviceManagerCreated` inserts each manager into a
+`std::vector<HALS_DeviceManager*>` with `std::lower_bound`, comparing the
+manager's `+0x30` `CFStringRef`; `StartServer` fills that key from
+`HALB_CFPlugIn::GetBundleID()` (`CFBundleGetIdentifier`). A manager with no
+bundle id is inserted with NULL, and the next manager's insert calls
+`CFStringCompare` on NULL (`CoreFoundation+0x7ab64`). The two guards in the
+block already expect NULL, which is why the defect is the insert, not the
+lookup.
+
+Two words in `dyld_shared_cache_arm64.13` replace the NULL with a constant
+CFString: `0x1af7e8b38` `bl GetBundleID` -> `adrp x1` and `0x1af7e8b3c`
+`mov x1,x0` -> `add x1,x1,#0xb20` (derived offline, not yet booted). The
+lower-risk fix is the root layout: install our HAL as its own `.driver` with a
+valid `Info.plist` so the bundle id is never NULL, instead of writing the
+binary and a second plist inside `AppleAOPAudioPlugin.driver`. Measured
+2026-12-10: a root with VirtualAudio live, the DSP graph up and the hook's
+aggregate holding `dOut`/`sOut` ran with two crashes total and no
+`CRASH mediaserverd`; the aggregate's device list named the VAD devices. The
+HAL bundle layout is the variable to check before touching CoreAudio.
+
+The same NULL key appears for the `HALS_MetaManager` that
+`AudioHardwareCreateAggregateDevice` inserts
+(`CreateAndInsert<HALS_MetaManager>`, `0x1af7e492c`): with VirtualAudio removed
+from both HAL trees, a file-player aggregate still made `mediaserverd` crash
+twice at `CoreFoundation+0x7ab64`, while the media played. A bundle-id patch for
+the system-sound path has to cover that insert as well as `StartServer`'s.
+
 ## The in-process CoreAudio guard is not a fix (2026-11-28)
 
 Patch 0512 injects `MondrianNullGuard.dylib` into mediaserverd when
