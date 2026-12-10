@@ -504,6 +504,13 @@ silent. The next comparison has to be the vendor's own debugfs dump on a stock
 Android boot, which is the only place the working `0x4e`/`0x46`/`0x68` set is
 recorded.
 
+The DT is not the difference: the stock `dtbo_a` carries 44 overlays, and
+**`ov-19` is "Mondrian"** with the same haptics node as the live tree
+(`qcom,vmax-mv = 0x4e2` = 1250 mV, `lra-period-us = 0x16fa` = 5882 us,
+`effect_0` at `0xe10` / `0x1a0b`, no `qcom,hpwr-supply`). The `hpwr` strings in
+`vendor_boot_a` are the driver module, not a DT property. So the live values
+are right and the silent LRA is a runtime path question.
+
 ## Measuring it
 
 One change per boot, same `mondrianreset`, and read the ring
