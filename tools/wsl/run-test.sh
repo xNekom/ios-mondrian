@@ -46,6 +46,9 @@ for _ in $(seq 1 40); do
 	[ "${now:-0}" -gt "${before:-0}" ] && break
 done
 echo "== $name"
+# The program's own stdout does not carry its binary name, so a grep of the
+# name hides the lines that say why it failed. Keep the whole ring as well.
+cp /tmp/mondrian-ring.txt "out/ring-$name.txt" 2>/dev/null || true
 grep -a "$name" /tmp/mondrian-ring.txt | tail -40
 echo "== exit lines"
 grep -a 'MONDRIAN RUN: exit' /tmp/mondrian-ring.txt | tail -3

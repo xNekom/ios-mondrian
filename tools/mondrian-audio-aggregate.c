@@ -25,12 +25,202 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 typedef uint32_t AudioObjectID;
 typedef int32_t OSStatus;
 struct pa { uint32_t selector, scope, element; };
 struct abuf { uint32_t channels, bytes; void *data; };
 struct abl { uint32_t count; struct abuf b[8]; };
+
+/*
+ * play PATH: a RIFF/WAVE PCM16 file, resampled to 48000 and rendered by this
+ * aggregate's own IOProc. The aggregate's master is the plug-in's Speaker,
+ * which publishes 48000 Hz S16 stereo (tools/mondrian-hal/format_of()), so an
+ * IOProc buffer is 4 bytes per frame whatever the file is: a 44.1 kHz sample
+ * has to be resampled here, not handed over as it is.
+ */
+static int16_t *wav_pcm;                /* 48000 Hz, S16, L R interleaved */
+static volatile uint32_t wav_frames, wav_pos, wav_peak;
+static volatile int wav_on;
+
+static uint16_t
+wav_le16(const uint8_t *p)
+{
+	return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
+}
+
+static uint32_t
+wav_le32(const uint8_t *p)
+{
+	return (uint32_t)wav_le16(p) | (uint32_t)wav_le16(p + 2) << 16;
+}
+
+/* One IOProc buffer at 48000: S16 stereo, so four bytes per frame. */
+static void
+file_fill(struct abl *out)
+{
+	uint32_t i, f;
+
+	for (i = 0; i < out->count && i < 8; i++) {
+		int16_t *p = (int16_t *)out->b[i].data;
+		uint32_t frames = out->b[i].bytes / 4;
+
+		if (p == NULL) {
+			continue;
+		}
+		for (f = 0; f < frames; f++) {
+			int16_t l, r;
+			int32_t al, ar;
+
+			if (wav_pos >= wav_frames) {
+				p[f * 2] = 0;
+				p[f * 2 + 1] = 0;
+				continue;
+			}
+			l = wav_pcm[wav_pos * 2];
+			r = wav_pcm[wav_pos * 2 + 1];
+			al = l < 0 ? -(int32_t)l : (int32_t)l;
+			ar = r < 0 ? -(int32_t)r : (int32_t)r;
+			if (al > (int32_t)wav_peak) {
+				wav_peak = (uint32_t)al;
+			}
+			if (ar > (int32_t)wav_peak) {
+				wav_peak = (uint32_t)ar;
+			}
+			p[f * 2] = l;
+			p[f * 2 + 1] = r;
+			wav_pos++;
+		}
+		if (wav_pos >= wav_frames) {
+			wav_on = 0;
+		}
+	}
+}
+
+/*
+ * Read one RIFF/WAVE PCM16 file (mono or stereo, any rate) into wav_pcm at
+ * 48000 and log both frame counts: that pair is what says a 44.1 kHz file was
+ * resampled here and not played fast. Anything else is refused with a line.
+ */
+static int
+wav_load(const char *path)
+{
+	uint8_t hdr[12];
+	uint32_t rate = 0, frames = 0, ch = 0, bits = 0, format = 0;
+	int16_t *in = NULL;
+	uint32_t i;
+	long size = 0;
+	int have_data = 0;
+	FILE *f = fopen(path, "rb");
+
+	if (f == NULL) {
+		return -1;
+	}
+	if (fread(hdr, 1, 12, f) != 12 || memcmp(hdr, "RIFF", 4) != 0 ||
+	    memcmp(hdr + 8, "WAVE", 4) != 0) {
+		goto bad;
+	}
+	while (fread(hdr, 1, 8, f) == 8) {
+		size = (long)wav_le32(hdr + 4);
+		if (memcmp(hdr, "fmt ", 4) == 0) {
+			uint8_t fmt[16];
+
+			if (size < 16 || fread(fmt, 1, 16, f) != 16) {
+				goto bad;
+			}
+			format = wav_le16(fmt);
+			ch = wav_le16(fmt + 2);
+			rate = wav_le32(fmt + 4);
+			bits = wav_le16(fmt + 14);
+			if (fseek(f, size - 16, SEEK_CUR) != 0) {
+				goto bad;
+			}
+		} else if (memcmp(hdr, "data", 4) == 0) {
+			have_data = 1;
+			break;
+		} else if (fseek(f, size + (size & 1), SEEK_CUR) != 0) {
+			goto bad;
+		}
+	}
+	if (!have_data || format != 1 || bits != 16 || ch < 1 || ch > 2 ||
+	    rate == 0 || size <= 0) {
+		goto bad;
+	}
+	frames = (uint32_t)size / (ch * 2u);
+	/* 60 s at the file's rate: a broken header must not ask for the heap. */
+	if (frames == 0 || (uint64_t)frames > (uint64_t)rate * 60u) {
+		goto bad;
+	}
+	in = malloc((size_t)frames * ch * 2u);
+	if (in == NULL) {
+		goto bad;
+	}
+	if (fread(in, 1, (size_t)frames * ch * 2u, f) !=
+	    (size_t)frames * ch * 2u) {
+		free(in);
+		goto bad;
+	}
+	fclose(f);
+	f = NULL;
+	wav_frames = (uint32_t)((double)frames * 48000.0 / (double)rate);
+	if (wav_frames == 0) {
+		free(in);
+		return -1;
+	}
+	free(wav_pcm);                          /* a repeated request */
+	wav_pcm = malloc((size_t)wav_frames * 4u);      /* S16 stereo */
+	if (wav_pcm == NULL) {
+		free(in);
+		return -1;
+	}
+	{
+		double step = (double)rate / 48000.0;
+
+		for (i = 0; i < wav_frames; i++) {
+			double src = (double)i * step;
+			uint32_t i0, i1;
+			double frac;
+			int32_t l, r;
+
+			if (src >= (double)frames - 1.0) {
+				src = (double)frames - 1.0;
+			}
+			i0 = (uint32_t)src;
+			frac = src - (double)i0;
+			i1 = i0 + 1 < frames ? i0 + 1 : i0;
+			l = (int32_t)((double)in[i0 * ch] * (1.0 - frac) +
+			    (double)in[i1 * ch] * frac);
+			r = ch == 2 ?
+			    (int32_t)((double)in[i0 * ch + 1] * (1.0 - frac) +
+			    (double)in[i1 * ch + 1] * frac) : l;
+			if (l < -32768) {
+				l = -32768;
+			}
+			if (l > 32767) {
+				l = 32767;
+			}
+			if (r < -32768) {
+				r = -32768;
+			}
+			if (r > 32767) {
+				r = 32767;
+			}
+			wav_pcm[i * 2] = (int16_t)l;
+			wav_pcm[i * 2 + 1] = (int16_t)r;
+		}
+	}
+	free(in);
+	printf("MONDRIAN AGG: wav %u Hz %u ch %u bit, %u frames -> %u at 48000\n",
+	    (unsigned)rate, (unsigned)ch, (unsigned)bits, (unsigned)frames,
+	    (unsigned)wav_frames);
+	return 0;
+bad:
+	if (f != NULL) {
+		fclose(f);
+	}
+	return -1;
+}
 
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | \
     ((uint32_t)(c) << 8) | (uint32_t)(d))
@@ -64,6 +254,10 @@ ioproc(AudioObjectID dev, const void *now, const void *in, const void *in_time,
 
 	(void)dev; (void)now; (void)in; (void)in_time; (void)out_time; (void)user;
 	if (out == NULL) {
+		return 0;
+	}
+	if (wav_on) {
+		file_fill(out);
 		return 0;
 	}
 	for (i = 0; i < out->count && i < 8; i++) {
@@ -135,6 +329,27 @@ main(int argc, char **argv)
 	 */
 	const int tone = argc > 1 && strcmp(argv[1], "tone") == 0;
 
+	/*
+	 * play PATH: the file is rendered by the aggregate's own IOProc, the only
+	 * transport measured to play on this port. The uid is a second aggregate,
+	 * so a held one spawned by the UI hook keeps its own; the process exits
+	 * when the file ends, and that is what releases the device it created.
+	 */
+	const char *play_path = argc > 2 && strcmp(argv[1], "play") == 0 ?
+	    argv[2] : NULL;
+
+	/*
+	 * The UI hook spawns the aggregate path with "hold" 25 s into SpringBoard,
+	 * and that is the one spawn that always happens: the run watcher can be
+	 * blocked in a probe while the lock screen is up. When that path carries
+	 * this binary, "hold" means play the sample once and exit, so the file
+	 * proof does not need the watcher.
+	 */
+	if (play_path == NULL && argc > 1 && strcmp(argv[1], "hold") == 0 &&
+	    access("/private/var/vm/mondrian-sample.wav", R_OK) == 0) {
+		play_path = "/private/var/vm/mondrian-sample.wav";
+	}
+
 	void *ca = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
 	    RTLD_LAZY);
 	size_fn get_size = ca ? (size_fn)dlsym(ca,
@@ -166,12 +381,26 @@ main(int argc, char **argv)
 	    &kCFTypeDictionaryValueCallBacks);
 	CFArrayRef subs = CFArrayCreate(NULL, (const void **)&sub, 1,
 	    &kCFTypeArrayCallBacks);
+	/*
+	 * Non-private, like the tone/hold client: a private aggregate created by
+	 * this process still answered AudioDeviceStart with 'nobj' (1852797029) in
+	 * the 2026-12-10 A/B, while the non-private hold aggregate starts. The
+	 * file player therefore runs with `mondrianaudio=0` (no hold) so its own
+	 * aggregate is the only one; it sets dOut/sOut and exits when the file ends.
+	 */
 	int private = 0;
 	CFNumberRef priv = CFNumberCreate(NULL, kCFNumberSInt32Type, &private);
 
 	keys[0] = cfstr("name");
 	vals[0] = cfstr("Mondrian Aggregate");
 	keys[1] = cfstr("uid");
+	/*
+	 * The same UID as the tone/hold client: `com.mondrian.aggregate.play`
+	 * created an aggregate whose AudioDeviceStart answered 'nobj' on
+	 * 2026-12-10, while this one starts. The hook spawns this binary with
+	 * "hold" and the file fallback above makes it the player, so there is no
+	 * second aggregate to collide with.
+	 */
 	vals[1] = cfstr("com.mondrian.aggregate");
 	keys[2] = cfstr("private");
 	vals[2] = priv;
@@ -217,6 +446,54 @@ main(int argc, char **argv)
 	}
 	dump_devices(get_size, get);
 
+	/*
+	 * play PATH: fetch the file, render it through this aggregate's own
+	 * IOProc and exit. The aggregate's master is the plug-in Speaker, so the
+	 * IOProc is fed 48000 Hz S16 stereo and wav_load has already resampled to
+	 * that; a 44.1 kHz file handed over as it is would play 8.8 % fast.
+	 */
+	if (play_path != NULL) {
+		void *proc = NULL;
+
+		printf("MONDRIAN AGG: play %s\n", play_path);
+		fflush(stdout);
+		if (wav_load(play_path) != 0) {
+			printf("MONDRIAN AGG: play: no PCM16 RIFF/WAVE at %s\n",
+			    play_path);
+			fflush(stdout);
+			return 1;
+		}
+		wav_pos = 0;
+		wav_peak = 0;
+		wav_on = 1;             /* before the start: the first buffer is PCM */
+		e = mk(agg, ioproc, NULL, &proc);
+		printf("MONDRIAN AGG: ioproc -> %d %p\n", (int)e, proc);
+		fflush(stdout);
+		if (e == 0 && proc != NULL) {
+			e = start(agg, proc);
+			printf("MONDRIAN AGG: start -> %d\n", (int)e);
+			fflush(stdout);
+		}
+		if (e == 0) {
+			while (wav_on && wav_pos < wav_frames) {
+				struct timespec ts = { 0, 20 * 1000 * 1000 };
+
+				nanosleep(&ts, NULL);
+			}
+			wav_on = 0;
+			printf("MONDRIAN AGG: played %u frames, peak %u\n",
+			    (unsigned)wav_pos, (unsigned)wav_peak);
+			fflush(stdout);
+			if (stop != NULL) {
+				printf("MONDRIAN AGG: stop -> %d\n",
+				    (int)stop(agg, proc));
+			}
+		}
+		if (rm != NULL && proc != NULL) {
+			rm(agg, proc);
+		}
+		return e == 0 ? 0 : 1;
+	}
 	if (hold || !tone) {
 		printf("MONDRIAN AGG: holding aggregate %u\n", (unsigned)agg);
 		for (;;) {
