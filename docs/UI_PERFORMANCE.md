@@ -382,18 +382,17 @@ MondrianMetal` the same scene printed the batches the numbers above read. An emp
 means the deployed runtime, not a frame with no passes: check for the marker itself before concluding
 anything from its absence, the same way `device: Turnip` gates every other reading.
 
-**The App Library corrupts the panel on the shipped copy path (measured 2026-12-10).** Swiping from the
-home screen into the App Library leaves a **band across the top of the panel** - black and white blocks
-above the clock, full width, about forty rows - that survives every later capture (`out/pw-shot.png`,
-`out/top1.png` and `out/top2.png`, byte-identical four minutes apart), and one more swipe inside the App
-Library streaked the **lower half** with horizontal garbage (`out/top3.png`). Leaving it the usual way
-gives a clean home screen (`out/after-home2.png`, two captures byte-identical), so the defect follows
-the App Library's own layers rather than the panel path. It is not the in-place experiment: this boot
-copies. The cause is not known yet, and the ring cannot name the layer: the framebuffer logs a layer's
-geometry only for its first 400 presents (`logged < 400`), which a boot exhausts in its first seconds.
-The next patch logs that tuple again whenever it changes - layer, id, surface size, source and
-destination rectangles, `bytesPerRow`, `bytesPerElement`, whether the scaled path (`fColMap`) is in
-use - so the corrupt frame's geometry is in the dump instead of behind a spent counter.
+**The App Library corruption came with the runtime build, not with the kernel (measured 2026-12-10).**
+The band of black and white blocks across the top and the streaks over the lower half (`out/pw-shot.png`,
+`out/top1.png`, `out/top3.png`) appear with the bundle built on **2026-12-09 18:12** and not with the
+one from the 8th (`out/product-backup5`): same kernel, same swipes, clean App Library and a normal
+status bar (`out/b5-applib-a.png`, `out/b5-applib-b.png`). The rate is the same on both - **18.66 ms
+weighted (54 a second) with the corrupt build against 18.71 ms (53)** with the clean one, 1041 frames
+over a 60 s window - so the corruption buys nothing and the product keeps the 8th's bundle. The build
+that corrupts is the one the in-place work went into, and its damage is the shape that experiment
+produced ("the App Library's lower half is noise"); until that path is fixed the tree's own build must
+not be deployed. `0577` (the layer-shape log) stays in the series as the instrument that names the
+layer if the corrupt bundle comes back.
 
 **An app launch is the most expensive frame in the system: 42.08 ms, kpx 30k (measured 2026-12-09).**
 Driven by a tap on Settings, with the window taken from two dumps (`tools/frame-period.py fp1
