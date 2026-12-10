@@ -1,0 +1,29 @@
+# 0581 - the touch report thread polls by default
+#
+# Measured 2026-12-10 with the root on darwin: the part loads its firmware
+# and answers the report block, but GPIO21 never goes low, so the IRQ-gated
+# read returns no report and a physical touch is silent. Reading the block
+# every 10 ms reads the points and the touch works. mondriantouchpoll=0
+# restores the gate. The IRQ line itself is the open question.
+#
+diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
+--- a/bsd/dev/mondrian_touch.c
++++ b/bsd/dev/mondrian_touch.c
+@@ -1384,7 +1384,16 @@
+ 	}
+ }
+ static uint16_t mondrian_touch_cmd_len;
+-static int mondrian_touch_poll;
++/*
++ * Measured 2026-12-10 on the dual-boot boot: the part loads its firmware and
++ * answers the report block, but GPIO21 never goes low, so the IRQ-gated read
++ * sees no report and the digitizer is silent. Reading the block every 10 ms
++ * reads the points and a physical touch works; the vendor's Android sees the
++ * same reports through the IRQ, so the pad/edge configuration is the open
++ * question, not the part. `mondriantouchpoll=0` restores the IRQ gate for an
++ * experiment.
++ */
++static int mondrian_touch_poll = 1;
+ 
+ /*
+  * The register block at 0x10070 is the packed goodix_ic_info. The parm block

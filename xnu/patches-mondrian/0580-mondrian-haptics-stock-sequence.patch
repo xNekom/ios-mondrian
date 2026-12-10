@@ -1,0 +1,94 @@
+# 0580 - the one-shot buzz replays the stock sequence traced on LineageOS
+#
+# The stock qcom_hv_haptics driver (docs/ANDROID_CAPTURE.md) plays a real
+# 600 ms one-shot as: status selector CFG 0x70=5/0x71=0, brake CFG 0x50=0x41
+# with PTN 0x70 = ff 3f 1f, VMAX 0x25 (1850 mV), EN, sine, autores off,
+# fault clear, direct amplitude 0xbf, PLAY 0x81, then the SDAM boost and
+# amplitude 0xff. There is no VSET force write. That is what this patch
+# reproduces; the old sequence forced VREG-ready before PLAY and wrote no
+# brake samples, and the LRA stayed still with it.
+#
+diff --git a/bsd/dev/mondrian_haptics.c b/bsd/dev/mondrian_haptics.c
+--- a/bsd/dev/mondrian_haptics.c
++++ b/bsd/dev/mondrian_haptics.c
+@@ -74,6 +74,10 @@
+ #define HAP_PTN_TLRA_LSB	0x31
+ #define HAP_PTN1_CFG		0x34
+ #define HAP_CFG_BRAKE_CFG	0x50
++#define HAP_CFG_STATUS_SEL	0x70
++#define HAP_CFG_STATUS_XT	0x71
++#define HAP_PTN_BRAKE		0x70
++#define HAP_DIRECT_VMAX_MV	1850	/* the stock one-shot's 0x25 */
+ 
+ #define HAP_EN_BIT		0x80
+ #define HAP_PLAY_EN		0x80
+@@ -249,10 +253,9 @@
+ int
+ mondrian_haptics_buzz(unsigned int ms, unsigned int amp, unsigned int force)
+ {
+-	uint8_t vmax = hap_vmax_mv / HAP_VMAX_STEP_MV;
+ 	uint8_t z = 0, st = 0, hpwr = 0, autores = 0, sine = 0;
+ 	uint8_t th = 0, tl = 0, cal = 0;
+-	uint32_t t;
++	uint32_t i, t;
+ 	int ok = 1;
+ 
+ 	if (ms == 0) {
+@@ -277,10 +280,27 @@
+ 		printf("MONDRIAN HAP: T_LRA_OL set 0x%x (%u us)\n", t,
+ 		    HAP_LRA_PERIOD_US);
+ 	}
+-	ok &= hap_w(0, HAP_CFG_VMAX, vmax);
++	/*
++	 * Stock-order direct play, traced from qcom_hv_haptics on LineageOS
++	 * (docs/ANDROID_CAPTURE.md): the module is enabled once, the status
++	 * selector is set, the brake samples go to PTN 0x70, VMAX is 0x25
++	 * (1850 mV) for a full-amplitude one-shot, the amplitude is 0xbf before
++	 * PLAY and 0xff after the boost. There is no VSET force write: the
++	 * boost is voted after PLAY, and forcing VREG-ready here is what the
++	 * previous sequence did differently.
++	 */
++	{
++		static const uint8_t brake[8] = { 0xff, 0x3f, 0x1f };
++
++		ok &= hap_w(0, HAP_CFG_STATUS_SEL, 0x05);
++		ok &= hap_w(0, HAP_CFG_STATUS_XT, 0x00);
++		ok &= hap_w(0, HAP_CFG_BRAKE_CFG, 0x41);
++		for (i = 0; i < sizeof(brake); i++) {
++			ok &= hap_w(1, (uint8_t)(HAP_PTN_BRAKE + i), brake[i]);
++		}
++	}
++	ok &= hap_w(0, HAP_CFG_VMAX, HAP_DIRECT_VMAX_MV / HAP_VMAX_STEP_MV);
+ 	ok &= hap_w(0, HAP_CFG_EN_CTL, HAP_EN_BIT);
+-	ok &= hap_w(0, HAP_CFG_VSET_CFG,
+-	    hap_hbst_on ? HAP_FORCE_VREG_RDY : 0);
+ 	if (hap_r(0, HAP_CFG_SINE, &sine)) {
+ 		ok &= hap_w(0, HAP_CFG_SINE, (sine & ~0x3u) | HAP_SINE);
+ 	}
+@@ -294,6 +314,8 @@
+ 	ok &= hap_boost(1);
+ 	(void)hap_boost_ready();
+ 	delay(20 * 1000);
++	/* The stock driver raises the amplitude once the boost is up. */
++	ok &= hap_w(1, HAP_PTN_DIRECT, 0xff);
+ 	if (hap_r(0, HAP_CFG_IMPEDANCE, &z) && hap_r(0, HAP_CFG_STATUS_MSB, &st)) {
+ 		printf("MONDRIAN HAP: playing amp 0x%02x force %u: impedance 0x%02x"
+ 		    " status 0x%02x\n", amp, force, z, st);
+@@ -305,7 +327,7 @@
+ 		delay((ms - 20) * 1000);
+ 	}
+ 	ok &= hap_w(0, HAP_CFG_PLAY, HAP_SRC_DIRECT);
+-	/* Leave EN_CTL and VSET alone: clearing either re-votes the boost. */
++	/* Leave EN_CTL alone: clearing it re-votes the boost. */
+ 	if (hap_r(0, HAP_CFG_STATUS_MSB, &st) &&
+ 	    hap_r(2, HAP_HBST_STATUS4, &hpwr)) {
+ 		printf("MONDRIAN HAP: stopped: status 0x%02x hbst-status4 0x%02x\n",
+@@ -314,7 +336,7 @@
+ 	delay(2000 * 1000);
+ 	ok &= hap_boost(0);
+ 	printf("MONDRIAN HAP: buzz %u ms amp 0x%02x vmax %d force %u %s\n", ms,
+-	    amp, hap_vmax_mv, force, ok ? "sent" : "with a failed write");
++	    amp, HAP_DIRECT_VMAX_MV, force, ok ? "sent" : "with a failed write");
+ 	return ok ? 0 : -1;
+ }
+ 
