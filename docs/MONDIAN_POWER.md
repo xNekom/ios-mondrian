@@ -483,8 +483,26 @@ Measured 2026-12-10 with the bridge live in SpringBoard: the Airplane switch in
 Settings toggles from a synthetic tap and a long-press on the home screen opens
 its menu, but **no generator call reaches the bridge** -- no `tap` line and no
 `actuator` line. The trigger is still the gate `ButtonResolver` applies in
-userland (`docs/REFERENCE_FINDINGS.md`); the registers and the cdev are ready
-and the click's mechanical proof is a hand test.
+userland (`docs/REFERENCE_FINDINGS.md`).
+
+The cdev route does fire from a real touch: with
+`/private/var/vm/mondrian-touch-haptic` present, SpringBoard's
+`-[UIApplication sendEvent:]` swizzle opens the node on every touch-down and the
+ring reads `MONDRIAN HAPTIC UI: touch-down 480 frames` -> `actuator 480 frames
+-> 10 ms amp 0xbf, click` -> `hboost ready: vreg 0x80` -> `click 3600 mV play
+0x82` (fault 0). **The LRA still does not move.** Measured the same day, all
+silent to the hand: direct play at 1250 mV and at 3600 mV (`0x48 = 0x48`, PTN
+`0x26 = 0x7f`), and the PTN click at 3600 mV.
+
+The block is wired for the SoundWire path, not for the SPMI pattern engine:
+`HAP_CFG_SWR_ACCESS` (`0x4e`) reads `0xe0` (SWR pattern input enabled), the
+status source reads 4 (`SWR` in the vendor's `enum pattern_src`), and the
+vendor's `swr_slave_reg` provider in the DT (`qcom,hap-swr-slave-reg`) is what
+enables it. Clearing `0x4e` and setting `SWR_IGNORE` (`0x4b` bit 4) makes the
+SPMI play answer (`0x4c = 0x81`, fault 0, boost `0x80`) but the motor is still
+silent. The next comparison has to be the vendor's own debugfs dump on a stock
+Android boot, which is the only place the working `0x4e`/`0x46`/`0x68` set is
+recorded.
 
 ## Measuring it
 

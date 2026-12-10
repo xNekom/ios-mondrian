@@ -301,10 +301,11 @@ detail is in the sections below and in the per-subsystem docs.
    thermometers as separate HID temperature services at 2 Hz, `backboardd`
    opens all 35 and `thermalmonitord` acts on them; the 72/84 C CPU cap exists
    (`docs/MONDIAN_POWER.md`).
-4. **Haptics** - the cdev plays the vendor PTN click on close (`0579`) and the
-   UI bridge is in both userland dylibs; measured 2026-12-10, no UIKit
-   generator call reaches it yet, so the remaining piece is ButtonResolver's
-   userland gate and a hand test of the click (`docs/MONDIAN_POWER.md`).
+4. **Haptics** - the cdev plays the vendor PTN click on close (`0579`) and a
+   real touch-down reaches it (`mondrian-touch-haptic`); the LRA still does not
+   move, and the block reports the SoundWire source. The next step is the
+   vendor debugfs dump from stock Android to compare `0x4e`/`0x46`/`0x68`
+   (`docs/MONDIAN_POWER.md`).
 5. **GPU 120** - pass fusion; the 54 fps home is CoreAnimation's 3.6
    full-panel passes, not the driver (`docs/UI_PERFORMANCE.md`). Performance,
    not a new component.
