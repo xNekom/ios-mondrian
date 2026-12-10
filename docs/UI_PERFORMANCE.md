@@ -354,17 +354,33 @@ the copy. `mondrianfb_gpuwait=0` isolates the copy the same way. With `mfs=2` th
 `scan 2`, keeps `mode copy` and still copies, so direct scanout needs more than the argument - the
 SRC0 path through the SMMU's 32-bit IOVA window has to be proven on its own before it can be measured.
 
-**The cost follows the area, and the area is copy traffic (measured 2026-12-09, model).** The `K`
-rows of the launch put the three scenes side by side: settled home `rp1 dr3 kpx4500` at 8.13 ms,
-Settings scroll `rp4 dr37 kpx9602` at 17.40 ms, app launch `rp22 dr215 kpx34825` at 42.08 ms. A fit
-on area alone (1.8 ms per 1000 kpx) predicts the scroll to 17.3 ms and the launch to about 62, and
-ignores draws and passes: the cost is the area. One canvas is 4.6 Mpix, so **one full-screen canvas
-costs about 8 ms - a whole 120 Hz period**, which is why the hook's probe animation (kpx 4506) is the
-only scene that ever reached 120. And 18.4 MB of surface bytes per 4500 kpx puts that area at about
-10 GB/s of read-plus-write, which is what a **copy** of the full surface costs, not what a shaded
-full-screen pass costs: the area-proportional part is very likely the shadow copy's traffic, one
-18.4 MB round trip per canvas area. That ties the two open problems together - the frame cost and
-the copies - and says the next number to take is the bytes copied per frame, beside the area.
+**The area sets the floor; it does not decide the frame (measured 2026-12-10).** A 60-second window of
+home-page swipes (913 frames, `tools/frame-period.py pwB --since pwA`) reads **18.66 ms weighted, 54 a
+second**, in three bins: 73% at 19.65 ms (`kpx 17211`), 23% at 15.72 ms (`kpx 15001`) and 3% at 9.30 ms
+(`kpx 16016`). The last two are the same area at a third of the time, so the area alone does not predict
+a frame: the row's `pg` (the passes' GPU time, summed over the encoders that overlap) reads 20.5, 28.4
+and 34.2 ms against intervals of 9.3, 15.7 and 19.6, and what separates the bins is how much of that
+work overlaps, not how many pixels it covers. The extent table says what the area is
+(`tools/pass-area.py`): of 512 passes, **93% draw the whole `1440x3200` panel** (4608 kpx each), so a
+16-17k `kpx` frame is **3.6 full-panel passes**. And the product does not copy the canvas:
+`telemetry L` moves about 5 MB a second during those swipes (`cp` in the dozens), where one 18.4 MB copy
+a frame would be 900 MB/s - the round trip belongs to the in-place experiment (`Form::Copied`), not to
+the shipped path, so the area is shaded passes and 3.6 of them cannot fit 8.33 ms at any slope measured
+here.
+
+The earlier fit stands as a bound: the `K` rows of the launch put three scenes side by side - settled
+home `rp1 dr3 kpx4500` at 8.13 ms, Settings scroll `rp4 dr37 kpx9602` at 17.40 ms, app launch `rp22
+dr215 kpx34825` at 42.08 ms - which fits 1.8 ms per 1000 kpx, and the December bins fitted 0.6 ms a
+megapixel plus a 4.7 ms fixed part. One canvas is 4.6 Mpix, so **one full-screen canvas is about 3 ms**
+at the second slope and a whole 120 Hz period at the first, which is why the probe animation (kpx 4506)
+is the only scene that ever reached 120.
+
+**The pass table comes from the tree's bundle, not from the dylib (measured 2026-12-10).** A boot whose
+root held the older deploy answered `telemetry FA/MEM/L` rows for every second and **no `MONDRIAN
+PASS` row at all**; after `tools/wsl/cycle-userspace.sh` pushed `out/gpu/MondrianMetal.bundle/
+MondrianMetal` the same scene printed the batches the numbers above read. An empty table therefore
+means the deployed runtime, not a frame with no passes: check for the marker itself before concluding
+anything from its absence, the same way `device: Turnip` gates every other reading.
 
 **An app launch is the most expensive frame in the system: 42.08 ms, kpx 30k (measured 2026-12-09).**
 Driven by a tap on Settings, with the window taken from two dumps (`tools/frame-period.py fp1
