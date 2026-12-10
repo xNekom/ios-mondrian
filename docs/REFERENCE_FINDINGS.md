@@ -167,16 +167,22 @@ focus and flash from the kernel. `vcam-ios` establishes that `mediaserverd`
 connects to the camera hardware and forwards frames to clients, and hooks
 there to replace the image — the same interception point a port needs. Our
 Photos path already works; Camera is the missing client.
-The live device tree has camera plumbing — `reserved-memory/camera_region`,
-six `qcom,csiphy*@ace*` blocks, `qcom,cam-isp`, `qcom,cam-cpas` and the
-`cam_sensor_mclk*` pin states — but **no camera sensor node** (`imx*`, `ov*`,
-`s5k*` are all absent). There is therefore no I2C address, CSI lane mapping or
-sensor identity to bind a driver to, and `Camera.app` returns 0 from
-`LSApplicationWorkspace openApplicationWithBundleID:`. There is no generic bus probe to close that gap: `usb-ring.py` advertises
-`si`/`sr`/`sw`, but the kernel has no handler for them (the ring answers
-`no answer`), and the only I2C code in the tree is the private bit-bang in
-`mondrian_audio_probe.c` with its own hardwired pins. Scanning camera buses
-would require mapping QUP/TLMM pins for a bank no node describes.
+The live device tree carries the whole generic camera graph (measured
+2026-12-10): `qcom,cam-sensor0..3` (wide/front/ultra/macro) with their
+`eeprom0..3`, CCI0 `0xac15000` for the first three and CCI1 `0xac16000` for the
+macro, `csiphy-sd-index` 2/4/1/0, `cam_clk` from `cam_cc_titan_top_gdsc`
+(`0xadf31dc`), per-sensor MCLK/reset GPIOs, the fixed LDOs
+(`gpio-regulator@5/6/7`, `@2`, `@3`, `@4`), six `qcom,csiphy*` blocks,
+`cam-cpas`, `cam-isp`, `cam-icp`/`cam-jpeg`, `camera_region` and the
+`cam_sensor_mclk*` pin states. What the tree does **not** carry is the sensor
+part number (`imx*`, `ov*`, `s5k*` are absent); the identity comes from
+`/vendor/etc/camera` or the eeprom, not from the DTB.
+
+The 2026-11-29 CCI scan powered only the GDSC and the CCI branch and got no ACK
+on any address 0x08..0x77; the sensor rails and MCLK have to be powered from
+those nodes before the scan means anything. `Camera.app` still returns 0 from
+`LSApplicationWorkspace openApplicationWithBundleID:` until a capture graph
+exists.
 
 Bringing up a real
 camera means discovering the sensor on the bus first; the BW-node injection

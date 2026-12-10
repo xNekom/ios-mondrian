@@ -309,8 +309,9 @@ detail is in the sections below and in the per-subsystem docs.
    Decode before encode.
 7. **Auto-brightness** - SLPI/SSC, because the ALS is not on the AP's I2C
    (`docs/MONDIAN_POWER.md`).
-8. **Camera** - read the `dtbo` overlays first; neither the live DTB nor the
-   vendor dtsi carries a camera-sensor node (§7).
+8. **Camera** - the live DTB already carries `cam-sensor0..3` with CCI0/1,
+   CSIPHY and the rails; power them and read the part number, which only
+   `/vendor/etc/camera` or the eeprom carries (§7).
 9. **Wi-Fi** - port zizhan's `PongWifi`/`PongAth11k`; the same SM8475/QCA6490
    works there, and another BHI doorbell boot is closed
    (`docs/MONDIAN_WIRELESS.md`).
