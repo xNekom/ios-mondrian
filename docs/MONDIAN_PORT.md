@@ -494,6 +494,15 @@ The CPU-clocked frame remains the fallback: `adspnograph=1 adspsoft=1
 adspsoftpcm=1` keeps the node and the GLINK up without the graph, and it played
 a 1 kHz tone from 2026-12-02.
 
+**Media plays; system sounds are separate (2026-12-10).** A patched root (the
+kind-1 dsc patch in the image, the HAL as its own `MondrianAudio.driver`,
+`adsp.mbn`) plays a WAV through the aggregate: `start -> 0`, 369465 frames,
+`audio node: PCM ... peak 32768`, both amplifiers at `0x0311`; the file player
+is `/private/var/vm/mondrian-audio-aggregate` with its `hold` fallback. The
+system-sound route needs the bundle-id patch instead: VirtualAudio + the kind-1
+patch crashes `mediaserverd` in `GetNumberDevices`, and the aggregate's own
+`HALS_MetaManager` is keyless. `docs/MONDIAN_AUDIO.md` has the measurements.
+
 **iOS sounds reach the speaker through the aggregate the hook holds.** The HAL,
 the node and the DSP are measured; the UI hook spawns
 `mondrian-audio-aggregate` in `hold` mode 25 s into every SpringBoard, which

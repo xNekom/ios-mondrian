@@ -10,7 +10,7 @@ learn; the work list, the hardware delta and the partition rules are in
 `docs/MONDIAN_PORT.md`. The upstream `sweet` port is the reference
 implementation and is not re-described here: `xnu/patches/` is its record.
 
-## State (2026-11-25)
+## State (2026-12-10)
 
 - **Boot chain.** ABL → `fastboot boot` (or the `boot_b` image) → shim → XNU.
   The shim reads the live device tree, unpacks the LZ4 payload and jumps. The
@@ -111,27 +111,36 @@ Current blockers, in order:
    Gen2 x1 and QCA6490 ID; W2 programs bank 74/SID `0x1c01`; W3 assigns BAR0
    and proves bus master; W4/W5 read MHI and BHI 1.2. The BHI image load is
    the open question; QMI/ath11k and camera remain absent.
-2. **Audio output works; the rest of the route is open.** The DSP graph plays
-   and the UI hook holds the aggregate that iOS uses as `'dOut'` and `'sOut'`;
-   a Spotlight key click reaches the node and the speaker at -24 dB (the click
-   is only -38 dBFS, so a lower amplifier mutes it; measured 2026-12-04,
-   `docs/MONDIAN_AUDIO.md`). VirtualAudio stays parked for the `mediaserverd`
-   NULL-bundle-id crash, and the `AudioServicesPlaySystemSound` probe from a
-   spawned client produces no frames (a real UI sound does).
-3. **Metal is partial.** Metal2Vulkan passes blit/clear tests. WebKit's GPU
-   and WebContent hooks fire but still allocate `w30r` surfaces and paint
-   black; the Gestalt interposers are never called, so 8-bit is not the
-   selector (`docs/REFERENCE_FINDINGS.md`). The UI composites through Mesa GLES.
-4. **Haptics: kernel half is whole, iOS half is not.** `/dev/mondrian-haptic`
-   (`0511`, `major 20 node ok`) coalesces HAL frames into a PM8350B buzz, but
-   no iOS client has opened it. Direct SPMI play lifts the boost and programs
-   `0x498`, yet long tones moved nothing; `hapclick` stages the DT's click.
-5. **Brightness.** The panel takes the DCS write (`0305`); the iOS slider moves nothing (`docs/MONDIAN_POWER.md`).
-6. **Stability.** Reflashing `backup/ios-root.simg` and deleting VirtualAudio
-   removes the mediaserverd crash loop (`crash 2`, zero crash lines); large
-   `wfile` uploads damage HFS again. `bluetoothd` still dies twice per boot
-   with `sig 6` after HCI traffic; a warm reboot can leave the boot core
-   unstarted (`docs/MONDIAN_GPU.md`).
+2. **Audio output works for media; system sounds are the open half.** A
+   patched root (the kind-1 dsc patch in the image, the HAL as its own
+   `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:
+   `start -> 0`, 369465 frames with peak 22297, `audio node: PCM ... peak
+   32768` and both AW88261 at `0x0311` (measured 2026-12-10,
+   `docs/MONDIAN_AUDIO.md`). VirtualAudio + the kind-1 patch crashes
+   `mediaserverd` in `GetNumberDevices`, and the aggregate's own
+   `HALS_MetaManager` is keyless (two `CoreFoundation+0x7ab64` crashes per
+   boot), so the system-sound route needs the bundle-id patch covering both,
+   not the kind-1 one.
+3. **Metal works for the compositor; the WebKit client is open.**
+   CoreAnimation composes through metal2vulkan/Turnip in backboardd with 0
+   aborts and AegirPoster draws; the home's 54 fps is CA's 3.6 full-panel passes
+   (`docs/UI_PERFORMANCE.md`). Safari's page surface is the open client; the
+   Gestalt hook is a closed path (`docs/REFERENCE_FINDINGS.md`).
+4. **Haptics: kernel half is whole; the ButtonResolver route is open.**
+   `/dev/mondrian-haptic` coalesces HAL frames into a PM8350B buzz, and the VAD
+   now publishes `VirtualAudioDevice_Actuator` while the HAL's `Actuator` is in
+   the device list (2026-12-10). The missing piece is the D22/ButtonResolver
+   tuning route, not another kernel probe (`docs/MONDIAN_POWER.md`).
+5. **Brightness: the manual slider works; auto-brightness is open.** `0530`'s
+   `AppleARMBacklight` is driven by CoreBrightness into DCS `0x51` (measured
+   2026-12-02); auto-brightness needs the SSC/SLPI ALS, not an I2C driver
+   (`docs/MONDIAN_POWER.md`).
+6. **Stability: the UI holds; the audio aggregate adds two mediaserverd
+   crashes.** A boot with the file player reads `MONDRIAN PROC: ... crash 3`
+   (driverkitd plus the aggregate's keyless `HALS_MetaManager`,
+   `CoreFoundation+0x7ab64`); SpringBoard and backboardd stay up. `bluetoothd`
+   still dies twice per boot with `sig 6` after HCI traffic; large `wfile`
+   uploads can still hurt HFS (`docs/MONDIAN_GPU.md`).
 
 ## Building and booting
 
