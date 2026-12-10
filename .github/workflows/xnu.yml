@@ -77,6 +77,20 @@ jobs:
           grep -c 'VALID_ARCHS="x86_64 arm64e arm64"' dxb/build.sh
           ls dxb/patches
 
+      - name: Fetch the GMU firmware (mondrian)
+        if: env.BOARD == 'mondrian'
+        run: |
+          # 0177 loads the GMU firmware from a header generated out of the vendor
+          # blob, which is not committed (docs/BUILD_LINUX.md). git.kernel.org
+          # answers the plain URL with a bot check, the GitLab mirror serves the
+          # bytes, and this copy is byte-identical to the one in the running
+          # kernel. Without the header the build fails, so fail here instead.
+          curl -fsSL -o "$RUNNER_TEMP/gmu_gen70000.bin" \
+            https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/qcom/gmu_gen70000.bin
+          echo "b2d3f0e2a98fd6259ab9ffef16df63265542e6cc9a970d53d476e823d432042a  $RUNNER_TEMP/gmu_gen70000.bin" | shasum -a 256 -c
+          python3 tools/gen-gmu-fw.py "$RUNNER_TEMP/gmu_gen70000.bin" dxb/xnu/bsd/dev/mondrian_gmu_fw.h
+          grep -c 'mondrian_gmu_b1' dxb/xnu/bsd/dev/mondrian_gmu_fw.h
+
       - name: Deps
         run: |
           brew install jq gum bash cmake ninja

@@ -85,9 +85,18 @@ A mondrian build needs `mondrian_gmu_fw.h`, made from a `gmu_gen70000.bin`.
 The public linux-firmware copy is a valid input:
 
 ```sh
-curl -O https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/gmu_gen70000.bin
+# git.kernel.org answers the plain URL with a bot check; the GitLab mirror serves the bytes.
+curl -fsSL -o gmu_gen70000.bin \
+  https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/qcom/gmu_gen70000.bin
+sha256sum gmu_gen70000.bin   # b2d3f0e2a98fd6259ab9ffef16df63265542e6cc9a970d53d476e823d432042a
 tools/gen-gmu-fw.py gmu_gen70000.bin "$WORK/local/mondrian_gmu_fw.h"
 ```
+
+That copy is byte-identical to the firmware inside the kernel that boots: the four
+blobs (`0x0` 476 B, `0x4000` 56492 B, `0x10007f98` 40 B, `0x10007fdc` 24 B) recovered
+from the binary's `_mondrian_gmu_b0..b3` compare equal, so the public blob can stand
+in for the phone's `/vendor/firmware/gmu_gen70000.bin`. The `xnu.yml` workflow
+fetches and verifies the same file, so a CI kernel carries the firmware too.
 
 The CP path wants `mondrian_cp_profile.h`, `mondrian_sqe_fw.h` and
 `mondrian_zap_fw.h`. All of them are generated from the phone's own firmware and
