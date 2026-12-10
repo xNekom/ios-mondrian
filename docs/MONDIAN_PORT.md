@@ -285,6 +285,38 @@ ARMv9.0 is binary compatible with the ARMv8.5 baseline; the kernel builds plain 
 
 ## Remaining work
 
+### Work order (2026-12-10)
+
+Fastest first, when the goal is the largest number of working components. The
+detail is in the sections below and in the per-subsystem docs.
+
+1. **GLES** - no driver work left: one `mondrianfb_fps=1` boot and a swipe; the
+   magnifier and the battery outline were closed by the bridge in SpringBoard
+   (`docs/UI_PERFORMANCE.md`).
+2. **Audio** - a real media file through the aggregate, then system sounds; the
+   ringtone path is VirtualAudio and CoreAudio's NULL bundle-id
+   (`docs/MONDIAN_AUDIO.md`).
+3. **Thermal** - every TSENS/PMIC zone as a HID temperature service at 1-2 Hz,
+   `thermalmonitord` reading it; the 72/84 C CPU cap exists
+   (`docs/MONDIAN_POWER.md`).
+4. **Haptics** - ButtonResolver's D22 assets and `GlobalForceFeel` into the
+   Actuator; the kernel cdev and the HAL device are proven
+   (`docs/MONDIAN_POWER.md`).
+5. **GPU 120** - pass fusion; the 54 fps home is CoreAnimation's 3.6
+   full-panel passes, not the driver (`docs/UI_PERFORMANCE.md`). Performance,
+   not a new component.
+6. **Video** - the raw port's second `SETTINGS_CHANGE`, then `vtvenc` (§8).
+   Decode before encode.
+7. **Auto-brightness** - SLPI/SSC, because the ALS is not on the AP's I2C
+   (`docs/MONDIAN_POWER.md`).
+8. **Camera** - read the `dtbo` overlays first; neither the live DTB nor the
+   vendor dtsi carries a camera-sensor node (§7).
+9. **Wi-Fi** - port zizhan's `PongWifi`/`PongAth11k`; the same SM8475/QCA6490
+   works there, and another BHI doorbell boot is closed
+   (`docs/MONDIAN_WIRELESS.md`).
+10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
+    (`docs/MONDIAN_REFERENCE.md`).
+
 ### 1. The iOS root
 
 Reads and writes work end to end (UFS → GPT → `userdata` → HFS). With the iOS
