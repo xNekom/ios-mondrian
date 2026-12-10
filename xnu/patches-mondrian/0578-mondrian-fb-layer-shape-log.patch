@@ -1,0 +1,76 @@
+xnu 0578: name a layer's geometry when it changes, not for the first 400 presents
+
+The panel copies whichever layers the record carries, and the App Library corrupts
+the panel on that path (measured 2026-12-10): a band of black and white blocks across
+the top, then horizontal garbage over the lower half, both stable across captures.
+The framebuffer could not say which shape did it: its layer line is gated by
+`logged < 400`, and any boot spends those on the home screen in its first seconds.
+
+Sixteen distinct tuples per boot, compared field by field, log the shape once when it
+changes and name the source and destination rectangles, the surface's stride, the
+panel's row bytes and whether the scaled path is in use. Nothing about the copy
+changes.
+
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -3279,13 +3279,53 @@
+ 		 * name the geometry of the first frames after the UI comes up.
+ 		 */
+ 		{
+-			static uint32_t logged;
+-
+-			if (logged < 400) {
+-				logged++;
+-				IOLog("MONDRIAN FB: layer %u surface %u %ux%u dst %d,%d %dx%d canvas %u\n",
+-				    layer, id, s->width, s->height, dx, dy, w, h,
+-				    (s->width == fCanvasWidth && s->height == fCanvasHeight) ? 1u : 0u);
++			/*
++			 * A layer's geometry, once per distinct tuple. The first 400
++			 * presents of a boot are the home screen, so a scene that arrives
++			 * later - the App Library's own layers - was never named in the
++			 * ring, and the frame that corrupts the panel could not be
++			 * attributed to a shape. Sixteen distinct tuples bound the lines
++			 * and name the frame that changes shape.
++			 */
++			static struct {
++				uint32_t layer, id, width, height;
++				int32_t sx, sy, dx, dy, w, h;
++			} seen[16];
++			static uint32_t seenCount;
++			bool known = false;
++			uint32_t i;
++
++			for (i = 0; i < seenCount; i++) {
++				if (seen[i].layer == layer && seen[i].id == id &&
++				    seen[i].width == s->width &&
++				    seen[i].height == s->height &&
++				    seen[i].sx == sx && seen[i].sy == sy &&
++				    seen[i].dx == dx && seen[i].dy == dy &&
++				    seen[i].w == w && seen[i].h == h) {
++					known = true;
++					break;
++				}
++			}
++			if (!known && seenCount < 16) {
++				seen[seenCount].layer = layer;
++				seen[seenCount].id = id;
++				seen[seenCount].width = s->width;
++				seen[seenCount].height = s->height;
++				seen[seenCount].sx = sx;
++				seen[seenCount].sy = sy;
++				seen[seenCount].dx = dx;
++				seen[seenCount].dy = dy;
++				seen[seenCount].w = w;
++				seen[seenCount].h = h;
++				seenCount++;
++				IOLog("MONDRIAN FB: shape %u layer %u surface %u %ux%u"
++				    " src %d,%d dst %d,%d %dx%d bpr %u bpe %u row %u off %u"
++				    " scale %u mask 0x%x canvas %u\n",
++				    seenCount - 1, layer, id, s->width, s->height,
++				    sx, sy, dx, dy, w, h, s->bytesPerRow, bpe, fRowBytes,
++				    s->offset, (fColMap != NULL) ? 1u : 0u, mask,
++				    (s->width == fCanvasWidth &&
++				    s->height == fCanvasHeight) ? 1u : 0u);
+ 			}
+ 		}
+ 		uint64_t last = (uint64_t)s->offset + (uint64_t)(sy + h - 1) * s->bytesPerRow +
