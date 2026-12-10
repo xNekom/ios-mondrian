@@ -76,7 +76,14 @@ The PON also owns the reset reasons (`pmic_pon_log`) and the power-off path.
 - CAMSS `ac13000.qcom,cam-cpas`, camera clock controller `ade0000`,
   GDSCs over `pm8350c_s2_mmcx_voter_level`.
 - Sensors `qcom,cam-sensor0..3` on CCI0/CCI1 (`ac15000`, `ac16000`), with
-  MCLK/reset/CCI in the device tree.
+  MCLK/reset/CCI in the device tree. The part numbers are not in the tree; the
+  stock vendor image's `/vendor/lib64/camera/com.qti.sensor.mondrian_*.so` name
+  them: wide **OV64B40** (64 MP, Sunny and AAC modules), front **OV16A1Q**
+  (16 MP), ultra **OV08D10** (8 MP), macro **OV02B10** (2 MP). Each sensor has
+  a matching `com.qti.eeprom.*` and `com.qti.actuator.mondrian_*_wide_*`
+  library, and the `com.qti.sensormodule.*.bin` files are Chromatix tuning
+  ("QTI Chromatix Header"), not the module description, so the I2C slave
+  address is not readable from them.
 - Rails: `CAMERA_ULTRA_AVDD`, `CAMERA_MACRO_AVDD`/`IOVDD` from `pm8350c_bob`,
   `camera_wide_dvdd_ldo` from `pm8350_s12`.
 

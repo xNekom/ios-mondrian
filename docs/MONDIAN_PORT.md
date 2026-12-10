@@ -294,15 +294,17 @@ detail is in the sections below and in the per-subsystem docs.
    magnifier and the battery outline were closed by the bridge in SpringBoard
    (`docs/UI_PERFORMANCE.md`).
 2. **Audio** - media files play through the aggregate (measured 2026-12-10);
-   system sounds still need VirtualAudio and CoreAudio's NULL bundle-id
-   (`docs/MONDIAN_AUDIO.md`).
+   the CoreAudio NULL bundle-id is patched in the root image, which closed the
+   `mediaserverd` crash loop and let the panel and Settings run. System sounds
+   still need the VirtualAudio route decision (`docs/MONDIAN_AUDIO.md`).
 3. **Thermal** - done: `0578` publishes the 32 TSENS sensors and three PMIC die
    thermometers as separate HID temperature services at 2 Hz, `backboardd`
    opens all 35 and `thermalmonitord` acts on them; the 72/84 C CPU cap exists
    (`docs/MONDIAN_POWER.md`).
-4. **Haptics** - ButtonResolver's D22 assets and `GlobalForceFeel` into the
-   Actuator; the kernel cdev and the HAL device are proven
-   (`docs/MONDIAN_POWER.md`).
+4. **Haptics** - the cdev plays the vendor PTN click on close (`0579`) and the
+   UI bridge is in both userland dylibs; measured 2026-12-10, no UIKit
+   generator call reaches it yet, so the remaining piece is ButtonResolver's
+   userland gate and a hand test of the click (`docs/MONDIAN_POWER.md`).
 5. **GPU 120** - pass fusion; the 54 fps home is CoreAnimation's 3.6
    full-panel passes, not the driver (`docs/UI_PERFORMANCE.md`). Performance,
    not a new component.

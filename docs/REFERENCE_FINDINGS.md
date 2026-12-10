@@ -127,14 +127,16 @@ lookup.
 
 Two words in `dyld_shared_cache_arm64.13` replace the NULL with a constant
 CFString: `0x1af7e8b38` `bl GetBundleID` -> `adrp x1` and `0x1af7e8b3c`
-`mov x1,x0` -> `add x1,x1,#0xb20` (derived offline, not yet booted). The
-lower-risk fix is the root layout: install our HAL as its own `.driver` with a
-valid `Info.plist` so the bundle id is never NULL, instead of writing the
-binary and a second plist inside `AppleAOPAudioPlugin.driver`. Measured
-2026-12-10: a root with VirtualAudio live, the DSP graph up and the hook's
-aggregate holding `dOut`/`sOut` ran with two crashes total and no
-`CRASH mediaserverd`; the aggregate's device list named the VAD devices. The
-HAL bundle layout is the variable to check before touching CoreAudio.
+`mov x1,x0` -> `add x1,x1,#0xb20`, which lands on CoreAudio's own `__cfstring`
+entry for `com.apple.audio.CoreAudio` at `0x1d8907b20`. `tools/dsc-patch.py`
+applies them and a 2026-12-10 boot on the patched root read no
+`CRASH mediaserverd`, with Settings rendering. The lower-risk layout fix still
+applies to the HAL: install it as its own `.driver` with a valid `Info.plist`
+so its bundle id is never NULL. Measured 2026-12-10: a root with VirtualAudio
+live, the DSP graph up and the hook's aggregate holding `dOut`/`sOut` ran with
+two crashes total and no `CRASH mediaserverd`; the aggregate's device list
+named the VAD devices. The HAL bundle layout is the variable to check before
+touching CoreAudio.
 
 The same NULL key appears for the `HALS_MetaManager` that
 `AudioHardwareCreateAggregateDevice` inserts

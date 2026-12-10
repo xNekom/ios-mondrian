@@ -461,6 +461,31 @@ flag at 0x0c brackets the LRA. Measured 2026-11-26 with amplitudes 0x10 to
 HAP520 branch first triggers the PBS ISC event (250 mA), this port cannot
 trigger PBS events yet, and the default SC threshold is unmeasured.
 
+`0579` makes the cdev's close play the vendor's PTN click
+(`mondrian_haptics_click_quick`, the same drive without the two-second boost
+tail) instead of the direct-play tone: measured 2026-11-25, two 2 s tones at
+`0xff` moved nothing, while a gated PTN play finishes with the boost at `0x80`
+and fault 0. The cdev logs `MONDRIAN HAPTIC: actuator N frames -> N ms amp
+0xNN, click`.
+
+The UI side is a bridge in both userland dylibs. `mondrianhaptic=1` installs it;
+it answers `-[UIDevice _feedbackSupportLevel]` with 2 and writes one 96-sample
+burst to `/dev/mondrian-haptic` from `impactOccurred`,
+`impactOccurredWithIntensity:`, `selectionChanged`, `notificationOccurred:` and
+`UIFeedbackGenerator`'s `prepare`. The UI hook carries it for SpringBoard,
+assetsd and Spotlight; `mondrian-layer-bridge.dylib` carries it for the apps
+that draw pictures, because the app mask injects the bridge and not the hook.
+An app's constructor runs before its UIKit is loaded, so the install waits for
+the classes on a thread (measured 2026-12-10: SpringBoard bridged immediately,
+the app-side install needs the wait).
+
+Measured 2026-12-10 with the bridge live in SpringBoard: the Airplane switch in
+Settings toggles from a synthetic tap and a long-press on the home screen opens
+its menu, but **no generator call reaches the bridge** -- no `tap` line and no
+`actuator` line. The trigger is still the gate `ButtonResolver` applies in
+userland (`docs/REFERENCE_FINDINGS.md`); the registers and the cdev are ready
+and the click's mechanical proof is a hand test.
+
 ## Measuring it
 
 One change per boot, same `mondrianreset`, and read the ring

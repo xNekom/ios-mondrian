@@ -1095,6 +1095,18 @@ no audio crash. The kind-1 patch is the **media/aggregate** path; the
 system-sound VAD path needs the bundle-id patch instead
 (`docs/REFERENCE_FINDINGS.md`), not both.
 
+**Applied 2026-12-10: the two words stop the crash on this root.** The
+address the replacement reaches was derived here, not taken from another build:
+`0x1d8907b20` is CoreAudio's own `__cfstring` section start, and its first
+0x20-byte entry names `com.apple.audio.CoreAudio` (length 25). After
+`tools/dsc-patch.py --apply out/ios-root.raw`, `tools/mk-simg.py` and flashing
+`userdata`, a boot with the audio hook off read **no `CRASH mediaserverd`**:
+SpringBoard's runloop stayed up (`loop 20 in 1 s`), the panel presented, and
+Settings rendered its root list. One `lock step stuck; reposting` still appears
+while the audio server starts and the boot recovers from it. The aggregate's
+`HALS_MetaManager` insert (`0x1af7e492c`) is a different call and is **not**
+covered by these two words; the boot that proved this ran without an aggregate.
+
 **The aggregate's own meta-manager is a third keyless manager (measured
 2026-12-10).** With VirtualAudio removed from both HAL trees, the file player's
 aggregate (`start -> 0`, 369465 frames, `audio node: PCM` peak 32768) still
