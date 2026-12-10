@@ -293,11 +293,12 @@ detail is in the sections below and in the per-subsystem docs.
 1. **GLES** - no driver work left: one `mondrianfb_fps=1` boot and a swipe; the
    magnifier and the battery outline were closed by the bridge in SpringBoard
    (`docs/UI_PERFORMANCE.md`).
-2. **Audio** - a real media file through the aggregate, then system sounds; the
-   ringtone path is VirtualAudio and CoreAudio's NULL bundle-id
+2. **Audio** - media files play through the aggregate (measured 2026-12-10);
+   system sounds still need VirtualAudio and CoreAudio's NULL bundle-id
    (`docs/MONDIAN_AUDIO.md`).
-3. **Thermal** - every TSENS/PMIC zone as a HID temperature service at 1-2 Hz,
-   `thermalmonitord` reading it; the 72/84 C CPU cap exists
+3. **Thermal** - done: `0578` publishes the 32 TSENS sensors and three PMIC die
+   thermometers as separate HID temperature services at 2 Hz, `backboardd`
+   opens all 35 and `thermalmonitord` acts on them; the 72/84 C CPU cap exists
    (`docs/MONDIAN_POWER.md`).
 4. **Haptics** - ButtonResolver's D22 assets and `GlobalForceFeel` into the
    Actuator; the kernel cdev and the HAL device are proven

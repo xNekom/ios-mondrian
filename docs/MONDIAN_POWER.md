@@ -310,12 +310,21 @@ DDR self-refresh vote.
 
 ## Sensors
 
-`0514` registers `MondrianHIDSensors`, an IOHID temperature service backed by
-the SoC's own TSENS (`mondrian_tsens_hottest_mc()`). It dispatches a HID
-temperature event every 5 s. Measured 2026-11-28: `MONDRIAN HID: temperature
-sensor registered` followed by `temperature 39300 mC`, `43200 mC`, `49000 mC`
-on the `01:51:24` kernel, with a healthy UI (`loop 20`). This is a real sensor
-reading, not a synthetic placeholder; accelerometer/gyro hardware is still
+`0578` publishes one HID temperature service per zone: the 32 TSENS sensors and
+three PMIC die thermometers (`pm8350`, `pm8350b`, `pmr735a`), each dispatching a
+temperature event at 2 Hz from one 500 ms timer in `MondrianHIDSensors`.
+`mondrianhidtemp=MS` changes the interval and `mondrianhidtemp=0` registers the
+zones and publishes no event, the control for "does thermalmonitord need events
+at all". SID 0's die channel is not published: it reads about 155 mV high,
+113 C on a phone the vendor puts at 34 C (see above). `0514` was the
+single-service version: its 2026-11-28 `temperature 39300 mC` line proved the
+TSENS path, and `0578` keeps the same fit (`mondrian_tsens_mc()`) per zone.
+`backboardd` owns the HID event system and opens every zone (`MONDRIAN HID:
+<zone> client ... by backboardd`); `thermalmonitord` consumes the resulting
+thermal state through it, and the CPU governor keeps acting on the same boot
+(`MONDRIAN THERM: 72.0 C level 1 capped`). Measured 2026-12-10: 35 zones
+registered, 35 clients, values 39.7-45.9 C on the SoC and 43.8-51.8 C on the
+PMICs, hottest logged every 120 samples. Accelerometer/gyro hardware is still
 absent.
 
 ## Haptics
@@ -464,8 +473,10 @@ One change per boot, same `mondrianreset`, and read the ring
 - no `cpufreq=2`: no `MONDRIAN CPUFREQ: governor` line; `cpufreq=0` leaves the
   bootloader's rows alone and `cpufreqrow=N` prints the row it pinned.
 
-Temperature itself has no in-XNU reader. Measure it after a fixed-duration
-boot from Android recovery (`/sys/class/thermal/thermal_zone*/temp`,
+Temperature is read in XNU from two places: `tsens` prints the 32 sensor codes
+with the fitted `~C` beside each, and `0578` publishes the same fit as the HID
+temperature zones (`MONDRIAN HID: zone <name> ...`). The fit gates a decision;
+for a calibrated number measure the same spot from Android recovery
+(`/sys/class/thermal/thermal_zone*/temp`,
 `gpuss-*`/`cpuss-*`, and `/sys/class/power_supply/battery/temp`), or with an
-IR thermometer on the same spot. An in-OS number needs the PMIC ADC read from
-the battery work above.
+IR thermometer on the same spot.
