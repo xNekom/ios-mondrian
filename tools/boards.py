@@ -381,7 +381,15 @@ MONDRIAN = Board(
              # on the glass (measured 2026-11-19). `mondrianunlock=1` is what
              # makes the boot testable without a hand: a cold boot starts at the
              # lock screen and the hook opens it and re-requests it every
-             # minute. The sampler (`mondriansample=`) is a diagnostic and is
+             # minute. `mondrianautolock` is the token a *deployed* image drops:
+             # this line plus the 24-byte `mondriantime` stamp and the two
+             # separators is 628 bytes against the 607 the userland reads, so
+             # `image.sh` is called with `CMDLINE_REPLACE` set to this line minus
+             # ` mondrianautolock=86400` and `PREV_ARGS=` (measured 2026-12-10:
+             # 605 bytes, the arg probe and the stamp both on the phone, and
+             # `tools/ring-triage.py` reports the missing token until the image
+             # matches). Drop the probe instead and audio loses its boot probe.
+             # The sampler (`mondriansample=`) is a diagnostic and is
              # added per experiment, not carried here: with it the line is
              # 608 bytes and the kernel refuses every reader.
              # 3342 = 3334 + 0x8: the poster extensions get the injector and,
