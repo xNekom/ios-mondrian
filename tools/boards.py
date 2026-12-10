@@ -432,13 +432,18 @@ MONDRIAN = Board(
              # the HAL's PCM ring is re-queued to the sink (0561-0563,
              # measured 2026-12-04). The CPU-clocked fallback is
              # `adspnograph=1 adspsoft=1 adspsoftpcm=1` with the graph off.
-             'mondrianadsp=1 mondrianaudioprobe=2 adspnograph=1 adspsoft=1 adspsoftpcm=1 '
+             'mondrianadsp=1 adspnograph=1 adspsoft=1 adspsoftpcm=1 '
              # bluetoothd only evaluates a serial transport when it has a local
              # Bluetooth address, and the address comes from the preference it
              # reads only when this token is in kern.bootargs: without it the
              # process exits 0 at startup and never looks at /dev/cu.bluetooth
              # (docs/MONDIAN_WIRELESS.md). The value it generates itself is
              # persisted, so the token is all that is needed.
+             # The dual-boot layout puts the iOS root on the `darwin` GPT
+             # partition and leaves `userdata` to Android; the kernel finds the
+             # root by name (0059) and the console ring and touch blob follow it
+             # (0096, 0153; docs/MONDIAN_PORT.md, "Dual boot").
+             'ufsroot=darwin '
              ''
              # Hand bluetoothd its transport at exec (0388): without it the
              # daemon falls back to USB, has no such device, and exits before

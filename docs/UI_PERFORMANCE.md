@@ -3130,3 +3130,13 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    their material. **Beware the missing `alloc`**: sending `initWithFrame:` to
    the `UILabel` class instead of an allocated instance crash-looped
    SpringBoard on the App Library swipe; always allocate before init.
+
+6. **Arcturus Engine, the pass-ceiling donor (2026-12-10).** The 120 Hz
+   ceiling is the compositor's 14 encoded passes and the per-frame 9.8 ms
+   `glReadPixels`, not the GPU clock. `oosexgang/hakios-xnu-kernel`
+   `graphics/arcturus` (MIT, iOS 16.5 arm64) is a direct PM4 engine with an
+   in-process AIR→NIR→ir3 compiler and an adaptive GMEM/sysmem pass scheduler;
+   its `runtime/ArcturusEngineCA.m` is a working `_MTLDevice`/`MTLDeviceSPI`
+   CoreAnimation plug-in. Try it as the CA device (replacing the Turnip path) or
+   take its scheduler/shaders into `tools/gpu/eagl.c`. Details and clone path in
+   `docs/REFERENCE_FINDINGS.md`, "Metal".

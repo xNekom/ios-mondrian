@@ -70,6 +70,24 @@ admission, not the GPU driver.
 `Jesvi-iOS` (credited by OneiOS-A56) is a Metal-on-Mesa-Gallium AIR frontend for
 iOS 16.5 and is the closest iOS 16 reference.
 
+**`oosexgang/hakios-xnu-kernel` (branch `common`), `graphics/arcturus` (MIT) —
+updated 2026-12-10, the newest GPU lead.** *Arcturus Engine* is a userspace
+Adreno A6xx/A7xx engine that skips Vulkan and OpenGL: Apple AIR/`.metallib` is
+compiled in process (AIR → NIR → Mesa `ir3`) and emitted as PM4 indirect buffers
+to the kernel transport, with an adaptive GMEM/sysmem pass scheduler, draw-state
+dedup, UBWC compression, a 128 MiB BO/surface pool and a persistent
+`.stage`/`.kernel` shader cache. `runtime/ArcturusEngineCA.m` is the
+CoreAnimation plug-in: a `_MTLDevice` subclass that conforms to `MTLDeviceSPI`
+at runtime and publishes through `MTLAddDevice`, written against iOS 16.5 /
+Metal 306.6.4 measurements (the same CA shader selection and `default.metallib`
+stand-ins our `0569`/`0571` path lacks). The Makefile targets **iOS 16.5
+arm64** (`make ios`), which is this port's userland. It also carries
+`tools/check-a6xx.py` (1,652 register constants against Mesa's XML) and a
+fake-GPU PM4 interpreter for host tests. This is the donor to try for the 120 Hz
+compositor ceiling before writing more Metal frontend: it addresses exactly the
+pass count and shader stalls `docs/UI_PERFORMANCE.md` measures. The sparse clone
+is `research/donors/hakios-xnu/graphics/arcturus` (ignored).
+
 ## Video / HEVC — `DenialOfGravity/ios-redfin`
 
 Hardware video decode/encode is listed as not working on an otherwise mature

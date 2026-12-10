@@ -383,6 +383,14 @@ The ring then says `firmware ...` only when the blob is found.
   no display, so the touch never becomes a `UITouch`. The symptom is a
   working report path (`MONDRIAN HID: touch 0 down at ...` in the ring,
   `touch 16-22/s` in the fps line) with no reaction on screen.
+- **The IRQ line never asserts on this boot, so the driver polls (measured
+  2026-12-10).** With the firmware loaded from `darwin` the part answers the
+  report block and a physical touch works only when the report thread reads it
+  every 10 ms; GPIO21 stays high, so the IRQ-gated read (`IN_OUT & 1`) returns
+  no report and the digitizer looks dead. `0581` makes the poll the default
+  (`mondriantouchpoll=0` restores the gate). The vendor's Android sees the same
+  reports through the IRQ, so the open question is the pad's pull/edge
+  configuration (the init reads `cfg 0x1 io 0x0 intr 0xe2/0`), not the part.
 - **The TLMM bit layout is the sm8450 one**, not the msm8998 one: mux in bits
   2-4, pull in bits 0-1 (0 none, 1 down, 3 up), drive in bits 6-8, output
   enable in bit 9 (`pinctrl-sm8450.c`'s `PINGROUP`). Inside `IN_OUT`, bit 0 is
