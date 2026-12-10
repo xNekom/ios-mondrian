@@ -257,11 +257,16 @@ the order of the writes does not matter; the config (`0x3e000..0x3e5cf`) and
 the firmware (`0x0..0x3dfff`) do not overlap.
 
 The kernel gets the package without a file system: the 64 blocks in front of
-the log ring at the end of `userdata` are reserved for it, `tools/
-flash-touch-firmware.sh FIRMWARE.bin [CONFIG_GROUP.bin]` repacks it and writes
-it there from recovery with `dd`, and `mondrian_reserved_read()` in
-`bsd/dev/mondrian_ufs.c` reads it back. Nothing else in `userdata` moves, and
-no sudo is needed.
+the log ring at the end of the **root partition** are reserved for it,
+`tools/flash-touch-firmware.sh FIRMWARE.bin [CONFIG_GROUP.bin]` repacks it and
+writes it there from recovery with `dd`, and `mondrian_reserved_read()` in
+`bsd/dev/mondrian_ufs.c` reads it back. Nothing else in the root partition
+moves, and no sudo is needed. The area follows `ufsroot`: on the single-boot
+image the root is `userdata` (`PART=userdata`), and in the dual-boot layout the
+root is `darwin` (`PART=darwin`, the default). A touch part that answers the
+0xAA echo but reports nothing is usually this: the blob is still at the old
+root's tail, or was erased by an Android format, and the driver reads zeros.
+The ring then says `firmware ...` only when the blob is found.
 
 ## The layers, in the order they have to work
 

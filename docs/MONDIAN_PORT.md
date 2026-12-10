@@ -322,6 +322,31 @@ detail is in the sections below and in the per-subsystem docs.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
     (`docs/MONDIAN_REFERENCE.md`).
 
+### Dual boot: Android and iOS on one phone (2026-12-10)
+
+The phone now carries both systems. `userdata` was shrunk from 228,969 MiB to
+**163,433 MiB (159.6 GiB)** and a **`darwin` partition of 65,536 MiB (64 GiB)**
+was added at the end of LUN 0 (GPT entry 37; the backup GPT was rewritten at
+LBA 61,731,835). The original GPT is in `out/android-files/gpt/` (ignored). The
+primary and backup CRCs were verified after the write.
+
+- **Android** lives where it always did: `boot_a` (LineageOS 24.0 on the stock
+  Android 15 firmware), `super` and the new `userdata` (f2fs, 159.6 GiB).
+- **iOS** lives on `darwin`: the HFS image was flashed there (447 s) and the
+  kernel mounts it with **`ufsroot=darwin`** (`0059`); the console ring and the
+  touch firmware area follow the root partition (`0096`, `0153`), so they moved
+  with it.
+- **The shim in `boot_b` carries `ufsroot=darwin`** (`shim/out/shim-boot.img`,
+  cmdline 606 bytes). Switching is `fastboot --set-active=a|b; fastboot
+  reboot`: `a` boots LineageOS, `b` boots iOS.
+- **The touch blob must be written to `darwin`'s tail**, not `userdata`'s:
+  `PART=darwin tools/flash-touch-firmware.sh ...`. A format of Android's
+  `userdata` erases the old copy, and the part then answers the 0xAA echo but
+  reports nothing (`docs/MONDIAN_TOUCH.md`).
+- **Known issue:** the first LineageOS boot after the carve worked (data
+  formatted at the new size), but later boots return to fastboot; the iOS side
+  boots reliably. Diagnose Android's boot before relying on slot `a`.
+
 ### 1. The iOS root
 
 Reads and writes work end to end (UFS → GPT → `userdata` → HFS). With the iOS

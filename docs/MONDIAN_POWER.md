@@ -511,8 +511,17 @@ A real 600 ms vibration writes `0xf048 = 0x25` (1850 mV), brake samples at
 `0xf066 = 0x07`, `0xf04c = 0x81`, then the SDAM boost and `0xf126 = 0xff`;
 there is **no `0xf068` VSET write** and the brake registers are written, which
 `mondrian_haptics.c` never does. The SPMI path works on this board: the
-vibration is real and felt. Replay this sequence in the driver before trying
-the SoundWire route.
+vibration is real and felt.
+
+**Measured 2026-12-10, the replay is silent on iOS.** `0580` writes exactly
+those registers (`haps` reads back `vmax 0x25`, `hboost-vreg 0x80`, `status 0`,
+fault 0) and the hand feels nothing, while the same sequence on Android vibrates.
+The difference is not the SPMI registers: Android also loads
+`swr_haptics_dlkm.ko` and the audio SWR master, and the LRA is fed through that
+path; the iOS boot used here had no DSP graph (`adspnograph=1 adspsoft=1
+adspsoftpcm=1`). The next experiment is the same `vib` on a boot with the real
+ADSP graph (`adspkeepgraph=1` and the interfaces the media path uses), not
+another register sequence.
 
 The DT is not the difference: the stock `dtbo_a` carries 44 overlays, and
 **`ov-19` is "Mondrian"** with the same haptics node as the live tree

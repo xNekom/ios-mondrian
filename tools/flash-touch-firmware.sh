@@ -1,8 +1,14 @@
 #!/bin/bash
 # Put the touch image where the kernel reads it: a 256 KiB area in front of the
-# log ring at the end of userdata, so the driver needs no file system.
+# log ring at the end of the ROOT partition, so the driver needs no file system.
 #
-#   tools/flash-touch-firmware.sh FIRMWARE.bin [CONFIG_GROUP.bin]
+#   PART=darwin tools/flash-touch-firmware.sh FIRMWARE.bin [CONFIG_GROUP.bin]
+#
+# PART defaults to `darwin`, the iOS root in the dual-boot layout (Android owns
+# `userdata` there). On a single-boot image the root is `userdata`:
+# PART=userdata. The area follows `ufsroot` because the ring and the firmware
+# read `su.first_block + su.nblocks` of the root partition in
+# `bsd/dev/mondrian_ufs.c`.
 #
 # The config group defaults to goodix_cfg_group_m11a.bin next to the firmware.
 # tools/mk-touch-blob.py repacks both files into the single blob the kernel
@@ -29,7 +35,7 @@ if [ "$bytes" -gt $((64 * 4096)) ]; then
 	exit 1
 fi
 
-dev=/dev/block/by-name/userdata
+dev=/dev/block/by-name/${PART:-darwin}
 sectors=$(adb shell "cat /sys/class/block/\$(basename \$(readlink -f $dev))/size" | tr -d '\r')
 case "$sectors" in
 ''|*[!0-9]*) echo "error: cannot read the size of $dev" >&2; exit 1 ;;

@@ -31,7 +31,10 @@ implementation and is not re-described here: `xnu/patches/` is its record.
 - **UFS, end to end.** Host clocked, NOP/QUERY answered, the LU woken, the GPT
   parsed, `userdata` located, HFS+ root mounted and `launchd` exec'd. `0398`
   grows the 16 GiB volume to `userdata` (223.6 GiB here); the 4 MiB ring at the
-  end of the partition stays outside it.
+  end of the partition stays outside it. The root partition is a boot argument
+  (`ufsroot=`, `0059`); the dual-boot layout puts iOS on a `darwin` partition
+  and Android on `userdata`, with the ring and the touch blob following the
+  root (`docs/MONDIAN_PORT.md`, "Dual boot").
 - **USB, both directions.** `usb=1` probes the DWC3 the ABL leaves powered;
   `usb=2` runs the gadget: an ECM device at 192.168.7.2, control on udp/5141.
   `tools/usb-ring.py` dumps the ring, photographs the panel, injects input and
