@@ -1,0 +1,156 @@
+# Android capture: what the port took from a LineageOS boot
+
+On 2026-12-10 the phone was booted into LineageOS 24.0 (`lineage_mondrian-userdebug`,
+`ro.bootimage.build.fingerprint=POCO/mondrian_global/mondrian:15/AQ3A.250226.002/OS3.0.5.0.VMNMIXM`,
+Linux 5.10 GKI) with `adb root`, and the vendor side was captured so the port
+does not need a second Android boot for the same measurement. Everything below
+ran on that boot; the binaries are kept outside git, in `out/android-files/`
+(ignored), and this page is the index.
+
+The firmware is **Android 15** (`OS3.0.5.0.VMNMIXM`); the older
+`out/stock-vendor.img` (Android 12) is a different image and must not be used
+as the phone's firmware reference.
+
+## Archives
+
+| file | contents |
+| --- | --- |
+| `out/android-files/camera-libs.tgz` | `/vendor/lib64/camera`: the `com.qti.sensor.*`, `com.qti.eeprom.*`, `com.qti.actuator.*` and `com.qti.sensormodule.*.bin` for the four sensors |
+| `out/android-files/camera-config.tgz` | the small `/vendor/etc/camera` configs (`camxoverridesettings.txt`, xml/json, `xiaomi/`); the multi-hundred-MB AI models were left out |
+| `out/android-files/gfx-libs.tgz` | `/vendor/lib64/hw` (audio, camera, bluetooth HALs) and `/vendor/lib64/egl` |
+| `out/android-files/audio-config.tgz` | `/vendor/etc/audio`, `/vendor/etc/wifi`, `acdbdata`, `mixer_paths*.xml`, `audio_policy*.xml`, `audio_effects*.xml` |
+| `out/android-files/firmware.tgz` | `/vendor/firmware` (Venus `vpu20_4v.*`, `a730_zap.*`, wlan configs) |
+| `out/android-files/firmware-mnt.tgz` | `/vendor/firmware_mnt/image` (280 MB): `adsp.mdt + adsp.b00..b25`, `qca6490/amss20.bin`, `m3.bin`, `bdwlan.*`, `modem_pr/` |
+| `out/android-files/modules.tgz` | `/vendor_dlkm/lib/modules` (haptics, `aw882xx`, `cnss2`/`qca_cld3_qca6490`, `btpower` and the rest) |
+| `out/android-files/configs.tgz` | `/proc/config.gz`, `/vendor/build.prop`, `/system/build.prop`, `fstab.qcom`, `/vendor/etc/init`, thermal configs |
+| `out/android-files/modem_a.img` | the whole `modem_a` partition (380 MB), the MPSS image |
+| `out/android-files/vendor.img` | the whole `vendor` partition (2.0 GB, ext2, mounted read-only here): every HAL lib and daemon for camera, audio, Wi-Fi, Bluetooth, fingerprint (Goodix/FPC), NFC (NXP), IR, sensors, display and charger |
+| `out/android-files/vendor_dlkm.img` | the whole `vendor_dlkm` partition (90 MB, ext2), all the vendor kernel modules |
+| `out/android-files/persist.img`, `persistbak.img` | the `persist` partition and its backup (64 MB each), the per-unit calibration store |
+| `out/android-files/gpt/` | `gpt-primary.bin`, `gpt-backup.bin`, `modemst1.img`, `modemst2.img` |
+
+`out/android/mondrian-dump/` holds the text side: `identity.txt` (prop dump),
+`dmesg.txt`, `logcat.txt`, `live-fdt.dtb`, `thermal.txt`, `regulators.txt`,
+`audio.txt`, `audio-flinger.txt`, `audio-policy.txt`, `camera-dumpsys.txt`,
+`camera-list.txt`, `gpu.txt`, `surfaceflinger.txt`, `wireless.txt`,
+`video.txt`, `modem.txt`, `sensors.txt`, `display-touch.txt`, `kallsyms.txt`
+and the haptics traces `hap-trace2.txt` / `hap-trace3.txt`.
+
+To reproduce: boot LineageOS with `adb root`, push
+`out/android-full-dump.sh` and `out/android-pack.sh`, run them, and pull
+`/data/local/tmp/mondrian-dump` and the `*.tgz` archives.
+
+## Haptics: the working register sequence (measured)
+
+The stock `qcom_hv_haptics` driver (module `qcom-hv-haptics.ko`, input device
+`/dev/input/input1`) was traced with kprobes on `regmap_bulk_write` while
+`cmd vibrator_manager synced -f oneshot 600 255` ran. One 600 ms vibration is:
+
+```
+0xf048 = 0x25            VMAX = 37 * 50 = 1850 mV
+0xf170 = 0xff ... (8B)   brake samples
+0xf126 = 0xbf            direct-play amplitude (191)
+0xf071 = 0x00
+0xf070 = 0x05            brake amplitudes
+0xf066 = 0x07            clear SC / auto-res / hpwr-ready faults
+0xf04c = 0x81            PLAY | DIRECT_PLAY
+SDAM 0x9d42 = 1, 0x9de5 = 1   hBoost on AFTER the play
+0xf126 = 0xff            amplitude raised after the boost
+(then 0xf04c = 0x01, and SDAM 0x9d42 = 2 at +2 s)
+```
+
+There is **no `0xf068` (VSET) write** in this path, and the brake registers
+`0xf170`/`0xf070` are written, which `mondrian_haptics.c` never does. The DT
+node (`/sys/firmware/devicetree/base/soc/qcom,spmi@c42d000/qcom,pm8350b@3/
+qcom,hv-haptics@f000`) matches the live iOS tree: `qcom,vmax-mv = 0x4e2`
+(1250), `qcom,lra-period-us = 0x16fa` (5882), brake pattern `ff3f1f`, six
+effects at `wf-vmax-mv = 0xe10` (3600) and `wf-pattern-period-us = 0x1a0b`.
+
+The SPMI path is not blocked on this board's stock boot: the block accepts the
+direct play at `0x81`, and the vibration is real (the user feels it). Replay
+the sequence above in `mondrian_haptics.c` before trying the SoundWire route.
+
+## Camera: sensors, addresses and CCI
+
+Probed by the vendor camera HAL (`dmesg` on the Android 15 firmware):
+
+| sensor | module | CCI | slave | sensor id |
+| --- | --- | --- | --- | --- |
+| wide | `mondrian_sunny_ov64b40_wide_i` | cci0 | `0x20` | `0x5664` |
+| front | `mondrian_ofilm_ov16a1q_front_i` | cci0 | `0x20` | `0x1641` |
+| ultra | `mondrian_ofilm_ov08d10_ultra_i` | cci0 | `0x6c` | `0x5647` |
+| macro | `mondrian_sunny_ov02b10_macro_i` | cci1 | `0x78` | `0x2b` |
+
+`cam-sensor0..2` bind to `ac15000.qcom,cci0` and `cam-sensor3` to
+`ac16000.qcom,cci1` (from the Android log). The seven camera devices are
+`Device 0..6`; the four sensors above are the rear/front set. The `.so` files
+carry the register tables; the `.bin` files are Chromatix tuning, not the
+module description.
+
+## Audio
+
+- ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
+  `TDM-LPAIF-RX-TERTIARY` (`multicodec-31`), the codec DMAs are
+  `CODEC_DMA-LPAIF_RXTX-RX-*`.
+- The AW88261 pair answers at I2C `0x34` and `0x35` (the iOS port already uses
+  `0x0311` after start).
+- HAL libs: `audio.primary.taro.so`, `audio.bluetooth.default.so`,
+  `android.hardware.audio@7.0-impl.so`; configs in `acdbdata/`,
+  `mixer_paths*.xml`.
+- The iOS system-sound path is a CoreAudio question (VAD/bundle-id), not a
+  hardware one; this capture does not change it.
+
+## GPU / GLES
+
+`/sys/class/kgsl/kgsl-3d0/gpu_model` = **Adreno730v310**, frequencies
+900/862/815/765/710/645/580/515/439/364/324/285/220 MHz, governor
+`msm-adreno-tz`, `default_pwrlevel`/`acd`/`bcl` present. The iOS GLES path
+already works through Mesa; the 120 Hz ceiling is the compositor's pass count
+(`docs/UI_PERFORMANCE.md`), not a missing GPU fact.
+
+## Wi-Fi / Bluetooth
+
+- Kernel: `cnss2`, `qca_cld3_qca6490` (`hif_get_device_type: QCA6490`), MHI,
+  `icnss2`, `cnss_nl`, `wlan_firmware_service`; `wlan0` is up.
+- Firmware from `/vendor/firmware_mnt/image/qca6490`: `amss20.bin` (5.3 MB),
+  `m3.bin` (267 KB), `Data20.msc`, `bdwlan.*`, `regdb_xiaomi.bin`; the config
+  `WCNSS_qcom_cfg.ini` and `wlan_mac.bin` are in
+  `/vendor/firmware/wlan/qca_cld/qca6490`.
+- Bluetooth: `btpower`, `qbt_handler`, `bt_fm_slim`, `radio-i2c-rtc6226-qca`;
+  `bluetooth_power: on` at boot; the properties list LE/A2DP/ASHA profiles.
+  The iOS Bluetooth stack already works.
+
+## Fingerprint, NFC, IR and the rest
+
+The full `vendor.img` is the catch-all: it was mounted read-only and holds the
+fingerprint service (`bin/hw/android.hardware.biometrics.fingerprint-service.xiaomi`),
+both vendors' firmware (`firmware/goodix_firmware_m11a.bin`,
+`firmware/goodix_cfg_group_m11a.bin`, and the FPC `fpcmond` image in
+`firmware_mnt`), the NXP NFC service and `libnfc-nxp.conf`, the IR driver, the
+sensor HAL and the display/charger parts. The per-unit calibration is in
+`persist.img`; the TEE images (`tz`, `hyp`, `xbl`) were deliberately not
+touched.
+
+Not captured on purpose: the multi-hundred-MB camera AI/tuning models in
+`/vendor/etc/camera` (`.dlc`, model bins) and the stock HyperOS `system` /
+`vendor` images (the running vendor is the LineageOS one, built from the same
+Android 15 blobs). The stock HyperOS ROM would only be needed if a byte-exact
+stock image is required; the hardware facts are all here.
+
+## Video
+
+`msm_vidc` loads `vpu20_4v` (`video-firmware.2.4-4774f455...`, build
+2024-08-05); `/dev/video0`, `video1`, `video32`, `video33` exist. The firmware
+is in `firmware.tgz`; the iOS Venus bring-up (0420) has the same firmware
+family.
+
+## Thermal, power, modem
+
+- `thermal.txt` lists the vendor zones (`pa`, `mmw*`, `sub1-*`, `cpuss-*`,
+  `gpuss-*`, ...) with the current millidegrees and `step_wise`; the trips are
+  in `out/android-extra.log` (most 125 C; the CPU/GPU zones carry the real
+  policy). This is the map behind the 35 HID zones of `0578`.
+- `regulators.txt` lists every regulator, its state and voltage.
+- Modem: `modem_a` image, `modemst1/2`, `modem_pr/mcfg`, and the dmesg
+  MPSS/IPA/QRTR lines; the iOS modem work is the last item and has its
+  reference here.

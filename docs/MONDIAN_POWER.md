@@ -504,6 +504,16 @@ silent. The next comparison has to be the vendor's own debugfs dump on a stock
 Android boot, which is the only place the working `0x4e`/`0x46`/`0x68` set is
 recorded.
 
+**Solved by a LineageOS boot (2026-12-10): the working sequence is in
+`docs/ANDROID_CAPTURE.md`, traced from the stock `qcom_hv_haptics` driver.**
+A real 600 ms vibration writes `0xf048 = 0x25` (1850 mV), brake samples at
+`0xf170` (8 bytes) and `0xf070`/`0xf071`, `0xf126 = 0xbf` (direct amplitude),
+`0xf066 = 0x07`, `0xf04c = 0x81`, then the SDAM boost and `0xf126 = 0xff`;
+there is **no `0xf068` VSET write** and the brake registers are written, which
+`mondrian_haptics.c` never does. The SPMI path works on this board: the
+vibration is real and felt. Replay this sequence in the driver before trying
+the SoundWire route.
+
 The DT is not the difference: the stock `dtbo_a` carries 44 overlays, and
 **`ov-19` is "Mondrian"** with the same haptics node as the live tree
 (`qcom,vmax-mv = 0x4e2` = 1250 mV, `lra-period-us = 0x16fa` = 5882 us,
