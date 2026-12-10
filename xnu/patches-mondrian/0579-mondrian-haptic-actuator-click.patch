@@ -1,0 +1,82 @@
+# 0579 - the actuator node plays the vendor PTN click
+#
+# 0511 opened /dev/mondrian-haptic and turned whatever the HAL wrote into
+# one mondrian_haptics_buzz(): a direct-play tone. Measured 2026-11-25,
+# two 2 s tones at 0xff produced no motion on this LRA, while a gated PTN
+# play finishes with the boost at 0x80 and no fault, so the sink now
+# plays the vendor click (0433) instead. The cdev path skips click's
+# two-second boost tail: its caller is a UI thread, and the 53 ms pattern
+# is over after the 60 ms read.
+#
+diff --git a/bsd/dev/mondrian_haptics.c b/bsd/dev/mondrian_haptics.c
+--- a/bsd/dev/mondrian_haptics.c
++++ b/bsd/dev/mondrian_haptics.c
+@@ -336,8 +336,8 @@
+ 	0x00, 0x01, 0x3f, 0x00, 0x01, 0x1f,
+ };
+ 
+-int
+-mondrian_haptics_click(unsigned int mv)
++static int
++hap_click_inner(unsigned int mv, int tail)
+ {
+ 	uint8_t st = 0, z = 0, play = 0, sdam = 0, next = 0;
+ 	uint32_t t;
+@@ -379,14 +379,35 @@
+ 	    " impedance 0x%02x status 0x%02x sdam 0x%02x%02x\n", mv, t, play,
+ 	    z, st, sdam, next);
+ 	ok &= hap_w(0, HAP_CFG_PLAY, HAP_SRC_PATTERN1);
+-	/* Leave EN_CTL and VSET alone, as vib does; drop the boost after 2 s. */
+-	delay(2000 * 1000);
++	/*
++	 * The USB command waits the vendor's two seconds and drops the boost, so
++	 * the ring's `haps` reads the state a finished click leaves. The cdev path
++	 * passes tail = 0: its caller is a UI thread closing the actuator node,
++	 * and two seconds there would stall the touch. The pattern is over after
++	 * the 60 ms read, so the boost can drop at once.
++	 */
++	if (tail != 0) {
++		delay(2000 * 1000);
++	}
+ 	ok &= hap_boost(0);
+ 	printf("MONDRIAN HAP: click %u mV %s\n", mv,
+ 	    ok ? "sent" : "with a failed write");
+ 	return ok ? 0 : -1;
+ }
+ 
++int
++mondrian_haptics_click(unsigned int mv)
++{
++	return hap_click_inner(mv, 1);
++}
++
++/* One click for the actuator node: the same drive without the two-second tail. */
++static int
++mondrian_haptics_click_quick(unsigned int mv)
++{
++	return hap_click_inner(mv, 0);
++}
++
+ /*
+  * The whole block for one USB line, in the order that answers "is it there, is
+  * it alive, is it playing". The walk stops at the first register that does not
+@@ -474,9 +495,16 @@
+ 	if (amp > 0 && ms > 0) {
+ 		amp = amp * 0xffu / 0x7fffu;
+ 		if (amp == 0) amp = 1;
+-		printf("MONDRIAN HAPTIC: actuator %u frames -> %u ms amp 0x%02x\n",
+-		    mh_frames, ms, amp);
+-		(void)mondrian_haptics_buzz(ms, amp, 0);
++		/*
++		 * The vendor's own PTN click, not the direct-play tone: measured
++		 * 2026-11-25, two 2 s direct-play tones at 0xff produced no motion
++		 * on this LRA, while a gated PTN play finishes with the boost at
++		 * 0x80 and no fault. The click is also what the vendor's effect
++		 * table describes, so the UI feedback uses it.
++		 */
++		printf("MONDRIAN HAPTIC: actuator %u frames -> %u ms amp 0x%02x,"
++		    " click\n", mh_frames, ms, amp);
++		(void)mondrian_haptics_click_quick(HAP_CLICK_VMAX_MV);
+ 	} else {
+ 		printf("MONDRIAN HAPTIC: actuator closed with no samples\n");
+ 	}
