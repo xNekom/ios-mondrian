@@ -455,6 +455,14 @@ back. `CTL_START` (`0x01c`) bit 0 clears on completion and stays 1 if it never d
 `CTL_FLUSH` (`0xc00607ff`) then `CTL_START`, Normal Non-cacheable: CTL0 is the
 active controller, INTF1 the interface, and both timing-engine enables are 0.
 
+**`copy avg` is the whole swap, not the copy.** In `MondrianFramebuffer::swap()`
+the `fCopyTicks` window starts before the GPU fence wait and the cache clean, so
+a row reading `copy 5170 gpuwait 4143` and one reading `copy 1133 gpuwait 0` are
+the same 18.4 MB at 15-19 GB/s: the memcpy is about 1 ms and the rest is the
+drain behind the GPU's writes. `mondrianfb_gpuwait=0` isolates the copy; a row's
+`copy avg` does not, and reading it as a memcpy cost sent a whole patch at a
+target that was not there.
+
 **Direct scanout is slower and strands the bootloader.** `mfs=4` (`0410`) holds
 the surface on the glass for a period (68-71 fps against 81-87 with the copy);
 even `mfs=2` leaves ABL with **no USB at all** on a warm reset, and restoring the
