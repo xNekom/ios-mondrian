@@ -278,9 +278,13 @@ recovery with adb; `--flash` is the only path when fsck had to repair the dump
 - The `iig` implementation is fetched at a pinned commit from
   `Allenwdk/xnu-linux-toolchain`; the rest comes from Apple's and
   Fabian/tpoechtrager's trees.
-- A **mondrian** build needs the local `mondrian_gmu_fw.h`: `0177` uses
+- A **mondrian** build needs `mondrian_gmu_fw.h`: `0177` uses
   `mondrian_gmu_blocks` without the `#ifdef MONDRIAN_GMU_FW` guard, so a tree
-  without the header fails to compile. Nothing about it is Linux-specific.
+  without the header fails to compile. Nothing about it is Linux-specific: the
+  local script refuses to start without it and `xnu.yml` fetches the public blob
+  and generates it, so both carry the firmware. The CP path's three headers are
+  the ones still local-only, and a CI kernel therefore links the inert user
+  client (`0184`): measure a GPU-path change with the local build.
 - The CP profile (`mondrian_cp_profile.h`) is also local and optional. Without
   it `0184` keeps the `mondrian_gpu_uc_*` surface inert; the kernel builds and
   boots, but there is no CP path for `gpusubmit=1` to drive.

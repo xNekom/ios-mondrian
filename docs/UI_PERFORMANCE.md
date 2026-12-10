@@ -331,14 +331,11 @@ not a gain. Any change to the panel copy is a new numbered patch in the series, 
 `tools/apply-series.py`, built by the kernel CI and downloaded with `gh run download` before it can be
 measured.
 
-**A 64-byte copy loop does not make the panel copy cheaper (measured 2026-12-09).** Replacing the row
-`memcpy` with a 64-byte `__builtin_memcpy` step (the compiler's widest loads) gives, on the active
-rows of a launch and scroll: `fps 30 copy 5393 us`, `fps 50 copy 5185 us`, `fps 21 copy 9839 us`,
-against the row copy's `fps 24 copy 7170 us`. The mean of the working rows is 6.8 ms against 7.17 -
-inside the run-to-run spread, and one row is worse. The copy is bound by the surface's **Normal
-Non-Cacheable** reads, not by instruction width; the remaining avenue is a cacheable mapping for the
-read, whose creation is not in `out/mondrian-fb-live.cpp` (the surface's `IOMemoryMap` is made where
-the surface is imported) - that is where the next change goes.
+**A 64-byte copy loop in the real file is null too (measured 2026-12-10).** `0577` replaced the row
+`memcpy` in `iokit/Kernel/arm/MondrianFramebuffer.cpp` itself with 64-byte `__builtin_memcpy` steps,
+was built and booted (the banner matched the build), and the copy reads 961-1152 us on the rows where
+the fence is already retired, against 1094-1928 us that `mondrianfb_gpuwait=0` read before it
+(2026-12-07): inside the spread. Reverted; the panel copy is not where 120 Hz is lost.
 
 **Correction (measured 2026-12-09, later window): `mfs=4` does not take - the copy stays.** In a clean
 launch window on the `mfs=4` boot the framebuffer reads `fps 11 copy avg 9033 us gpuwait 8050` and
@@ -347,25 +344,15 @@ against the copy path's 24. The `copy avg 1062-2334 us` rows that looked like a 
 few or no canvas copies (overlays), and the `mode copy` in every row was the tell: SRC0 never took
 over. Direct scanout remains unimplemented in practice - `scan 4` only reads the argument.
 
-**`mfs=4` is direct scanout and it works: the copy drops from 7.17 ms to 1.5 ms (measured 2026-12-09).**
-The framebuffer hands SRC0 the compositor's surface only at `mondrian_fb_scan >= 4` - `mfs=2` was
-below it, which is why that boot kept copying. With `mfs=4` the phone reports `MONDRIAN FB: scan 4`,
-the screen renders correctly (`out/mfs4-home.png`, `out/mfs4-launch.png`: Settings open, no
-artefacts), and the active frame rows read `copy avg 1062-2334 us` (max 5359) where the copy path read
-`7170 us` (max 12851), with one row at **65 fps** and `gpuwait` down to 0-1218 us. The mode string
-still says `copy` (it names the configuration, not the frame's path). The clean launch window could
-not be captured in this session: the first attempt ran with Settings already open (no new frames), the
-second lost the USB link. What is measured is enough to keep `mfs=4`: the display path stops copying
-the full canvas and the picture stays right.
-
-**The display's copy is measurable and is 7 ms of a launch frame; `mfs=2` does not remove it (measured
-2026-12-09).** With the framebuffer's periodic line back (`mondrianfb_fps=1`), the launch reads `fps
-24 copy avg 7170 us max 12851 us clean avg 231 us gpuwait avg 6071 us mode copy`: **7.17 ms copying
-the panel** (18.4 MB, 2.6 GB/s - a slow `memcpy` over the surface's non-cacheable mapping), 6.07 ms
-waiting for the GPU, 0.23 ms cleaning, and the rest of the 42 ms is the compositor's own 22 passes.
-With `mfs=2` in the command line the framebuffer reports `scan 2` but keeps `mode copy` and still
-copies (`copy avg 6125-9131 us`), so direct scanout needs more than the argument - the SRC0 path
-through the SMMU's 32-bit IOVA window has to be proven on its own before it can be measured.
+**`copy avg` is the whole swap, not the memcpy: the panel's copy is about 1 ms (measured 2026-12-10).**
+`fCopyTicks += elapsed` and `elapsed` starts where the record is read, before the fence wait and the
+cache clean, so a row's `copy avg` carries both: the launch reads `copy 5170 gpuwait 4143` and
+`copy 1133 gpuwait 0` in the same window, which is the same ~1 ms of copying with and without the
+drain in front of it. So the earlier "7.17 ms copying the panel (18.4 MB, 2.6 GB/s)" read the wait as
+a memcpy: 18.4 MB at ~1 ms is 15-19 GB/s, and the launch's display cost is the GPU's write drain, not
+the copy. `mondrianfb_gpuwait=0` isolates the copy the same way. With `mfs=2` the framebuffer reports
+`scan 2`, keeps `mode copy` and still copies, so direct scanout needs more than the argument - the
+SRC0 path through the SMMU's 32-bit IOVA window has to be proven on its own before it can be measured.
 
 **The cost follows the area, and the area is copy traffic (measured 2026-12-09, model).** The `K`
 rows of the launch put the three scenes side by side: settled home `rp1 dr3 kpx4500` at 8.13 ms,
