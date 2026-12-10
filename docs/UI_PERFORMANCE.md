@@ -382,6 +382,19 @@ MondrianMetal` the same scene printed the batches the numbers above read. An emp
 means the deployed runtime, not a frame with no passes: check for the marker itself before concluding
 anything from its absence, the same way `device: Turnip` gates every other reading.
 
+**The App Library corrupts the panel on the shipped copy path (measured 2026-12-10).** Swiping from the
+home screen into the App Library leaves a **band across the top of the panel** - black and white blocks
+above the clock, full width, about forty rows - that survives every later capture (`out/pw-shot.png`,
+`out/top1.png` and `out/top2.png`, byte-identical four minutes apart), and one more swipe inside the App
+Library streaked the **lower half** with horizontal garbage (`out/top3.png`). Leaving it the usual way
+gives a clean home screen (`out/after-home2.png`, two captures byte-identical), so the defect follows
+the App Library's own layers rather than the panel path. It is not the in-place experiment: this boot
+copies. The cause is not known yet, and the ring cannot name the layer: the framebuffer logs a layer's
+geometry only for its first 400 presents (`logged < 400`), which a boot exhausts in its first seconds.
+The next patch logs that tuple again whenever it changes - layer, id, surface size, source and
+destination rectangles, `bytesPerRow`, `bytesPerElement`, whether the scaled path (`fColMap`) is in
+use - so the corrupt frame's geometry is in the dump instead of behind a spent counter.
+
 **An app launch is the most expensive frame in the system: 42.08 ms, kpx 30k (measured 2026-12-09).**
 Driven by a tap on Settings, with the window taken from two dumps (`tools/frame-period.py fp1
 --since fp0`): 28 compositor frames - one at 12.64 ms (`kpx 34759`), **14 at 29.32 ms** (`kpx 30770`),
