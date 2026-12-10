@@ -1,0 +1,436 @@
+# 0578 - publish every thermal zone as its own HID temperature service
+#
+# 0514 published one temperature and no zone could be told from another.
+# thermalmonitord follows one service per sensor, so this publishes the 32
+# TSENS sensors and the three PMIC die thermometers, each with its own identity
+# and its own event, from one 500 ms sweep. The PMIC values are converted by
+# the battery thread, which already owns the VADC.
+#
+diff --git a/bsd/dev/mondrian_tsens.c b/bsd/dev/mondrian_tsens.c
+--- a/bsd/dev/mondrian_tsens.c
++++ b/bsd/dev/mondrian_tsens.c
+@@ -140,4 +140,36 @@
+ 	return best;
+ }
+ 
++/*
++ * One sensor as millidegrees, or -1 when the block is not mapped or the
++ * sensor's VALID bit is clear: unclocked or disabled, it reads whatever the
++ * last conversion left behind. Same fit as the hottest reading above, and for
++ * the same reason: this tree carries no per-sensor efuse calibration.
++ */
++int
++mondrian_tsens_mc(unsigned int block, unsigned int sensor)
++{
++	volatile uint32_t *tm;
++	uint32_t v;
++	int32_t code;
++
++	if (block > 1 || sensor >= MONDRIAN_TSENS_SENSORS) {
++		return -1;
++	}
++	mondrian_tsens_map();
++	tm = mondrian_tsens_tm[block];
++	if (tm == NULL) {
++		return -1;
++	}
++	v = tm[(MONDRIAN_TSENS_SN + 4 * sensor) / 4];
++	if (((v >> 21) & 1u) == 0) {
++		return -1;
++	}
++	code = (int32_t)(v & 0xfffu);
++	if ((code & 0x800) != 0) {
++		code -= 0x1000;
++	}
++	return (int)(code * 100 - 1600);
++}
++
+ #endif /* MONDRIAN */
+diff --git a/bsd/dev/mondrian_spmi.c b/bsd/dev/mondrian_spmi.c
+--- a/bsd/dev/mondrian_spmi.c
++++ b/bsd/dev/mondrian_spmi.c
+@@ -598,6 +598,44 @@
+ }
+ 
+ /*
++ * The die temperatures the HID temperature service publishes, in millidegrees.
++ * They are converted here, on the thread that already owns the VADC, because
++ * the converter's config registers are shared and a second periodic reader
++ * would take the battery thread's channel with it. A zero entry has not been
++ * measured yet; a reading outside -40..150 C is a wrong channel and is dropped.
++ */
++static int mondrian_pmic_mc[8];
++
++int
++mondrian_pmic_temp_mc(unsigned int sid)
++{
++	if (sid >= sizeof(mondrian_pmic_mc) / sizeof(mondrian_pmic_mc[0]) ||
++	    mondrian_pmic_mc[sid] == 0) {
++		return -1;
++	}
++	return mondrian_pmic_mc[sid];
++}
++
++static void
++mondrian_pmic_sample(void)
++{
++	static const unsigned int sids[] = { 1, 3, 4 };
++	unsigned int i;
++
++	for (i = 0; i < sizeof(sids) / sizeof(sids[0]); i++) {
++		int mv = mondrian_spmi_die_mv(sids[i]);
++
++		if (mv >= 300 && mv <= 1200) {
++			int mc = mv * 500 - 273150;
++
++			if (mc > -40000 && mc < 150000) {
++				mondrian_pmic_mc[sids[i]] = mc;
++			}
++		}
++	}
++}
++
++/*
+  * The charger's side of the USB divider. The pair span is wide because the
+  * same conversion is 5 V, 0 V or 20 V depending on which channel the pmic
+  * answered with; the thread applies the 4.3 / 4.0 V hysteresis.
+@@ -743,6 +781,8 @@
+ 			printf("MONDRIAN BATT: vbus %d mV, external %d\n",
+ 			    vbus, external);
+ 		}
++		/* The three PMIC die temperatures the HID zones publish. */
++		mondrian_pmic_sample();
+ 		mv = mondrian_spmi_battery_mv();
+ 		if (mv < 1) {
+ 			continue;
+diff --git a/iokit/Kernel/arm/hid/MondrianHID.cpp b/iokit/Kernel/arm/hid/MondrianHID.cpp
+--- a/iokit/Kernel/arm/hid/MondrianHID.cpp
++++ b/iokit/Kernel/arm/hid/MondrianHID.cpp
+@@ -20,6 +20,12 @@
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOTimerEventSource.h>
+ #include <libkern/c++/OSArray.h>
++#include <libkern/c++/OSCollectionIterator.h>
++#include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSString.h>
++#include <libkern/c++/OSSymbol.h>
++#include <kern/task.h>
++#include <sys/proc.h>
+ #include <pexpert/pexpert.h>
+ 
+ #include "IOHIDEventService.h"
+@@ -402,39 +408,250 @@
+ OSDefineMetaClassAndStructors(MondrianHIDTouch, IOHIDEventService);
+ 
+ 
+-extern "C" int mondrian_tsens_hottest_mc(void);
++extern "C" int mondrian_tsens_mc(unsigned int block, unsigned int sensor);
++extern "C" int mondrian_pmic_temp_mc(unsigned int sid);
+ 
+-/* Hardware-backed sensor: the SoC's own TSENS, published as a temperature
+- * event so sensd/UIKit see a real sensor instead of a fabricated value. */
+-class MondrianHIDSensors : public IOHIDEventService {
++/*
++ * The SoC's thermal zones, one IOHIDEventService each.
++ *
++ * iOS's thermalmonitord follows a HID temperature service per sensor and its
++ * pressure loop only runs while the services it subscribed to keep reporting,
++ * so one service with one value (0514) is a reading, not a sensor set. This
++ * board has 32 TSENS sensors and three PMIC die thermometers, and all 35 are
++ * published here: block 0 carries the two CPU clusters and the GPU, block 1
++ * cpu-0, DDR, modem and camera (the map is in docs/MONDIAN_POWER.md), and the
++ * PMICs answer on SID 1, 3 and 4. SID 0 is left out on purpose: its own die
++ * channel reads about 155 mV high, 113 C on a phone the vendor puts at 34 C.
++ *
++ * One 500 ms timer on the HID work loop samples the whole set and dispatches
++ * one event per zone: 35 timers would wake the CPU 35 times for one sweep. The
++ * PMIC values come from mondrian_battery_thread, which owns the VADC, so this
++ * path never races the battery thread for the converter.
++ */
++#define MONDRIAN_HID_TSENS_ZONES	32
++#define MONDRIAN_HID_PMIC_ZONES		3
++#define MONDRIAN_HID_TEMP_ZONES		(MONDRIAN_HID_TSENS_ZONES + \
++					    MONDRIAN_HID_PMIC_ZONES)
++#define MONDRIAN_HID_TEMP_MS		500
++
++/* thermal-sensors = <&tsens0 N> in the vendor tree. Sensor 0 of both blocks
++ * has no zone in that tree, so those two are named after their block. */
++static const char *const kMondrianTSENSZone[2][16] = {
++	{
++		"tsens0-0", "cpuss-0", "cpuss-1", "cpuss-2",
++		"cpuss-3", "cpu-1-0", "cpu-1-1", "cpu-1-2",
++		"cpu-1-3", "cpu-1-4", "cpu-1-5", "cpu-1-6",
++		"cpu-1-7", "cpu-1-8", "gpuss-0", "gpuss-1",
++	}, {
++		"tsens1-0", "cpu-0-0", "cpu-0-1", "cpu-0-2",
++		"cpu-0-3", "tsens1-5", "tsens1-6", "tsens1-7",
++		"tsens1-8", "ddr", "mdmss-0", "mdmss-1",
++		"mdmss-2", "mdmss-3", "camera-0", "camera-1",
++	},
++};
++
++static const unsigned int kMondrianPMICSid[MONDRIAN_HID_PMIC_ZONES] = {
++	1, 3, 4			/* pm8350, pm8350b, pmr735a */
++};
++static const char *const kMondrianPMICZone[MONDRIAN_HID_PMIC_ZONES] = {
++	"pm8350", "pm8350b", "pmr735a"
++};
++
++/* A zone: a temperature service with its own identity and its own event. */
++class MondrianHIDTempZone : public IOHIDEventService {
++	OSDeclareDefaultStructors(MondrianHIDTempZone);
++public:
++	bool                initZone(unsigned int index, const char *zone);
++	void                publish(int mc);
++	virtual bool        start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn    newUserClient(task_t owningTask, void *securityID,
++	    UInt32 type, OSDictionary *properties,
++	    IOUserClient **handler) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn    setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++protected:
++	virtual UInt32      getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Sensor; }
++	virtual UInt32      getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Snsr_Environmental_Temperature; }
++	virtual UInt32      getProductID() APPLE_KEXT_OVERRIDE { return fProduct; }
++	virtual OSString *  getProduct() APPLE_KEXT_OVERRIDE;
++private:
++	const char *        fZone;
++	UInt32              fProduct;
++	int                 fLast;
++	bool                fLogged;
++	bool                fAsked;
++};
++OSDefineMetaClassAndStructors(MondrianHIDTempZone, IOHIDEventService);
++
++bool
++MondrianHIDTempZone::initZone(unsigned int index, const char *zone)
++{
++	if (!init()) {
++		return false;
++	}
++	fZone = zone;
++	fProduct = 0x200u + index;
++	fLast = -1;
++	fLogged = false;
++	fAsked = false;
++	setName(zone);
++	return true;
++}
++
++OSString *
++MondrianHIDTempZone::getProduct()
++{
++	return OSString::withCString(fZone);
++}
++
++bool
++MondrianHIDTempZone::start(IOService *provider)
++{
++	if (!IOHIDEventService::start(provider)) {
++		return false;
++	}
++	/* Two events a second: 2 KB holds about fifteen seconds of them. */
++	setProperty("QueueSize", (unsigned long long)2048, 32);
++	registerService();
++	return true;
++}
++
++IOReturn
++MondrianHIDTempZone::newUserClient(task_t owningTask, void *securityID,
++    UInt32 type, OSDictionary *properties, IOUserClient **handler)
++{
++	char name[64];
++	int pid = task_pid(owningTask);
++
++	name[0] = '\0';
++	proc_name(pid, name, sizeof(name));
++	IOLog("MONDRIAN HID: %s client type 0x%x by %s(%d)\n", getName(),
++	    (unsigned)type, name, pid);
++	return IOHIDEventService::newUserClient(owningTask, securityID, type,
++	    properties, handler);
++}
++
++IOReturn
++MondrianHIDTempZone::setProperties(OSObject *properties)
++{
++	OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
++
++	if (!fAsked && dict != NULL) {
++		OSCollectionIterator *it =
++		    OSCollectionIterator::withCollection(dict);
++
++		fAsked = true;
++		IOLog("MONDRIAN HID: %s settings %u keys\n", getName(),
++		    dict->getCount());
++		if (it != NULL) {
++			OSSymbol *key;
++			while ((key = (OSSymbol *)it->getNextObject()) != NULL) {
++				OSNumber *num = OSDynamicCast(OSNumber,
++				    dict->getObject(key));
++
++				if (num != NULL) {
++					IOLog("MONDRIAN HID: %s   %s %llu\n",
++					    getName(), key->getCStringNoCopy(),
++					    num->unsigned64BitValue());
++				}
++			}
++			it->release();
++		}
++	}
++	return IOHIDEventService::setProperties(properties);
++}
++
++void
++MondrianHIDTempZone::publish(int mc)
++{
++	IOHIDEvent *event;
++	IOFixed level;
++
++	/*
++	 * A failed conversion is not a reason to go silent: repeat the last
++	 * value so the client keeps seeing the zone tick.
++	 */
++	if (mc < 0) {
++		mc = fLast;
++	}
++	if (mc < 0) {
++		return;
++	}
++	fLast = mc;
++	level = (IOFixed)(((int64_t)mc * 65536) / 1000);
++	event = IOHIDEvent::temperatureEvent(mach_absolute_time(), level);
++	if (event != NULL) {
++		dispatchEvent(event);
++		event->release();
++	}
++	if (!fLogged) {
++		fLogged = true;
++		IOLog("MONDRIAN HID: zone %s %d.%d C\n", getName(), mc / 1000,
++		    (mc % 1000) / 100);
++	}
++}
++
++/* One timer for every zone; the zones hold only their last value. */
++class MondrianHIDSensors : public IOService {
+ 	OSDeclareDefaultStructors(MondrianHIDSensors);
+ public:
+ 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ private:
+ 	static void sampleFired(OSObject *owner, IOTimerEventSource *sender);
++	MondrianHIDTempZone *fZone[MONDRIAN_HID_TEMP_ZONES];
+ 	IOTimerEventSource *fSample;
+ 	UInt32 fSamples;
+-protected:
+-	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Sensor; }
+-	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Snsr_Environmental_Temperature; }
+-	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 3; }
++	UInt32 fInterval;
+ };
+-OSDefineMetaClassAndStructors(MondrianHIDSensors, IOHIDEventService);
++OSDefineMetaClassAndStructors(MondrianHIDSensors, IOService);
+ 
+ bool
+ MondrianHIDSensors::start(IOService *provider)
+ {
+-	if (!IOHIDEventService::start(provider)) {
++	IOWorkLoop *wl;
++	UInt32 ms = MONDRIAN_HID_TEMP_MS;
++	unsigned int i;
++
++	if (!IOService::start(provider)) {
+ 		return false;
+ 	}
++	bzero(fZone, sizeof(fZone));
++	fSamples = 0;
++	for (i = 0; i < MONDRIAN_HID_TEMP_ZONES; i++) {
++		const char *zone;
++		MondrianHIDTempZone *s;
++
++		if (i < MONDRIAN_HID_TSENS_ZONES) {
++			zone = kMondrianTSENSZone[i / 16u][i % 16u];
++		} else {
++			zone = kMondrianPMICZone[i - MONDRIAN_HID_TSENS_ZONES];
++		}
++		s = OSTypeAlloc(MondrianHIDTempZone);
++		if (s == NULL || !s->initZone(i, zone) || !s->attach(provider) ||
++		    !s->start(provider)) {
++			IOLog("MONDRIAN HID: zone %s failed\n", zone);
++			continue;
++		}
++		s->registerService();
++		fZone[i] = s;	/* creation reference: never torn down */
++	}
++	if (PE_parse_boot_argn("mondrianhidtemp", &ms, sizeof(ms))) {
++		IOLog("MONDRIAN HID: temperature interval %u ms\n", ms);
++	}
++	if (ms != 0 && (ms < 100 || ms > 60000)) {
++		ms = MONDRIAN_HID_TEMP_MS;
++	}
++	fInterval = ms;
+ 	fSample = IOTimerEventSource::timerEventSource(this,
+ 	    &MondrianHIDSensors::sampleFired);
+-	if (fSample != NULL &&
+-	    _hidWorkLoop->addEventSource(fSample) == kIOReturnSuccess) {
+-		fSample->setTimeoutMS(5000);
++	wl = getWorkLoop();
++	if (fSample != NULL && wl != NULL && ms != 0 &&
++	    wl->addEventSource(fSample) == kIOReturnSuccess) {
++		fSample->setTimeoutMS(ms);
+ 	}
+ 	registerService();
+-	IOLog("MONDRIAN HID: temperature sensor registered\n");
++	IOLog("MONDRIAN HID: %u temperature zones (%d tsens, %d pmic)\n",
++	    (unsigned)MONDRIAN_HID_TEMP_ZONES, MONDRIAN_HID_TSENS_ZONES,
++	    MONDRIAN_HID_PMIC_ZONES);
+ 	return true;
+ }
+ 
+@@ -442,21 +659,37 @@
+ MondrianHIDSensors::sampleFired(OSObject *owner, IOTimerEventSource *sender)
+ {
+ 	MondrianHIDSensors *self = (MondrianHIDSensors *)owner;
+-	int mc = mondrian_tsens_hottest_mc();
+-	IOFixed level = (IOFixed)(((int64_t)mc * 65536) / 1000);
+-	IOHIDEvent *event = IOHIDEvent::temperatureEvent(
+-	    mach_absolute_time(), level);
++	unsigned int b, n, i;
++	int mc, hottest = -1;
+ 
+-	(void)sender;
+-	if (event != NULL) {
+-		self->dispatchEvent(event);
+-		event->release();
++	for (b = 0; b < 2; b++) {
++		for (n = 0; n < 16; n++) {
++			i = b * 16u + n;
++			mc = mondrian_tsens_mc(b, n);
++			if (mc > hottest) {
++				hottest = mc;
++			}
++			if (self->fZone[i] != NULL) {
++				self->fZone[i]->publish(mc);
++			}
++		}
++	}
++	/*
++	 * The PMIC channels are converted by the battery thread every 2 s;
++	 * republishing one at the timer's rate is what keeps the zone ticking.
++	 */
++	for (i = 0; i < MONDRIAN_HID_PMIC_ZONES; i++) {
++		if (self->fZone[MONDRIAN_HID_TSENS_ZONES + i] != NULL) {
++			self->fZone[MONDRIAN_HID_TSENS_ZONES + i]->publish(
++			    mondrian_pmic_temp_mc(kMondrianPMICSid[i]));
++		}
+ 	}
+-	if (self->fSamples++ < 3 || (self->fSamples % 60) == 0) {
+-		IOLog("MONDRIAN HID: temperature %d mC (%u samples)\n", mc,
+-		    self->fSamples);
++	if (self->fSamples < 2 || (self->fSamples % 120u) == 0) {
++		IOLog("MONDRIAN HID: hottest %d.%d C after %u samples\n",
++		    hottest / 1000, (hottest % 1000) / 100, self->fSamples);
+ 	}
+-	self->fSample->setTimeoutMS(5000);
++	self->fSamples++;
++	sender->setTimeoutMS(self->fInterval);
+ }
+ static MondrianHIDButtons *gSweetButtons;
+ static MondrianHIDTouch *gSweetTouch;
