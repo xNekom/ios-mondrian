@@ -1,0 +1,174 @@
+# 0588 - a camera bring-up probe: rails, MCLK2, reset and the chip id
+#
+# The wide OV64B40 sits on CCI0 (SCCB 0x10) behind three fixed GPIO
+# regulators (TLMM 2, 70 and 97), MCLK2 (camcc-sm8450: RCG 0x15038, CFG
+# 0x1503c, branch 0x15050 bit 0 at 0xade0000) and a reset pad (TLMM
+# 126). CCI0 itself is TCXO-clocked and its bus is bit-banged on TLMM
+# 110/111, the pads cci0_active names, so the probe needs no CCI
+# controller driver: it powers the rails, clocks MCLK at 19.2 MHz,
+# pulses reset and reads register 0x300a, expecting 0x5664.
+# Runs only with mondriancam=1.
+#
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2211,7 +2211,137 @@
+ 	mondrian_log_flush_now();
+ }
+ 
++
++/*
++ * Camera bring-up probe: sensor0, the wide OV64B40 (SCCB 0x10 / 0x20), on
++ * CCI0. Every number is from the live device tree or the mainline
++ * camcc-sm8450 driver, not guessed:
++ *
++ *  - the rails are fixed GPIO regulators: camera_wide_dvdd_ldo (TLMM 2),
++ *    gpio-regulator@5 for cam_vana (TLMM 70) and gpio-regulator@7 for
++ *    cam_v_custom1 (TLMM 97), all enable-active-high;
++ *  - MCLK2 is cam_cc_mclk2_clk_src (RCG at 0x15038, CFG at 0x1503c) and its
++ *    branch cam_cc_mclk2_clk (0x15050 bit 0) in CAMCC at 0xade0000; the
++ *    19.2 MHz entry is the TCXO parent (0) with divider 1;
++ *  - the reset pad is TLMM 126 and CCI0's bus is TLMM 110 (SDA) / 111 (SCL),
++ *    from cci0_active's pins "gpio110"/"gpio111";
++ *  - the chip id is register 0x300a of the OV64B40 (expected 0x5664).
++ */
++#define CAMCC_BASE		0x0ade0000UL
++#define CAMCC_MCLK2_CMD_RCGR	0x15038
++#define CAMCC_MCLK2_CFG_RCGR	0x1503c
++#define CAMCC_MCLK2_ENABLE	0x15050
++#define CAM_GPIO_VDIG		2
++#define CAM_GPIO_VANA		70
++#define CAM_GPIO_CUSTOM1	97
++#define CAM_GPIO_RESET		126
++#define CAM_GPIO_SDA		110
++#define CAM_GPIO_SCL		111
++#define CAM_SCCB_ADDR		0x10
++#define CAM_CHIP_ID_REG		0x300a
++
++static vm_offset_t
++cam_page(unsigned pin)
++{
++	return ml_io_map(AUDIO_TLMM_BASE + (vm_offset_t)pin * 0x1000, 0x1000);
++}
++
++/* A fixed-regulator enable or a reset line: push-pull output. */
++static void
++cam_drive(vm_offset_t page, int level)
++{
++	if (page == 0) {
++		return;
++	}
++	mondrian_tlmm_write(page, AUDIO_TLMM_IN_OUT, level ? 2u : 0u);
++	mondrian_tlmm_write(page, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(AUDIO_TLMM_FUNC_GPIO, AUDIO_TLMM_PULL_NONE,
++	    AUDIO_TLMM_DRIVE_2MA, 1));
++}
++
++/* SCCB is I2C with a 16-bit register address; 0 on ACK, EIO on NACK. */
++static int
++cam_sccb_read(struct audio_pins *p, uint8_t addr, uint16_t reg, uint16_t *out)
++{
++	uint8_t hi = 0, lo = 0;
++
++	if (audio_i2c_start(p) != 0) {
++		return EIO;
++	}
++	if (audio_i2c_put(p, (uint8_t)(addr << 1)) != 0 ||
++	    audio_i2c_put(p, (uint8_t)(reg >> 8)) != 0 ||
++	    audio_i2c_put(p, (uint8_t)(reg & 0xff)) != 0 ||
++	    audio_i2c_repeated_start(p) != 0 ||
++	    audio_i2c_put(p, (uint8_t)((addr << 1) | 1)) != 0 ||
++	    audio_i2c_read_byte(p, &hi, 1) != 0 ||
++	    audio_i2c_read_byte(p, &lo, 0) != 0) {
++		(void)audio_i2c_stop(p);
++		return EIO;
++	}
++	(void)audio_i2c_stop(p);
++	*out = (uint16_t)((hi << 8) | lo);
++	return 0;
++}
++
++void
++mondrian_camera_probe(void)
++{
++	struct audio_pins p;
++	vm_offset_t camcc, vdig, vana, c1, rst;
++	uint16_t id = 0;
++	uint32_t reg;
++	int rc;
++
++	memset(&p, 0, sizeof p);
++	camcc = ml_io_map(CAMCC_BASE, 0x2000);
++	if (camcc == 0) {
++		audio_log("camera: no CAMCC window");
++		return;
++	}
++	/* MCLK2 = TCXO (parent 0) / 1: 19.2 MHz, root on then branch on. */
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 0x1;
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR) = 0x0;
++	delay(1000);
++	reg = *(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE);
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE) = reg | 1u;
++	delay(5000);
++	audio_log("camera: mclk2 cmd 0x%x cfg 0x%x en 0x%x -> 0x%x",
++	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR),
++	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR), reg,
++	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE));
++
++	vdig = cam_page(CAM_GPIO_VDIG);
++	vana = cam_page(CAM_GPIO_VANA);
++	c1 = cam_page(CAM_GPIO_CUSTOM1);
++	rst = cam_page(CAM_GPIO_RESET);
++	cam_drive(vdig, 1);
++	cam_drive(vana, 1);
++	cam_drive(c1, 1);
++	delay(5000);
++	cam_drive(rst, 0);
++	delay(5000);
++	cam_drive(rst, 1);
++	delay(10000);
++
++	p.sda = cam_page(CAM_GPIO_SDA);
++	p.scl = cam_page(CAM_GPIO_SCL);
++	audio_pin_release(p.sda);
++	audio_pin_release(p.scl);
++	delay(1000);
++
++	rc = cam_sccb_read(&p, CAM_SCCB_ADDR, CAM_CHIP_ID_REG, &id);
++	audio_log("camera: sensor0 id 0x%04x rc %d (OV64B40 expects 0x5664)",
++	    id, rc);
++	mondrian_log_flush_now();
++}
++
++
+ #else /* !MONDRIAN */
++void
++mondrian_camera_probe(void)
++{
++}
++
+ int
+ mondrian_audio_soft_start(void)
+ {
+diff --git a/bsd/dev/mondrian_ufs.c b/bsd/dev/mondrian_ufs.c
+--- a/bsd/dev/mondrian_ufs.c
++++ b/bsd/dev/mondrian_ufs.c
+@@ -2609,6 +2609,18 @@
+ 		extern void mondrian_touch_probe(void);
+ 		extern void mondrian_usb_probe(void);
+ 		extern void mondrian_audio_probe_start(void);
++
++		/*
++		 * Camera bring-up (`mondriancam=1`): the rails, MCLK2, the reset
++		 * pulse and one SCCB chip-id read (docs/ANDROID_CAPTURE.md).
++		 */
++		extern void mondrian_camera_probe(void);
++		uint32_t cam = 0;
++
++		if (PE_parse_boot_argn("mondriancam", &cam, sizeof(cam)) &&
++		    cam != 0) {
++			mondrian_camera_probe();
++		}
+ 		extern void mondrian_adsp_premap(void);
+ 		extern void mondrian_adsp_start(void);
+ 		extern void mondrian_venus_start(void);
