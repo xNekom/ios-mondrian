@@ -1,0 +1,78 @@
+xnu 0594: the haptic audio service backboardd looks up by name
+
+iOS 16's feedback generators run on this port: UIDevice answers
+_feedbackSupportLevel = 2, the three generator classes exist and their calls
+return (measured 2026-12-11 by tools/mondrian-haptic-feedback.c, run inside the
+firmware). The haptic itself is rendered by an audio driver the system looks up
+as `AppleSPUHapticsAudioDriver` -- backboardd registers exactly that
+IONameMatch, and this port publishes nothing of the name, so the calls end
+nowhere and /dev/mondrian-haptic is never opened.
+
+This publishes a service of that name under AppleCLCD. It is deliberately bare:
+the question it answers is whether the runtime only needs the name in the
+registry or a real IOAudio2 engine behind it. If the generators then reach
+/dev/mondrian-haptic, the engine can grow into this service; if nothing
+changes, the next step is an IOAudio2 device, not a registry entry.
+
+`mondrianhaptaudio=0` leaves the service out for a boot that needs to rule it
+out.
+
+diff --git a/iokit/Kernel/arm/MondrianPower.cpp b/iokit/Kernel/arm/MondrianPower.cpp
+index 6cd8be1..bcba998 100644
+--- a/iokit/Kernel/arm/MondrianPower.cpp
++++ b/iokit/Kernel/arm/MondrianPower.cpp
+@@ -334,6 +334,7 @@ mondrian_battery_publish(unsigned int mv, int external, int charging)
+ {
+ 	static MondrianPowerSource *ps;
+ 	static bool haptics_tried;
++	static bool haptic_audio_tried;
+ 	IOService *provider;
+ 	const char *name;
+ 
+@@ -389,6 +390,46 @@ mondrian_battery_publish(unsigned int mv, int external, int charging)
+ 			}
+ 		}
+ 	}
++
++	/*
++	 * The service backboardd watches for by name. iOS 16's feedback
++	 * generators run (UIDevice answers _feedbackSupportLevel = 2) and their
++	 * haptics are rendered by an audio driver the system looks up as
++	 * `AppleSPUHapticsAudioDriver`; this port has no such driver, so the
++	 * calls end nowhere (measured 2026-12-11: the generators fire and
++	 * /dev/mondrian-haptic is never opened). Publishing the name is the
++	 * cheapest way to find out whether the runtime only needs it in the
++	 * registry or really needs an IOAudio2 engine behind it.
++	 *
++	 * `mondrianhaptaudio=0` leaves it out for a boot that needs to rule it
++	 * out.
++	 */
++	if (!haptic_audio_tried) {
++		int on = 1;
++
++		if (PE_parse_boot_argn("mondrianhaptaudio", &on, sizeof(on)) && on == 0) {
++			haptic_audio_tried = true;
++		} else {
++			provider = mondrian_fb_service();
++			if (provider != NULL) {
++				IOService *ha = OSTypeAlloc(IOService);
++
++				haptic_audio_tried = true;
++				if (ha != NULL && ha->init()) {
++					ha->setName("AppleSPUHapticsAudioDriver");
++					if (ha->attach(provider)) {
++						ha->registerService();
++						name = provider->getName();
++						IOLog("MONDRIAN HAPT: AppleSPUHapticsAudioDriver published under %s\n",
++						    name != NULL ? name : "?");
++					} else {
++						ha->release();
++						IOLog("MONDRIAN HAPT: haptic audio service could not attach\n");
++					}
++				}
++			}
++		}
++	}
+ 	ps->updateState(mv, external != 0, charging != 0);
+ }
+ 

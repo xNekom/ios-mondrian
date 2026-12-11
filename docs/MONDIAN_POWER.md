@@ -513,6 +513,26 @@ open, and what is missing is the system's haptic *audio driver*. `0594`
 publishes a bare service named `AppleSPUHapticsAudioDriver` to settle whether
 the registry name is enough or a real IOAudio2 engine has to sit behind it.
 
+**The bare name is not enough, and the UI bridge closes the software half
+(measured 2026-12-11).** With `0594` booted, the ring reads
+`MONDRIAN HAPT: AppleSPUHapticsAudioDriver published under AppleCLCD` and the
+same feedback probe still leaves the node closed, so the runtime wants an engine
+behind the name, not the name. With `mondrianhaptic=1` on the command line the
+same probe does reach the kernel:
+`MONDRIAN HAPTIC: generators bridged in mondrian-haptic-feedback-*` ->
+`actuator node opened` -> `actuator 96 frames -> 2 ms amp 0x3f, click` ->
+`tap 1`, `tap 2`, `tap 3` for the impact, selection and notification
+generators. The chain iOS generator -> bridge -> `/dev/mondrian-haptic` -> the
+PM8350B click path works, and note what this settles: `_feedbackSupportLevel`
+already answers **2** without the bridge, so the level never was the gate; the
+bridge is what catches the calls.
+
+The bridge costs 17 bytes of command line and the line plus the 24-byte time
+stamp is already at 607, so making it the default means dropping
+`mondrianautolock=86400` and `keepsyms=1` (582 + 24 = 606 bytes); the
+deployment line already drops the first. Whether the LRA moves is the separate
+SWR/DSP question above, and that boot carried `adspnograph=1`.
+
 Android keeps its own copy of that idea: `/vendor/etc/vibrator/effect_*.bin` are
 the predefined effects as short amplitude waveforms (243-681 bytes, 8-bit
 values climbing like an envelope), played sample by sample by the vibrator HAL.

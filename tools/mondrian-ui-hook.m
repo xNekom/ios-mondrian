@@ -20918,13 +20918,15 @@ mondrian_audio_client(void *unused)
  * (`/dev/mondrian-haptic`, patch 0511) opens only when the HAL's Actuator
  * device streams a frame, and no UIKit client was seen opening it, while
  * `ButtonResolver`'s `BRInterfaceAOP` decides in userland whether a haptic is
- * played at all (`docs/REFERENCE_FINDINGS.md`, "Haptics"). UIKit itself asks
- * `-[UIDevice _feedbackSupportLevel]`, and this port's answer is 0, so every
- * `prepare`/`impactOccurred` returns without a request. This bridge gives the
- * generators an answer and a sink: the level says 2 and every entry point
- * writes one short burst to the actuator node, whose close plays the vendor's
- * PTN click (0579). `mondrianhaptic=1` is the switch, because a generator
- * swizzle in every process is not something a boot should do by default.
+ * played at all (`docs/REFERENCE_FINDINGS.md`, "Haptics"). UIKit asks
+ * `-[UIDevice _feedbackSupportLevel]` and this port's own answer is **2**
+ * (measured 2026-12-11 with tools/mondrian-haptic-feedback.c), so the
+ * generators do run and their calls then go nowhere: the level is not the
+ * gate. What the bridge adds is the sink and the catch -- it keeps the level at
+ * 2 and every entry point writes one short burst to the actuator node, whose
+ * close plays the vendor's PTN click (0579). `mondrianhaptic=1` is the switch,
+ * because a generator swizzle in every process is not something a boot should
+ * do by default.
  */
 static unsigned int mondrian_haptic_count;
 static int mondrian_haptic_logged;
