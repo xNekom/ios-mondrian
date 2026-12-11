@@ -461,6 +461,22 @@ flag at 0x0c brackets the LRA. Measured 2026-11-26 with amplitudes 0x10 to
 HAP520 branch first triggers the PBS ISC event (250 mA), this port cannot
 trigger PBS events yet, and the default SC threshold is unmeasured.
 
+**The iDroid port shows the userland half of haptics (`tiann/iDroid`, GPL-3.0).**
+Its architecture doc and PR #448: iOS synthesizes haptics as a **waveform** and
+plays it on an audio device whose UID is `Actuator`, which its speaker HAL also
+publishes; the driver opens `/dev/idroid-haptic` while iOS runs that device, the
+host finds the taps and vibrations in the waveform (`HapticDetector`) and plays
+them on the phone's motor with Android's vibrator, using OPPO's linear-motor
+effects or RichTap for taps. The trigger is explicit: **iOS's haptic server
+starts only once `AHSFirmwareReadyNotifier` is in the IOKit registry**
+(`add_haptics` in their `kernel/iokit.cpp`). Our port already publishes an
+`Actuator` device in CoreAudio, so the shape to copy is: register
+`AHSFirmwareReadyNotifier`, let iOS render its haptics into the `Actuator`
+device as PCM, and feed that stream to the PM8350B's pattern engine (or its
+direct-path amplitude) instead of trying to make iOS drive the SWR slave. That
+turns haptics into an audio sink with a known waveform, which is the same shape
+our `mondrian_haptics.c` already knows how to play.
+
 `0579` makes the cdev's close play the vendor's PTN click
 (`mondrian_haptics_click_quick`, the same drive without the two-second boost
 tail) instead of the direct-play tone: measured 2026-11-25, two 2 s tones at
