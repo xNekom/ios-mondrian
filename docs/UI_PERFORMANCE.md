@@ -3161,6 +3161,9 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    The GLES line is 605 bytes: the board's line with `mondrianmetalui=1`, `mondrianaudioprobe=2`,
    `mondrianautolock=86400` and `mondrianbt=1` dropped and `mondrian_gpu_hook=1 mondrianfb_fps=1`
    added; the 607-byte ceiling is why four tokens go, and audio loses its boot probe with them.
+   **It is the default since 2026-12-11**: the board line now carries `mondrian_gpu_hook=1` in place
+   of `mondrianmetalui=1`, and a ring-driven run (twelve 300 ms page swipes, `mondrianfb_fps=1`)
+   reproduced fps 92-115, peak 115, `copy avg 3.7-5.1 ms`, `gpuwait 2.1-3.5 ms`.
 
 8. **The panel is a single buffer, so the copy races the scanout (read 2026-12-11).**
    `MondrianFramebuffer` never allocates a frame: `fPhys = video.v_baseAddr` and

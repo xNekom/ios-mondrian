@@ -395,7 +395,13 @@ MONDRIAN = Board(
              # 3342 = 3334 + 0x8: the poster extensions get the injector and,
              # when the file is in /private/var/vm, this port's Metal. They are
              # the only way to learn whether WallpaperKit renders through it.
-             'mondrian_ui_hook=3358 mondrianmetalui=1 mondriankeepawake=1 '
+             # `mondrian_gpu_hook=1` puts the window server (backboardd) on the
+             # Mesa GLES injector instead of this port's Metal. Measured
+             # 2026-12-11 with ring-driven page swipes and `mondrianfb_fps=1`:
+             # fps 92-115 (peak 115), against 53 for the Metal product, so it is
+             # the default. `mondrianmetalui=1` in its place selects the Metal
+             # path (docs/UI_PERFORMANCE.md item 7).
+             'mondrian_ui_hook=3358 mondrian_gpu_hook=1 mondriankeepawake=1 '
              # `mondrianmetalca=1` names this port's CoreAnimation plug-in
              # bundle (MondrianMetal.bundle, 0567/0571) in IOAcceleratorES'
              # `MetalPluginClassName`. Measured 2026-12-05: QuartzCore reads it,
