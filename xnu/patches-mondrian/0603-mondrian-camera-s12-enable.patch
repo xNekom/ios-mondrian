@@ -1,0 +1,70 @@
+xnu 0603: a VRM needs enable and mode, not just millivolts
+
+Measured with 0602 in: `smpb12 0x40100 -> 1255 mV` reaches the RSC and the
+sensor still NACKs (`sensor0 id 0x0000 rc 5`).
+
+`drivers/regulator/qcom-rpmh-regulator.c` says why: a VRM resource is three
+registers off the cmd-db address -- 0x0 voltage (millivolts), 0x4 enable, 0x8
+mode -- and the driver sends each as its own TCS command. 0602 wrote only the
+voltage word, so the SMPS was left disabled and the wide sensor's DVDD LDO still
+had no input. 0603 votes 1255 mV, then enable 1, then PMIC5 SMPS mode AUTO (6),
+one command per register, and logs each failure separately.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 50e54be..805f76a 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2387,25 +2387,46 @@ cam_s12_vote(void)
+ {
+ 	static const char *ids[] = { "pm8350_s12", "s12", "smpb12" };
+ 	const char *id = NULL;
+-	uint32_t addr = 0, mv = 1255;
++	uint32_t base = 0, addr, data;
+ 	unsigned k;
+ 
+ 	for (k = 0; k < sizeof(ids) / sizeof(ids[0]); k++) {
+-		addr = mondrian_cmd_db_addr(ids[k]);
+-		if (addr != 0) {
++		base = mondrian_cmd_db_addr(ids[k]);
++		if (base != 0) {
+ 			id = ids[k];
+ 			break;
+ 		}
+ 	}
+-	if (addr == 0) {
++	if (base == 0) {
+ 		audio_log("camera: no S12 resource in the cmd-db");
+ 		return ENOENT;
+ 	}
+-	if (mondrian_rpmh_write_batch(&addr, &mv, 1) != 0) {
+-		audio_log("camera: S12 vote failed");
++	/*
++	 * qcom-rpmh-regulator.c: a VRM resource is three registers off the
++	 * cmd-db address -- 0x0 voltage in millivolts, 0x4 enable, 0x8 mode
++	 * (PMIC5 SMPS: RET 3, PFM 4, AUTO 6, PWM 7). The driver sends each
++	 * one as its own TCS command, so this does too. 0602 wrote only the
++	 * voltage, so the rail was never enabled.
++	 */
++	addr = base + 0x0;
++	data = 1255;
++	if (mondrian_rpmh_write_batch(&addr, &data, 1) != 0) {
++		audio_log("camera: S12 voltage vote failed");
++		return EIO;
++	}
++	addr = base + 0x4;
++	data = 1;
++	if (mondrian_rpmh_write_batch(&addr, &data, 1) != 0) {
++		audio_log("camera: S12 enable vote failed");
++		return EIO;
++	}
++	addr = base + 0x8;
++	data = 6;
++	if (mondrian_rpmh_write_batch(&addr, &data, 1) != 0) {
++		audio_log("camera: S12 mode vote failed");
+ 		return EIO;
+ 	}
+-	audio_log("camera: %s 0x%x -> %u mV", id, addr, mv);
++	audio_log("camera: %s 0x%x volt+en+mode(6) done", id, base);
+ 	return 0;
+ }
+ 
