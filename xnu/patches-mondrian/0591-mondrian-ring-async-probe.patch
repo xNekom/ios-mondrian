@@ -1,0 +1,91 @@
+# 0591 - a wedging probe runs on its own thread, not on the listener
+#
+# The control channel has one listener and it ran each handler in line.
+# The camera probe first CAMCC access stalls the interconnect for good,
+# so the listener never returned and every later command (pos, dump,
+# amp) went unanswered while the kernel stayed alive (measured
+# 2026-12-11). ud_run_async() runs such a probe on a kernel thread of
+# its own; a wedge then loses one thread and the channel keeps serving.
+#
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2986,6 +2986,56 @@
+ 	printf("MONDR USB: %s", out);
+ }
+ 
++/*
++ * A command that can wedge must not take the control channel with it. The
++ * listener runs one handler at a time, and a stalled MMIO access never returns
++ * (measured 2026-12-11: the camera probe's first CAMCC access left the kernel
++ * alive with every later command unanswered). Dangerous probes run on their own
++ * kernel thread through ud_run_async(): if one wedges, only that thread is
++ * lost, and the listener keeps answering.
++ */
++static void (*ud_async_fn)(void);
++static volatile int ud_async_busy;
++
++static void
++ud_async_thread(void *arg __unused, wait_result_t wr __unused)
++{
++	void (*fn)(void) = ud_async_fn;
++
++	if (fn != NULL) {
++		fn();
++	}
++	ud_async_fn = NULL;
++	__atomic_store_n(&ud_async_busy, 0, __ATOMIC_RELEASE);
++	/* A kernel thread must not return; park it after the job. */
++	for (;;) {
++		(void)thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++static int
++ud_run_async(void (*fn)(void))
++{
++	thread_t thread;
++	int expected = 0;
++
++	if (__atomic_load_n(&ud_async_busy, __ATOMIC_ACQUIRE) != 0) {
++		return EBUSY;
++	}
++	if (!__atomic_compare_exchange_n(&ud_async_busy, &expected, 1, 0,
++	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		return EBUSY;
++	}
++	ud_async_fn = fn;
++	if (kernel_thread_start(ud_async_thread, NULL, &thread) != KERN_SUCCESS) {
++		ud_async_fn = NULL;
++		__atomic_store_n(&ud_async_busy, 0, __ATOMIC_RELEASE);
++		return ENOMEM;
++	}
++	thread_deallocate(thread);
++	return 0;
++}
++
+ static void
+ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+ {
+@@ -3214,14 +3264,16 @@
+ 				ud_cmd_gpuperf(so, peer, cmd);
+ 			} else if (strcmp(cmd, "camera") == 0) {
+ 				/*
+-				 * The camera bring-up probe on demand (0588), so a clock or
+-				 * bus that wedges takes the command thread with it instead of
+-				 * the whole boot (measured 2026-12-11).
++				 * On its own thread: the first CAMCC access stalls the
++				 * interconnect, and in line it took every later command
++				 * with it (measured 2026-12-11).
+ 				 */
+ 				extern void mondrian_camera_probe(void);
++				int rc = ud_run_async(mondrian_camera_probe);
+ 
+-				ud_cmd_send(so, peer, "camera probe\n", 13);
+-				mondrian_camera_probe();
++				ud_cmd_send(so, peer, rc == 0 ?
++				    "camera probe (async)\n" : "camera busy\n",
++				    rc == 0 ? 22 : 12);
+ 			} else if (strncmp(cmd, "amp ", 4) == 0) {
+ 				ud_cmd_amp(so, peer, cmd);
+ 			} else if (strncmp(cmd, "tdm", 3) == 0) {
