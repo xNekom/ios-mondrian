@@ -357,14 +357,35 @@ That decides the layout:
   active slot, so a kernel cannot be tested in isolation that way.
 
 **Open: Android's normal boot still dies after init (2026-12-11).** With the
-LOS images on `_b`, a formatted `userdata` and a clean BCB, the ABL logs
-`Recovery:0`, hands off, and the next boot has `BootReason:1` + `Recovery:1`;
-`oops` and `pstore` hold no panic, and `console=tty0` prints nothing, so the
-boot dies before or without a kernel panic. The recovery from the same kernel
-boots, and `system_b`/`vendor_b` mount and contain a valid mondrian build. The
-next step is a clean LOS reinstall on `_b` through its own OTA (sideload), not
-more slot juggling. Until that boots, the phone runs iOS from `boot_b` as
-before, with Android's images left in place.
+LOS images on `_b`, `userdata` formatted and fsck-clean, `vbmeta_system_b`
+verity disabled, and a clean BCB, the ABL logs `Recovery:0`, hands off
+(`Start EBS`), and the next boot has `BootReason:1` + `Recovery:1`: a reset
+with no panic in `oops`, no pstore record, and no output on a `console=tty0`
+boot, so the kernel hangs and the watchdog resets it. The LOS recovery boots
+from the same `boot_b`, mounts `system_b`/`vendor_b` (a valid Android 17
+mondrian build) and `userdata`, and its `--wipe_data` runs (the BCB below), yet
+the normal boot still fails. `recovery_b` is **erased** so the ABL uses the
+LOS recovery inside `boot_b`'s ramdisk; re-flash `out/ofox-recovery.img` for
+OrangeFox. Next step is the patched boot cmdline (`tools/boot-cmdline.py` adds
+`console=tty0`, and the panel shows the panic) or a full OTA sideload from the
+LOS recovery — both need eyes on the screen, which is why this is parked.
+
+**Slot layout after 2026-12-11: iOS on A, Android on B.** The shim lives in
+`boot_a` (`fastboot flash boot_a shim/out/shim-boot.img`, `--set-active=a`) and
+boots iOS from `darwin`; `boot_b` carries the LOS kernel. `--set-active=b`
+boots Android. The BCB trick that reaches the LOS recovery from fastboot:
+
+```sh
+python3 - <<'PY'
+d = bytearray(4 * 1024 * 1024)
+d[0:13] = b'boot-recovery'
+d[64:64 + 12] = b'--wipe_data\n\0'
+open('out/bcb-wipe-4m.bin', 'wb').write(d)
+PY
+fastboot erase recovery_b            # the ABL otherwise boots OrangeFox, which ignores --wipe_data
+fastboot flash misc out/bcb-wipe-4m.bin
+fastboot --set-active=b; fastboot reboot
+```
 
 ### 1. The iOS root
 
