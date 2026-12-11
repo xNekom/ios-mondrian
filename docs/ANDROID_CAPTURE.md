@@ -221,14 +221,18 @@ votes S12 at 1255 mV through the cmd-db before the rails.
 **Measured with `0602` in (2026-12-11): the vote lands and the sensor still
 NACKs.** The ring reads `smpb12 0x40100 -> 1255 mV` (the cmd-db calls the
 resource `smpb12`, not `pm8350_s12`), then the pad, root and branch as before,
-and `sensor0 id 0x0000 rc 5`. So the S12 vote was accepted by the RSC and the
-sensor still does not answer. The open question is the **RPMh VRM command
-layout**: the vendor's `rpmh-regulator.c` writes more than a millivolt count into
-the resource (the mode/enable encoding shares the data word), and this port's
-batch sends `data` byte-for-byte, which is right for the ARC `.lvl` resources the
-ADSP votes and unproven for a VRM. Read that encoding from the vendor source
-before the next vote; the alternative suspects are the CCI pull-ups and the LDO
-ramp (each regulator declares a 100 µs ramp delay).
+and `sensor0 id 0x0000 rc 5`. The vote was accepted by the RSC but it only wrote
+the voltage word.
+
+The RPMh VRM layout is in `drivers/regulator/qcom-rpmh-regulator.c`: one
+resource is **three registers off the cmd-db address**, `0x0` voltage in
+millivolts, `0x4` enable, `0x8` mode (PMIC5 SMPS: retention 3, PFM 4, AUTO 6,
+PWM 7), and the driver sends each one as its own single-command
+`rpmh_write(RPMH_ACTIVE_ONLY_STATE, ...)`. So `0602` left the SMPS disabled and
+the LDO without input. `0603` votes 1255 mV, then enable 1, then mode AUTO, one
+command per register. If the sensor still NACKs after that, the remaining
+suspects are the CCI pull-ups and the 100 µs rail ramp each fixed regulator
+declares.
 
 ## Audio
 
