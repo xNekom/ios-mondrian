@@ -6,6 +6,7 @@ The kernel's USB gadget (bsd/dev/mondrian_usb.c, boot-arg usb=2) answers on
 192.168.7.1/24.  Commands:
 
   dump [FILE]   the whole 4 MiB console ring, reassembled a chunk at a time
+  proc [FILE]   the running processes, read out of the ring (kernel 0593)
   prev [FILE]   the PREVIOUS boot's console, from the partition (kernel 0329):
                 the panic report that a reset would otherwise carry away
   pos           the ring's absolute position
@@ -384,6 +385,40 @@ def respring():
     return 0
 
 
+def procs(path, timeout):
+    """The running processes, read out of the ring.
+
+    The kernel walks the process table on request and writes one "MONDR PROC:
+    pid name" line per process into the console ring (0593), so the list is
+    fetched with the same chunk loop `dump` uses. That is the only way to see a
+    daemon launchd starts on demand, whose start prints nothing of its own: it
+    is how the audio server's haptic server is checked for.
+    """
+    before = simple("pos")
+    if before is None:
+        print("no answer to pos", file=sys.stderr)
+        return 1
+    answer = simple("proc", 10.0)
+    if answer is None:
+        print("no answer to proc: this kernel has no 0593", file=sys.stderr)
+        return 1
+    text = answer.decode(errors="replace").strip()
+    if not text.startswith("proc "):
+        print(f"proc answered {text!r}", file=sys.stderr)
+        return 1
+    after = simple("pos")
+    if after is None:
+        print("no answer to pos", file=sys.stderr)
+        return 1
+    start = int(before.decode().strip())
+    total = int(after.decode().strip())
+    if total <= start:
+        print("proc wrote nothing into the ring", file=sys.stderr)
+        return 1
+    print(text)
+    return dump(path, timeout, start=start, total=total)
+
+
 def prev(path, timeout):
     """The previous boot's console, from the partition, over the live channel.
 
@@ -607,7 +642,7 @@ def main():
                                  "btuart", "wififw", "wifibhi", "wifistat",
                                  "wifistage",
                                  "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs", "mkdir",
-                                 "amp", "tdm", "prm", "camera"))
+                                 "amp", "tdm", "prm", "camera", "proc"))
     parser.add_argument("args", nargs="*")
     parser.add_argument("--timeout", type=float, default=60.0,
                         help="seconds to wait for the dump (default 60)")
@@ -632,9 +667,11 @@ def main():
         return screen(path, args.rows, args.timeout)
     if args.command == "fps":
         return fps(float(args.args[0]) if args.args else 5.0)
+    if args.command == "proc":
+        path = args.args[0] if args.args else "usb-proc.txt"
+        return procs(path, args.timeout)
     if args.command == "pos":
-        # The ring's byte count, not a file's. A path argument used to be
-        # ignored silently, so `pos LOG` read as the log's size and every pull
+        # The ring's byte count, not a file's. A path argument used to be        # ignored silently, so `pos LOG` read as the log's size and every pull
         # started past its end and came back empty (measured 2026-11-22).
         if args.args:
             print("pos reports the ring position, not a file size; a file's "

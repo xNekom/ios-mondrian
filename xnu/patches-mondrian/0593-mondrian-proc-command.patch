@@ -1,0 +1,85 @@
+xnu 0593: a "proc" order, so the process table can be read
+
+The control channel shows no processes, and a daemon launchd starts on demand
+leaves no trace when it starts: its exec only moves MONDRIAN PROC's counter, and
+only a crash prints. That is exactly the shape of the haptics experiment
+(0592 publishes AHSFirmwareReadyNotifier, which is supposed to make the audio
+server start com.apple.audio.hapticd): after the boot the service was in the
+registry and the counter told nothing.
+
+"proc" walks PROC_ALLPROCLIST with the same proc_iterate that "killname" uses,
+copies "pid name" for up to 192 processes under the lock, and prints them into
+the console ring once the walk is done, so no printf runs with proc_list_lock
+held. The reply is the count; the host reads the lines with the usual chunk
+loop (tools/usb-ring.py proc).
+
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+index 39ef162..4fde8b0 100644
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2876,6 +2876,56 @@ ud_cmd_kill(socket_t so, struct sockaddr_in *to, const char *line)
+ }
+ 
+ 
++/*
++ * "proc": write the process table into the kernel ring, one "pid name" line
++ * each, and answer with the count. The control channel cannot see processes,
++ * and a daemon launchd starts on demand leaves no other trace when it starts:
++ * its exec only moves a counter, and only a crash would print. That matters
++ * for the haptic server (com.apple.audio.hapticd starts at the first IOKit
++ * match of AHSFirmwareReadyNotifier, 0592). `proc_iterate` is the walk
++ * `killname` already uses; the names are copied under it and printed after, so
++ * no printf runs with proc_list_lock held.
++ */
++#define UD_PROC_MAX	192
++#define UD_PROC_NAME	32
++static char ud_proc_names[UD_PROC_MAX][UD_PROC_NAME];
++static int ud_proc_pids[UD_PROC_MAX];
++static unsigned ud_proc_count;
++
++static int
++ud_proc_one(proc_t p, __unused void *arg)
++{
++	char *pn = proc_best_name(p);
++
++	if (pn == NULL) {
++		return 0;
++	}
++	if (ud_proc_count >= UD_PROC_MAX) {
++		return 0;
++	}
++	ud_proc_pids[ud_proc_count] = proc_pid(p);
++	strlcpy(ud_proc_names[ud_proc_count], pn, UD_PROC_NAME);
++	ud_proc_count++;
++	return 0;
++}
++
++static void
++ud_cmd_proc(socket_t so, struct sockaddr_in *to)
++{
++	char out[64];
++	unsigned count, i;
++	int n;
++
++	ud_proc_count = 0;
++	proc_iterate(PROC_ALLPROCLIST, ud_proc_one, NULL, NULL, NULL);
++	count = ud_proc_count;
++	for (i = 0; i < count; i++) {
++		printf("MONDR PROC: %d %s\n", ud_proc_pids[i], ud_proc_names[i]);
++	}
++	n = snprintf(out, sizeof(out), "proc %u\n", count);
++	ud_cmd_send(so, to, out, (size_t)n);
++}
++
+ /*
+  * Kill every process with this name. `kill PID` is useless for a daemon whose
+  * PID is not in the ring (`kill mediaserverd` is `kill 0`, which answers 3 and
+@@ -3222,6 +3272,8 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+ 				len = snprintf(out, sizeof(out), "%llu\n",
+ 				    (unsigned long long)before);
+ 				ud_cmd_send(so, peer, out, (size_t)len);
++			} else if (strcmp(cmd, "proc") == 0) {
++				ud_cmd_proc(so, peer);
+ 			} else if (strcmp(cmd, "pos") == 0) {
+ 				char out[32];
+ 				int len = snprintf(out, sizeof(out), "%llu\n",

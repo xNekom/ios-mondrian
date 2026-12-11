@@ -1,0 +1,107 @@
+xnu 0592: the class that starts iOS's haptic server
+
+com.apple.audio.hapticd starts at the first IOKit match of
+AHSFirmwareReadyNotifier and not before, so without the class every haptic
+ends at a connection nobody accepts (tiann/iDroid's add_haptics; the same
+finding docs/MONDIAN_POWER.md records). On an iPhone the actuator's driver
+publishes the class once its firmware runs. Here the Actuator is our audio
+device and has no firmware, so the service can exist from the first battery
+sample.
+
+The service is a bare IOService subclass whose only content is the name: iOS
+matches the class and opens nothing on it that has to answer. It hangs off the
+display, the parent MondrianPowerSource already uses, and registers once.
+`mondrianhaptnotify=0` leaves it out for a boot that needs to rule it out.
+
+What to read afterwards is the ring: this code's "MONDRIAN HAPT:
+AHSFirmwareReadyNotifier published" line, then the MONDRIAN PROC exec/crash
+counters, which say whether the haptic server starts and whether it survives.
+
+diff --git a/iokit/Kernel/arm/MondrianPower.cpp b/iokit/Kernel/arm/MondrianPower.cpp
+index 455a7a5..6cd8be1 100644
+--- a/iokit/Kernel/arm/MondrianPower.cpp
++++ b/iokit/Kernel/arm/MondrianPower.cpp
+@@ -296,6 +296,35 @@ MondrianPowerSource::updateState(uint32_t mv, bool external, bool charging)
+ 	    mondrian_proc_crashes, mondrian_proc_denied);
+ }
+ 
++/*
++ * The actuator firmware's "ready" notification. The audio server starts its
++ * haptic server (com.apple.audio.hapticd) at the first registry match of this
++ * class and starts nothing before it, so without the service every haptic ends
++ * at a connection nobody accepts (tiann/iDroid, docs/MONDIAN_POWER.md). On an
++ * iPhone the actuator's driver publishes it once its firmware runs; here the
++ * Actuator is our audio device, which has no firmware, so the class can exist
++ * from the first battery sample. The class name is the whole interface: iOS
++ * matches it, and nothing here has to answer a user client.
++ */
++class AHSFirmwareReadyNotifier : public IOService {
++	OSDeclareDefaultStructors(AHSFirmwareReadyNotifier);
++
++public:
++	bool init(void) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AHSFirmwareReadyNotifier, IOService);
++
++bool
++AHSFirmwareReadyNotifier::init(void)
++{
++	if (!IOService::init()) {
++		return false;
++	}
++	setName("AHSFirmwareReadyNotifier");
++	return true;
++}
++
+ /*
+  * Called once per sample from the SPMI battery thread: build the power source
+  * on the first call that finds the display, then just hand the numbers over.
+@@ -304,6 +333,7 @@ extern "C" void
+ mondrian_battery_publish(unsigned int mv, int external, int charging)
+ {
+ 	static MondrianPowerSource *ps;
++	static bool haptics_tried;
+ 	IOService *provider;
+ 	const char *name;
+ 
+@@ -326,6 +356,39 @@ mondrian_battery_publish(unsigned int mv, int external, int charging)
+ 		IOLog("MONDRIAN BATT: power source attached to %s\n",
+ 		    name != NULL ? name : "?");
+ 	}
++
++	/*
++	 * The haptic server's trigger, published next to the power source: the
++	 * display is the parent the battery already hangs off, and the class is
++	 * what starts com.apple.audio.hapticd. `mondrianhaptnotify=0` keeps it out
++	 * for a boot that needs to rule it out.
++	 */
++	if (!haptics_tried) {
++		int on = 1;
++
++		if (PE_parse_boot_argn("mondrianhaptnotify", &on, sizeof(on)) && on == 0) {
++			haptics_tried = true;
++		} else {
++			provider = mondrian_fb_service();
++			if (provider != NULL) {
++				AHSFirmwareReadyNotifier *hn =
++				    OSTypeAlloc(AHSFirmwareReadyNotifier);
++
++				haptics_tried = true;
++				if (hn != NULL && hn->init() && hn->attach(provider)) {
++					hn->registerService();
++					name = provider->getName();
++					IOLog("MONDRIAN HAPT: AHSFirmwareReadyNotifier published under %s\n",
++					    name != NULL ? name : "?");
++				} else {
++					if (hn != NULL) {
++						hn->release();
++					}
++					IOLog("MONDRIAN HAPT: notifier could not attach\n");
++				}
++			}
++		}
++	}
+ 	ps->updateState(mv, external != 0, charging != 0);
+ }
+ 
