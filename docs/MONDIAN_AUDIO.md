@@ -29,6 +29,14 @@ is the default output, so SpringBoard's sounds go through it; the tone above is
 the hook's own sample. A real system sound has not been measured writing frames
 yet, and the ringer/volume path is userland.
 
+**The Android build drives the same amplifier pair.** In
+`/vendor/etc/audio/sku_cape/mixer_paths_waipio_mtp.xml` the `speaker` path
+enables `aw_dev_0_switch` and `aw_dev_1_switch` (the two AW88261); the `WSA
+SpkrLeft/Right` controls belong to the ultrasound and VI-feedback paths only. So
+the vendor's music route is the awinic pair, not the WSA macro, which is what
+the DSP graph here should target (`docs/ANDROID_VENDOR_MAP.md`).
+
+
 **Two audio paths, and the deployment command line can only carry one.** The
 CPU path needs `mondrianaudioprobe=2`, the token that maps the pads and
 prepares the AW88261 pair; without it `mondrian_audio_soft_start()` answers

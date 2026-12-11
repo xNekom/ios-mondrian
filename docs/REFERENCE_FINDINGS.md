@@ -224,8 +224,11 @@ macro, `csiphy-sd-index` 2/4/1/0, `cam_clk` from `cam_cc_titan_top_gdsc`
 (`gpio-regulator@5/6/7`, `@2`, `@3`, `@4`), six `qcom,csiphy*` blocks,
 `cam-cpas`, `cam-isp`, `cam-icp`/`cam-jpeg`, `camera_region` and the
 `cam_sensor_mclk*` pin states. What the tree does **not** carry is the sensor
-part number (`imx*`, `ov*`, `s5k*` are absent); the identity comes from
-`/vendor/etc/camera` or the eeprom, not from the DTB.
+part number (`imx*`, `ov*`, `s5k*` are absent); it comes from the camera modules
+under `/vendor/lib64/camera`: **OV64B40** wide, **OV08D10** ultra, **OV16A1Q**
+front, **OV02B10** macro, with DW9800V actuators and GT24P128E/GT24P64E/P24C64F
+EEPROMs (`docs/ANDROID_VENDOR_MAP.md` has the supplier variants and the bus
+tables for every sensor).
 
 The 2026-11-29 CCI scan powered only the GDSC and the CCI branch and got no ACK
 on any address 0x08..0x77; the sensor rails and MCLK have to be powered from

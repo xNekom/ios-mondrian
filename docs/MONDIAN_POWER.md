@@ -477,6 +477,12 @@ direct-path amplitude) instead of trying to make iOS drive the SWR slave. That
 turns haptics into an audio sink with a known waveform, which is the same shape
 our `mondrian_haptics.c` already knows how to play.
 
+Android keeps its own copy of that idea: `/vendor/etc/vibrator/effect_*.bin` are
+the predefined effects as short amplitude waveforms (243-681 bytes, 8-bit
+values climbing like an envelope), played sample by sample by the vibrator HAL.
+They are a working reference for the waveform-to-motor step, and the sizes are
+in `docs/ANDROID_VENDOR_MAP.md`.
+
 `0579` makes the cdev's close play the vendor's PTN click
 (`mondrian_haptics_click_quick`, the same drive without the two-second boost
 tail) instead of the direct-play tone: measured 2026-11-25, two 2 s tones at

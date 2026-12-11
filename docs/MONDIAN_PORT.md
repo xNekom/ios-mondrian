@@ -288,7 +288,10 @@ ARMv9.0 is binary compatible with the ARMv8.5 baseline; the kernel builds plain 
 ### Work order (2026-12-10)
 
 Fastest first, when the goal is the largest number of working components. The
-detail is in the sections below and in the per-subsystem docs.
+detail is in the sections below and in the per-subsystem docs. The values the
+device tree does not carry — camera part numbers, sensor buses and addresses,
+the vendor audio route and the Wi-Fi configuration — were read from the Android
+build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
 
 1. **GLES** - no driver work left: one `mondrianfb_fps=1` boot and a swipe; the
    magnifier and the battery outline were closed by the bridge in SpringBoard
@@ -312,13 +315,18 @@ detail is in the sections below and in the per-subsystem docs.
 6. **Video** - the raw port's second `SETTINGS_CHANGE`, then `vtvenc` (§8).
    Decode before encode.
 7. **Auto-brightness** - SLPI/SSC, because the ALS is not on the AP's I2C
-   (`docs/MONDIAN_POWER.md`).
+   (`docs/MONDIAN_POWER.md`). The SSC config names the candidate parts:
+   STK3BCX at `0x48` (IRQ 122) and TSL2522 at `0x39` (IRQ 154), with the IMU
+   (LSM6DSO over SPI 3, IRQ 99) and the magnetometer (QMC6308, `0x2c`, IRQ 119)
+   on the same island (`docs/ANDROID_VENDOR_MAP.md`).
 8. **Camera** - the live DTB already carries `cam-sensor0..3` with CCI0/1,
-   CSIPHY and the rails; power them and read the part number, which only
-   `/vendor/etc/camera` or the eeprom carries (§7).
+   CSIPHY and the rails; the part numbers are known from the camera modules
+   (OV64B40 wide, OV08D10 ultra, OV16A1Q front, OV02B10 macro), so probing the
+   I2C id is the next step (§7, `docs/ANDROID_VENDOR_MAP.md`).
 9. **Wi-Fi** - port zizhan's `PongWifi`/`PongAth11k`; the same SM8475/QCA6490
    works there, and another BHI doorbell boot is closed
-   (`docs/MONDIAN_WIRELESS.md`).
+   (`docs/MONDIAN_WIRELESS.md`). The vendor configuration the port must satisfy
+   is `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
     (`docs/MONDIAN_REFERENCE.md`).
 
