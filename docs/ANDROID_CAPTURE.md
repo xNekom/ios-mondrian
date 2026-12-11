@@ -99,6 +99,13 @@ module description.
   `mixer_paths*.xml`.
 - The iOS system-sound path is a CoreAudio question (VAD/bundle-id), not a
   hardware one; this capture does not change it.
+- The **ADSP firmware** is `/vendor/firmware_mnt/image/adsp.mdt` plus
+  `adsp.b00..b25` (also in `firmware-mnt.tgz`). Join it for the iOS boot with
+  `python3 tools/adsp-image.py out/adsp.mbn out/adsp-src` (26 program headers,
+  23,630,248 bytes, ELF; the same size the port used before) and push it to
+  `/private/var/vm/adsp.mbn` with `tools/usb-ring.py wfile`. The `adsp.mbn`
+  on the old iOS root is erased by a root flash, which is why the audio worker
+  logs `waiting for /private/var/vm/adsp.mbn (last read=-999)`.
 
 ## GPU / GLES
 
@@ -154,3 +161,71 @@ family.
 - Modem: `modem_a` image, `modemst1/2`, `modem_pr/mcfg`, and the dmesg
   MPSS/IPA/QRTR lines; the iOS modem work is the last item and has its
   reference here.
+
+## Reading the last Android boot without a recovery
+
+Android writes no log file the port can read, but three partitions do survive a
+failed boot, and there are two ways in.
+
+**From a recovery with adb root** (the reliable one):
+
+```sh
+adb shell "dd if=/dev/block/by-name/oops of=/tmp/oops.bin bs=1M count=16"
+adb pull /tmp/oops.bin
+```
+
+**From the iOS kernel** (`0519` exposes one partition at a time as
+`/dev/rufsmodem0`; the ring's `alt NAME` retargets it at any GPT entry):
+
+```sh
+python3 tools/usb-ring.py alt oops
+python3 tools/usb-ring.py blkdump /dev/rufsmodem0 out/oops.bin
+```
+
+The ring route is slow **and lossy**: `blkdump` reads in 1,024-byte steps, the
+raw node counts blocks of `su.secsize` (4,096 here), and XNU's `physio` drops
+the offset inside the block, so every 1 KiB request returns the **first** 1 KiB
+of its 4 KiB sector. The dump repeats each sector's head four times and the
+other three quarters never arrive. Use it for text that lives near a sector
+head, and `adb pull` from a recovery for anything that must be exact.
+
+- **`oops`** (`sda15`, 16 MiB) is an MTD ring (`block2mtd`) of 2 MiB pages.
+  `mtdoops` writes the running kernel's log when the power key is held for
+  ~8 s (`pwrkey_bark_irq ... start dump mtdoops`) and on a panic. Pages of a
+  recovery boot end at `init: powerctl_shutdown_time_ms`; a page that ends
+  mid-boot is the boot that died.
+- **`misc`** holds the bootloader control block at offset 0. Any recovery
+  writes `boot-recovery` there, so `adb reboot` from a recovery re-enters the
+  recovery; clear it from the bootloader with `fastboot erase misc` to get a
+  normal boot.
+- **`logfs`** (8 MiB) is the bootloader's own log and the only place that says
+  what the ABL did:
+
+  | line | meaning |
+  | --- | --- |
+  | `KeyPress:N, BootReason:B` | key state and why this boot started |
+  | `BootReason:34` / `32` | normal power-on |
+  | `BootReason:1` + `Recovery:1` | the previous boot did not complete; the ABL boots recovery |
+  | `BootReason:2` + `Fastboot=1` | the ABL enters fastboot |
+  | `Active Slot _x is bootable, retry count N` | which slot and how many attempts are left |
+  | `avb_slot_verify ... Hash of data does not match` | `vbmeta` does not describe the images (normal on an unlocked boot) |
+
+  `fastboot boot IMAGE` does **not** RAM-boot on this ABL: it resets and boots
+  the active slot, so it cannot be used to test a kernel in isolation.
+
+Measured 2026-12-10/11 on the first dual-boot repair: the failed boot's record
+reads `recovery: [libfs_mgr] Invalid f2fs superblock on
+'/dev/block/bootdevice/by-name/userdata'`, then `Failed to mount /data: File
+exists` and init's `/system/bin/recovery --prompt_and_wipe_data
+--reason=enablefilecrypto_failed`. **`fastboot -w` erases userdata to raw and
+Android does not format it**, so the next boot cannot mount `/data` and init
+stops at the wipe prompt. Format it from a recovery with adb root:
+
+```sh
+umount /data
+make_f2fs -f /dev/block/by-name/userdata   # sector size 4096, 41839099 sectors
+```
+
+That reports `sector size = 4096` and `163433 MB`, matching the carved
+partition. `kmsg` from a working Android boot (`Index 2618`) is also in `oops`
+and is the best reference for which services the vendor image brings up.

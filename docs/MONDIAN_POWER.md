@@ -516,12 +516,25 @@ vibration is real and felt.
 **Measured 2026-12-10, the replay is silent on iOS.** `0580` writes exactly
 those registers (`haps` reads back `vmax 0x25`, `hboost-vreg 0x80`, `status 0`,
 fault 0) and the hand feels nothing, while the same sequence on Android vibrates.
-The difference is not the SPMI registers: Android also loads
-`swr_haptics_dlkm.ko` and the audio SWR master, and the LRA is fed through that
-path; the iOS boot used here had no DSP graph (`adspnograph=1 adspsoft=1
-adspsoftpcm=1`). The next experiment is the same `vib` on a boot with the real
-ADSP graph (`adspkeepgraph=1` and the interfaces the media path uses), not
-another register sequence.
+
+**The block is in SoundWire mode on Android, and that is why SPMI play is
+silent.** The stock driver registers `qcom,hap-swr-slave-reg` as a regulator;
+`swr_slave_reg_enable()` sets the three `HAP_CFG_SWR_ACCESS` (0x4e) bits and
+clears `SWR_IGNORE` (0x4b bit 4), and the enable leaves `SWR_IGNORE` clear so
+the SWR input outranks a SPMI play. The Android dump shows exactly that state:
+`regulators.txt` lists `hap-swr-slave-reg enabled`, and 0x4e reads 0xe0
+(`docs/ANDROID_CAPTURE.md`). The play trace's `0x4c = 0x81` is written but the
+trigger priority discards it; the LRA is driven by the SWR slave, whose samples
+come from the audio SWR master.
+
+The ADSP-graph boot (`adspkeepgraph=1`) does not unlock it: the graphs start
+(`apm start graph opcode 0x1001002 status 0`) but the media path itself is not
+up (`MONDRIAN AUDIO: pads: the TDM pads are not mapped yet`, the audio client
+exits rc 2), so nothing feeds the SWR slave. Haptics therefore follows audio:
+the SWR master and the pads have to work before the LRA can move, and
+`swr_haptics_dlkm.ko` is the Android side of the same path. Do not spend more
+boots on SPMI register sequences; the next step is the iOS SWR/LPASS master
+(`docs/ADSP_BRINGUP.md`).
 
 The DT is not the difference: the stock `dtbo_a` carries 44 overlays, and
 **`ov-19` is "Mondrian"** with the same haptics node as the live tree

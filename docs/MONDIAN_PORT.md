@@ -330,22 +330,41 @@ was added at the end of LUN 0 (GPT entry 37; the backup GPT was rewritten at
 LBA 61,731,835). The original GPT is in `out/android-files/gpt/` (ignored). The
 primary and backup CRCs were verified after the write.
 
-- **Android** lives where it always did: `boot_a` (LineageOS 24.0 on the stock
-  Android 15 firmware), `super` and the new `userdata` (f2fs, 159.6 GiB).
-- **iOS** lives on `darwin`: the HFS image was flashed there (447 s) and the
-  kernel mounts it with **`ufsroot=darwin`** (`0059`); the console ring and the
-  touch firmware area follow the root partition (`0096`, `0153`), so they moved
-  with it.
-- **The shim in `boot_b` carries `ufsroot=darwin`** (`shim/out/shim-boot.img`,
-  cmdline 606 bytes). Switching is `fastboot --set-active=a|b; fastboot
-  reboot`: `a` boots LineageOS, `b` boots iOS.
+**LineageOS is installed on slot B, not A (measured 2026-12-11).** In the LOS
+recovery `ro.boot.slot_suffix=_b` and `/dev/block/mapper` lists only
+`system_b`, `vendor_b`, `product_b`, `system_ext_b`, `odm_b` and
+`vendor_dlkm_b`: slot A has no system at all. The installer flashed the OTA to
+the then-inactive slot, which was B.
+
+That decides the layout:
+
+- **Android** = slot B: `boot_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta_b`,
+  `super`'s `_b` partitions and `userdata` (f2fs, 159.6 GiB).
+- **iOS** = `darwin` plus the shim in **`boot_a`**: the shim carries
+  `ufsroot=darwin` (`shim/out/shim-boot.img`, cmdline 606 bytes), so it boots
+  iOS from any slot. `fastboot --set-active=a` boots iOS, `--set-active=b`
+  boots Android.
+- **Writing the shim to `boot_b` deletes Android's kernel.** That was the whole
+  "Android no longer boots" symptom: the slot was fine, its kernel was gone.
 - **The touch blob must be written to `darwin`'s tail**, not `userdata`'s:
   `PART=darwin tools/flash-touch-firmware.sh ...`. A format of Android's
   `userdata` erases the old copy, and the part then answers the 0xAA echo but
   reports nothing (`docs/MONDIAN_TOUCH.md`).
-- **Known issue:** the first LineageOS boot after the carve worked (data
-  formatted at the new size), but later boots return to fastboot; the iOS side
-  boots reliably. Diagnose Android's boot before relying on slot `a`.
+- **A recovery writes `boot-recovery` into `misc`**, so `adb reboot` from a
+  recovery boots the recovery again. `fastboot erase misc` from the bootloader
+  is the way to get a normal boot; the ABL then logs `Recovery:0`.
+- **`fastboot boot IMAGE` does not RAM-boot here**: it resets and boots the
+  active slot, so a kernel cannot be tested in isolation that way.
+
+**Open: Android's normal boot still dies after init (2026-12-11).** With the
+LOS images on `_b`, a formatted `userdata` and a clean BCB, the ABL logs
+`Recovery:0`, hands off, and the next boot has `BootReason:1` + `Recovery:1`;
+`oops` and `pstore` hold no panic, and `console=tty0` prints nothing, so the
+boot dies before or without a kernel panic. The recovery from the same kernel
+boots, and `system_b`/`vendor_b` mount and contain a valid mondrian build. The
+next step is a clean LOS reinstall on `_b` through its own OTA (sideload), not
+more slot juggling. Until that boots, the phone runs iOS from `boot_b` as
+before, with Android's images left in place.
 
 ### 1. The iOS root
 
