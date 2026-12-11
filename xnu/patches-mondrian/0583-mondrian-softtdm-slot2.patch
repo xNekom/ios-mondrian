@@ -1,0 +1,28 @@
+# 0583 - the soft TDM frame puts the right channel in slot 2
+#
+# The AW88261 pair is programmed with I2SCTRL2 = 0x3020: RX left in slot
+# 0, RX right in slot 2, the stock four-slot TDM. audio_soft_frame put
+# the right channel in slot 1, and the pair locked its PLL but reported
+# ISNDAT 0x0000 while the soft ring consumed 1.48 M frames (measured
+# 2026-12-11). Four-slot frames now place it at 2 * word.
+#
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1837,7 +1837,15 @@
+ 		 * data.
+ 		 */
+ 		uint32_t word = audio_soft_word;
+-		uint32_t right_at = word;   /* slot 0 left, slot 1 right */
++		/*
++		 * The pair's I2SCTRL2 is 0x3020: RX left in slot 0 and RX right in
++		 * slot 2, which is the stock four-slot TDM frame. Putting the right
++		 * channel in slot 1 (the two-slot layout) locks the PLL but leaves
++		 * ISNDAT at zero, which is what the pair has been reporting
++		 * (measured 2026-12-11: 1.48 M frames consumed, ISNDAT 0x0000).
++		 */
++		uint32_t right_at = (audio_soft_bits >= 4u * word) ?
++		    2u * word : word;
+ 		uint32_t ls = left, rs = right;
+ 
+ 		/*

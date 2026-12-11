@@ -1,0 +1,45 @@
+# 0585 - the CPU audio path keeps the pair four-slot frame
+#
+# 0584 made soft_start compute the four-slot frame from the live
+# timebase, but the ADSP worker then called soft_slots(32) on the CPU
+# path (three places), so the pair went back to 32 bits and the tone
+# stayed slow and robotic (measured 2026-12-11: the boot log shows
+# 128 bits/frame at 6.144 MHz followed by 32 bits/frame at 1.536 MHz).
+# The comments said 32 was what the pair locks to; the pair I2SCTRL2
+# is 0x3020, RX right in slot 2 of a four-slot frame.
+#
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -2601,10 +2601,10 @@
+ 			rc2 = mondrian_audio_soft_start();
+ 			adsp_log("adspsoft: clock -> %d", rc2);
+ 			if (rc2 == 0) {
+-				/* 32 bits/frame is what the pair locks to (0x0211, 64 reads 0x0800). */
+-				/* 64 bits/frame: two 32-bit slots, what the pair is
++				/* The pair frame is the stock four-slot TDM (I2SCTRL2 = 0x3020). */
++				/* Four 32-bit slots, the frame the pair is
+ 			 * programmed for. */
+-			mondrian_audio_soft_slots(32);
++			mondrian_audio_soft_slots(128);
+ 				delay(100000);
+ 				mondrian_audio_soft_report("clock only");
+ 				rc2 = mondrian_audio_amp_start();
+@@ -2622,7 +2622,7 @@
+ 				}
+ 				if (rc2 != 0) {
+ 					/* Try the wider frame instead. */
+-					mondrian_audio_soft_slots(32);
++					mondrian_audio_soft_slots(128);
+ 					delay(50000);
+ 					(void)mondrian_audio_amp_reprepare();
+ 					delay(20000);
+@@ -2736,7 +2736,7 @@
+ 
+ 		adsp_log("adspsoft: CPU-clocked TDM (dsp up) -> %d", rc2);
+ 		if (rc2 == 0) {
+-			mondrian_audio_soft_slots(32);
++			mondrian_audio_soft_slots(128);
+ 			delay(100000);
+ 			rc2 = mondrian_audio_amp_start();
+ 			adsp_log("adspsoft: amp start -> %d", rc2);

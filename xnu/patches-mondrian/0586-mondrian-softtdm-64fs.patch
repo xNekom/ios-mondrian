@@ -1,0 +1,59 @@
+# 0586 - the soft TDM frame is the pair 64 fs shape (two 32-bit slots)
+#
+# I2SCTRL1 is 0x34e8 (48 kHz, 64 fs, 32-bit words, one-bit sync), so
+# the pair expects 3.072 MHz and two slots. 0584/0585 ran a 128-bit
+# frame at 6.144 MHz; the part then splits every frame in two and the
+# speaker sounds robotic (measured 2026-12-11). The default frame and
+# the ADSP worker are back to 64 bits, and the half period still comes
+# from the live 19.2 MHz timebase.
+#
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1566,13 +1566,13 @@
+  */
+ #define AUDIO_SOFT_BCLK_HZ	1536000u	/* 48 kHz x 2 slots x 16 bits */
+ /*
+- * The pair is fed the stock four-slot TDM frame (4 x 32 bits, 6.144 MHz at
+- * 48 kHz). The old 32-bit default assumed a 400 MHz timebase, but the ADT's
++ * The pair is programmed for 64 fs (I2SCTRL1 = 0x34e8: 48 kHz, 32-bit words,
++ * one-bit sync), so the frame is two 32-bit slots and the bit clock 3.072 MHz. The old 32-bit default assumed a 400 MHz timebase, but the ADT's
+  * is 19.2 MHz: the boot frame then ran at ~295 kHz and the speaker sounded
+  * slow and robotic (measured 2026-12-11). The half period is recomputed from
+  * the real timebase in soft_start.
+  */
+-#define AUDIO_SOFT_BITS		128u
++#define AUDIO_SOFT_BITS		64u
+ #define AUDIO_SOFT_HALF_TICKS	32u		/* 400 MHz / 12.288 MHz */
+ #define AUDIO_SOFT_HALF_FRAC	141u		/* 0.55 in 1/256 */
+ 
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -2604,7 +2604,7 @@
+ 				/* The pair frame is the stock four-slot TDM (I2SCTRL2 = 0x3020). */
+ 				/* Four 32-bit slots, the frame the pair is
+ 			 * programmed for. */
+-			mondrian_audio_soft_slots(128);
++			mondrian_audio_soft_slots(64);
+ 				delay(100000);
+ 				mondrian_audio_soft_report("clock only");
+ 				rc2 = mondrian_audio_amp_start();
+@@ -2622,7 +2622,7 @@
+ 				}
+ 				if (rc2 != 0) {
+ 					/* Try the wider frame instead. */
+-					mondrian_audio_soft_slots(128);
++					mondrian_audio_soft_slots(64);
+ 					delay(50000);
+ 					(void)mondrian_audio_amp_reprepare();
+ 					delay(20000);
+@@ -2736,7 +2736,7 @@
+ 
+ 		adsp_log("adspsoft: CPU-clocked TDM (dsp up) -> %d", rc2);
+ 		if (rc2 == 0) {
+-			mondrian_audio_soft_slots(128);
++			mondrian_audio_soft_slots(64);
+ 			delay(100000);
+ 			rc2 = mondrian_audio_amp_start();
+ 			adsp_log("adspsoft: amp start -> %d", rc2);

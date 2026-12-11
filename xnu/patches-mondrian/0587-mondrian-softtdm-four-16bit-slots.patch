@@ -1,0 +1,41 @@
+# 0587 - the pair frame is four 16-bit slots at 64 fs, right in slot 2
+#
+# The Linux aw88261 driver (research/donors/audio/linux/aw88261.c)
+# programs TDM4S with BCK 64 fs for four slots of 32 bits, and
+# I2SCTRL2 = 0x3020 sets RX left slot 0 / RX right slot 2. The 128-bit
+# 32-bit-word frame of 0584/0585 made the part switch but rendered at
+# half rate (robotic); the 64-bit 32-bit-word frame of 0586 kept the
+# right channel in slot 1 and the part never switched. This frame is
+# 64 bits of four 16-bit slots, 3.072 MHz at 48 kHz.
+#
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1630,7 +1630,15 @@
+ 	audio_soft_half = num / den;
+ 	audio_soft_frac_inc = ((num % den) << 8) / den;
+ 	audio_soft_ws_high = 1u;
+-	audio_soft_word = bits >= 96u ? 32u : bits / 2u;
++	/*
++	 * The pair frame the vendor TDM uses: four 16-bit slots (64 fs,
++	 * 3.072 MHz at 48 kHz), left in slot 0 and right in slot 2, which is
++	 * what aw88261_set_tdm_slot(4 slots, 32-bit) programs (TDM4S, BCK
++	 * 64 fs) and what I2SCTRL2 = 0x3020 selects. A 128-bit frame makes the
++	 * part switch but renders the samples at half rate (robotic), and a
++	 * 64-bit frame of two 32-bit words places the right channel in slot 1.
++	 */
++	audio_soft_word = bits == 64u ? 16u : (bits >= 96u ? 32u : bits / 2u);
+ 	audio_log("softtdm: %u bits/frame (%u-bit words), %u Hz bit clock", bits,
+ 	    audio_soft_word, 48000u * bits);
+ 	mondrian_log_flush_now();
+@@ -1851,8 +1859,8 @@
+ 		 * ISNDAT at zero, which is what the pair has been reporting
+ 		 * (measured 2026-12-11: 1.48 M frames consumed, ISNDAT 0x0000).
+ 		 */
+-		uint32_t right_at = (audio_soft_bits >= 4u * word) ?
+-		    2u * word : word;
++		uint32_t right_at = (word != 0u &&
++		    audio_soft_bits / word >= 4u) ? 2u * word : word;
+ 		uint32_t ls = left, rs = right;
+ 
+ 		/*

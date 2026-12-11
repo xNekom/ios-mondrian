@@ -496,6 +496,35 @@ main(int argc, char **argv)
 	}
 	if (hold || !tone) {
 		printf("MONDRIAN AGG: holding aggregate %u\n", (unsigned)agg);
+		fflush(stdout);
+		/*
+		 * Autonomous system-sound probe: with the marker present, report the
+		 * default output the system sees and play one AudioToolbox system
+		 * sound, so the ring shows whether a client other than this one
+		 * reaches the plug-in (docs/MONDIAN_AUDIO.md).
+		 */
+		if (access("/private/var/vm/mondrian-syssound", R_OK) == 0) {
+			struct pa dp = { DEFAULT_OUT, GLOBAL, 0 };
+			uint32_t def = 0, dsz = sizeof(def);
+			void *at = dlopen("/System/Library/Frameworks/"
+			    "AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+			void (*snd)(uint32_t) = at != NULL ?
+			    (void (*)(uint32_t))dlsym(at,
+			    "AudioServicesPlaySystemSound") : NULL;
+
+			if (get != NULL &&
+			    get(SYS, &dp, 0, NULL, &dsz, &def) == 0) {
+				printf("MONDRIAN AGG: default output %u\n",
+				    (unsigned)def);
+			}
+			if (snd != NULL) {
+				snd(1104);      /* Tock */
+				printf("MONDRIAN AGG: system sound 1104 sent\n");
+			} else {
+				printf("MONDRIAN AGG: AudioToolbox missing\n");
+			}
+			fflush(stdout);
+		}
 		for (;;) {
 			struct timespec ts = { 3600, 0 };
 

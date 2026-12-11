@@ -1,0 +1,38 @@
+# 0584 - the soft TDM boots as the pair four-slot frame at the real clock
+#
+# The 32-bit default and its 32-tick half period assume a 400 MHz
+# timebase; the ADT reports 19.2 MHz, so the frame the pair received at
+# boot ran at ~295 kHz and the speaker sounded slow and robotic
+# (measured 2026-12-11: half period 32+141/256 ticks, timebase 19200000).
+# The frame is now the stock four-slot 4x32 (6.144 MHz at 48 kHz) and
+# soft_start recomputes the half period from the live timebase.
+#
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1565,7 +1565,14 @@
+  * 1 kHz square at half scale, which is the 2026-11-27 milestone.
+  */
+ #define AUDIO_SOFT_BCLK_HZ	1536000u	/* 48 kHz x 2 slots x 16 bits */
+-#define AUDIO_SOFT_BITS		32u
++/*
++ * The pair is fed the stock four-slot TDM frame (4 x 32 bits, 6.144 MHz at
++ * 48 kHz). The old 32-bit default assumed a 400 MHz timebase, but the ADT's
++ * is 19.2 MHz: the boot frame then ran at ~295 kHz and the speaker sounded
++ * slow and robotic (measured 2026-12-11). The half period is recomputed from
++ * the real timebase in soft_start.
++ */
++#define AUDIO_SOFT_BITS		128u
+ #define AUDIO_SOFT_HALF_TICKS	32u		/* 400 MHz / 12.288 MHz */
+ #define AUDIO_SOFT_HALF_FRAC	141u		/* 0.55 in 1/256 */
+ 
+@@ -1984,6 +1991,9 @@
+ 	mondrian_tlmm_write(audio_soft_ws, AUDIO_TLMM_IN_OUT, 0);
+ 	mondrian_tlmm_write(audio_soft_data, AUDIO_TLMM_IN_OUT, 0);
+ 	audio_soft_frames = 0;
++	/* The frame and its bit clock follow the real timebase, not the 400 MHz
++	 * the compile-time defaults assume (the ADT reports 19.2 MHz here). */
++	mondrian_audio_soft_slots(AUDIO_SOFT_BITS);
+ 	audio_soft_run = 1;
+ 	kr = kernel_thread_start(audio_soft_thread, NULL, &thread);
+ 	if (kr != KERN_SUCCESS) {

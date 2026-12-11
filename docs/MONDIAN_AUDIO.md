@@ -1,5 +1,34 @@
 # Audio on mondrian
 
+**System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
+held, `'dOut'` and `'sOut'` on the system object both name it
+(`MONDRIAN AGG: default output 72`) and `AudioServicesPlaySystemSound(1104)`
+returns without error, but no `audio node opened` or `PCM` line follows: the
+system-sound client (mediaserverd) never starts I/O on the aggregate. The
+aggregate exists only after SpringBoard spawns our client, so mediaserverd's
+device view predates it, and HALS's device-list refresh does not make the
+system-sound path adopt it. Our own client's I/OProc does reach the node, which
+is why the tone plays. Next step is making the plug-in's Speaker accept an
+IOProc directly (the 'unop' of the raw device), or creating the aggregate
+before mediaserverd reads its devices — not another `sOut` write.
+
+**The speaker produces sound from iOS (measured 2026-12-11).** With the HAL
+bundle installed, the aggregate over our `Speaker` as the default output, the
+probe-first command line, the four-slot frame with the right channel in slot 2
+(`0583`) and the bit clock taken from the real 19.2 MHz timebase (`0584`), the
+hook's aggregate plays `/private/var/vm/mondrian-sample.wav` and it is heard on
+the speaker. Before `0584` the same path sounded slow and robotic: the boot
+frame used the 32-bit default and a 32-tick half period that assume a 400 MHz
+timebase, so the pair received a ~295 kHz bit clock instead of 6.144 MHz
+(`softtdm: 32 bits/frame, half period 32+141/256 ticks, timebase 19200000 Hz`).
+The pair's frame is the stock four-slot TDM, so the default is now 128 bits and
+`soft_start` recomputes the half period from the live timebase.
+
+**Sound is not the same as the system's sounds.** The aggregate in `hold` mode
+is the default output, so SpringBoard's sounds go through it; the tone above is
+the hook's own sample. A real system sound has not been measured writing frames
+yet, and the ringer/volume path is userland.
+
 **Two audio paths, and the deployment command line can only carry one.** The
 CPU path needs `mondrianaudioprobe=2`, the token that maps the pads and
 prepares the AW88261 pair; without it `mondrian_audio_soft_start()` answers
