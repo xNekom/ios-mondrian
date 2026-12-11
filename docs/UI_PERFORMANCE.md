@@ -3140,3 +3140,24 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    CoreAnimation plug-in. Try it as the CA device (replacing the Turnip path) or
    take its scheduler/shaders into `tools/gpu/eagl.c`. Details and clone path in
    `docs/REFERENCE_FINDINGS.md`, "Metal".
+
+7. **GLES composites the swipe at 108-119 fps, and the panel corruption follows both renderers
+   (2026-12-11).** Booting with `mondrian_gpu_hook=1` (backboardd on the GLES injector, no
+   metal2vulkan in the compositor) and `mondrianfb_fps=1`, twenty page swipes over twenty seconds
+   read `fps 119, 117, 115, 114, 112, 110, 108` with `copy avg 2.3-3.5 ms` and `gpuwait 1.1-2.7 ms`,
+   against **53 fps (18.71 ms weighted, 1041 frames)** for the same gestures on the Metal product; the
+   App Library's own swipes read 113, 90 and 79, and `mondrian-gl: rate` confirms the client side
+   (`116 frames in 1257 ms, 92 a second`). The launch tap missed the icon, so the launch still has no
+   GLES number.
+   The corruption is not the renderer's: the first App Library capture on that boot is clean, and
+   after a further tap and swipes the same screen returns with a black band across the top (a hard
+   edge at about row 620) and horizontal streaks over the lower half while the frame rows read
+   `fps 1` - the screen is static, the copy rewrites the whole panel every second from a 1440x3200
+   surface with `bpr 5888` into `row 5760` (the shape log's only entry, `mask 0x80000007`), and the
+   corruption survives the rewrite. The surface itself carries it, so the compositor's writes and the
+   display's read of the same surface race while the UI animates. Next test: two captures a second
+   apart on the static corrupt screen, then a copy pinned to a frame the compositor has retired (a
+   second surface) - the double-buffer question the in-place note raised from the other side.
+   The GLES line is 605 bytes: the board's line with `mondrianmetalui=1`, `mondrianaudioprobe=2`,
+   `mondrianautolock=86400` and `mondrianbt=1` dropped and `mondrian_gpu_hook=1 mondrianfb_fps=1`
+   added; the 607-byte ceiling is why four tokens go, and audio loses its boot probe with them.
