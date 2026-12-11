@@ -162,6 +162,16 @@ clock. What is left is the power domain the upstream DT names:
 `camera: mmcx.lvl 0x.. -> corner N`, and refuses to read CAMCC when the vote
 fails.
 
+**Measured with `0596` in (2026-12-11): the vote lands and the read still
+stops.** The ring reads `cmd-db "mmcx.lvl" 0x30080` and `mmcx.lvl 0x30080 ->
+corner 5`, next to the ADSP's own `rail 0x30000 -> 0x9` (cx) and `0x30010 ->
+0x8` (mx) from the same batch, so the RPMh path works; the first CAMCC read
+still stops the worker. The cause is the window, not the block: every access
+goes through `ml_io_map(CAMCC_BASE, 0x2000)` and the probe reads `0x15038`,
+0x13038 bytes past the end of that mapping. `0597` maps the node's whole
+`0x20000` (its `reg` in the DT) and keeps the clock and MMCX work, since both
+are what a vendor probe does first.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
