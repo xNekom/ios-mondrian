@@ -1,0 +1,49 @@
+xnu 0600: the camera's top GDSC, before the MCLK branch
+
+Measured with 0599 in: `mclk2 root cmd 0x2 after 0 ms` (ROOT_EN set, ROOT_OFF
+clear) and `mclk2 branch en 0x80000001 after 100 ms` -- the root runs and the
+branch stays halted, which is what a branch in a power domain that is off looks
+like. camcc-sm8450.c puts `titan_top_gdsc` at 0x131dc; gdsc.h has
+SW_COLLAPSE = BIT(0) and POWER_ON = BIT(31), so the probe clears the collapse
+and waits for the domain to report on before it programs the branch.
+
+With the domain on, the MCLK2 root and branch should both run, and the SCCB read
+that follows is the first one with a real clock on the sensor.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 54d1a32..f5fc1b6 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2231,6 +2231,7 @@ mondrian_audio_soft_stop(void)
+ #define CAMCC_MCLK2_CMD_RCGR	0x15038
+ #define CAMCC_MCLK2_CFG_RCGR	0x1503c
+ #define CAMCC_MCLK2_ENABLE	0x15050
++#define CAMCC_TITAN_GDSCR	0x131dc
+ #define CAM_GPIO_VDIG		2
+ #define CAM_GPIO_VANA		70
+ #define CAM_GPIO_CUSTOM1	97
+@@ -2430,6 +2431,24 @@ mondrian_camera_probe(void)
+ 	 * off status, so the root never started -- measured: cmd stayed
+ 	 * 0x80000000 and the branch stayed halted at 0x80000001.
+ 	 */
++	/*
++	 * The branch lives in the camera's top power domain, which is off: with
++	 * the root running (cmd 0x2, ROOT_OFF clear) the branch still read
++	 * 0x80000001 after 100 ms (measured 2026-12-11). camcc-sm8450.c puts
++	 * titan_top_gdsc at 0x131dc; gdsc.h has SW_COLLAPSE = BIT(0) and
++	 * POWER_ON = BIT(31), so clear the collapse and wait for on.
++	 */
++	v = *(volatile uint32_t *)(camcc + CAMCC_TITAN_GDSCR);
++	*(volatile uint32_t *)(camcc + CAMCC_TITAN_GDSCR) = v & ~1u;
++	for (i = 0; i < 100; i++) {
++		v = *(volatile uint32_t *)(camcc + CAMCC_TITAN_GDSCR);
++		if ((v & 0x80000000u) != 0) {
++			break;
++		}
++		delay(1000);
++	}
++	audio_log("camera: titan gdsc 0x%x after %d ms", v, i);
++
+ 	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR) = 1;
+ 	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 0x1;
+ 	for (i = 0; i < 100; i++) {

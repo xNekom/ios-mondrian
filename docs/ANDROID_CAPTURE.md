@@ -191,6 +191,15 @@ stores `2*h-1`, `calc_rate` doubles the parent and divides by `hid+1`, so `hid`
 the root was never enabled. `0599` writes `CFG_RCGR = 1`, `CMD_UPDATE`, then
 `ROOT_EN`, polls `ROOT_OFF`, and only then enables the branch.
 
+**Measured with `0599` in (2026-12-11): the root runs, the branch does not.**
+The ring reads `mclk2 update cmd 0x80000000 after 0 ms`, `mclk2 root cmd 0x2
+after 0 ms` (ROOT_EN set, ROOT_OFF clear) and `mclk2 branch en 0x80000001 after
+100 ms`: a running root and a branch that stays halted, which is what a branch
+in a power domain that is off looks like. `0600` enables `titan_top_gdsc`
+(CAMCC `0x131dc`; `SW_COLLAPSE` bit 0, `POWER_ON` bit 31) before it programs the
+branch, so the SCCB read after it is the first one with a real MCLK on the
+sensor.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
