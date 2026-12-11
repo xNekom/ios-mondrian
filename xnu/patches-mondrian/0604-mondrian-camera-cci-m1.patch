@@ -1,0 +1,74 @@
+xnu 0604: the wide sensor is on CCI0 master 1 (gpio112/113), not master 0
+
+Measured 2026-12-11 against the live device tree after 0602/0603 turned
+everything else on: `camera: smpb12 0x40100 -> 1255 mV`, `mclk pad 102 cfg
+0x214`, root and branch running, and `sensor0 id 0x0000 rc 5` every time.
+
+`qcom,cci0@ac15000` declares `pinctrl-names = "m0_active", "m0_suspend",
+"m1_active", "m1_suspend"` and maps `m1_*` to `cci1_active`/`cci1_suspend`,
+whose pins are "gpio112"/"gpio113". `qcom,cam-sensor0` sets `cci-master = 1`, so
+the probe was bit-banging the wrong pair: 110/111 are master 0 and nothing is
+wired there. 0604 moves SDA/SCL to 112/113.
+
+The sensor node also carries no `reg`, so the slave address is not in the tree
+this port reads. The probe now tries the addresses a wide OV64B can be strapped
+to (0x10, 0x36, 0x20, 0x6c) and logs the id for each, stopping at the first that
+ACKs, so one boot answers both questions.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 805f76a..6839fef 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2223,9 +2223,13 @@ mondrian_audio_soft_stop(void)
+  *  - MCLK2 is cam_cc_mclk2_clk_src (RCG at 0x15038, CFG at 0x1503c) and its
+  *    branch cam_cc_mclk2_clk (0x15050 bit 0) in CAMCC at 0xade0000; the
+  *    19.2 MHz entry is the TCXO parent (0) with divider 1;
+- *  - the reset pad is TLMM 126 and CCI0's bus is TLMM 110 (SDA) / 111 (SCL),
+- *    from cci0_active's pins "gpio110"/"gpio111";
+- *  - the chip id is register 0x300a of the OV64B40 (expected 0x5664).
++ *  - the reset pad is TLMM 126; cam-sensor0 declares `cci-master = 1`, and
++ *    cci0's pinctrl-names map `m1_active`/`m1_suspend` to cci1_active's pins
++ *    "gpio112"/"gpio113", so its bus is TLMM 112 (SDA) / 113 (SCL). 110/111
++ *    are m0 and nothing answers there;
++ *  - the chip id is register 0x300a of the OV64B40 (expected 0x5664), but the
++ *    node carries no `reg`, so the probe tries the addresses a wide OV64B can
++ *    be strapped to and logs which one ACKs.
+  */
+ #define CAMCC_BASE		0x0ade0000UL
+ #define CAMCC_MCLK2_CMD_RCGR	0x15038
+@@ -2236,9 +2240,8 @@ mondrian_audio_soft_stop(void)
+ #define CAM_GPIO_VANA		70
+ #define CAM_GPIO_CUSTOM1	97
+ #define CAM_GPIO_RESET		126
+-#define CAM_GPIO_SDA		110
+-#define CAM_GPIO_SCL		111
+-#define CAM_SCCB_ADDR		0x10
++#define CAM_GPIO_SDA		112
++#define CAM_GPIO_SCL		113
+ #define CAM_CHIP_ID_REG		0x300a
+ 
+ static vm_offset_t
+@@ -2578,9 +2581,20 @@ mondrian_camera_probe(void)
+ 	audio_pin_release(p.scl);
+ 	delay(1000);
+ 
+-	rc = cam_sccb_read(&p, CAM_SCCB_ADDR, CAM_CHIP_ID_REG, &id);
+-	audio_log("camera: sensor0 id 0x%04x rc %d (OV64B40 expects 0x5664)",
+-	    id, rc);
++	{
++		static const uint8_t addrs[] = { 0x10, 0x36, 0x20, 0x6c };
++		uint32_t k;
++
++		for (k = 0; k < sizeof(addrs) / sizeof(addrs[0]); k++) {
++			id = 0;
++			rc = cam_sccb_read(&p, addrs[k], CAM_CHIP_ID_REG, &id);
++			audio_log("camera: m1 addr 0x%02x id 0x%04x rc %d",
++			    addrs[k], id, rc);
++			if (rc == 0 && id != 0) {
++				break;
++			}
++		}
++	}
+ 	mondrian_log_flush_now();
+ }
+ 
