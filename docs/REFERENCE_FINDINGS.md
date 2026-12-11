@@ -308,6 +308,51 @@ Consequence: stop re-testing CoreAudio discovery, Gestalt interposers and the
 BHI doorbell. Port the implementations above; files and licences are in
 `REFERENCE_PORTS.md`.
 
+## iDroid (`tiann/iDroid`, GPL-3.0) — a user-space XNU that speaks to three of our blockers
+
+iDroid runs unmodified iOS on Android in an app, with `ikernel` standing in for
+XNU (syscalls intercepted by seccomp, iOS processes as Linux processes). The
+architecture is not ours, but its findings map onto ours:
+
+- **System sounds are started by a daemon that did not list our device.** PR
+  #491: every compressed sound is decoded by an AudioConverter in *another*
+  process, the converter and its client meet on an `os_eventlink`, and with
+  `mach_eventlink_create` answering `MIG_BAD_ID` the `AudioQueue` was never
+  made, `audiomxd` never started IO on the speaker and nothing played. Our iOS
+  16 kernel carries `osfmk/ipc/ipc_eventlink.c` and
+  `osfmk/mach/mach_eventlink.defs`, but neither `osfmk/kern/syscall_sw.c` nor
+  `osfmk/mach/mach_traps.h` names an eventlink trap, so the same `MIG_BAD_ID`
+  is plausible on our build. Either way the lesson is the same one our
+  `mediaserverd` measurement shows: the process that starts playback is not the
+  one whose device list our aggregate was created in.
+- **Haptics on the device's motor.** PR #448 (the `dev.darwinkms.panel` fork
+  carries it as "iOS haptics, LinearMotor/RichTap/HapticLink") drives the
+  phone's actuator from iOS's haptic API. That is the userland half our
+  PM8350B/SWR work lacks: iOS 16's feedback generators reach `HapticLink`
+  before any kernel node.
+- **Metal through Vulkan, with the compositor fixes.** `gpu/patches/metal2vulkan`
+  has four in-place attachment-read fixes (clear `DontCare` colour loads to
+  zero; enable `VK_EXT_rasterization_order_attachment_access`; emit an explicit
+  load-to-first-read `BY_REGION` barrier; use a two-subpass own-inputs render
+  pass on Qualcomm drivers for single-sample passes with two or more colour
+  attachments, dodging an Adreno FlexRender/GMEM split bug). Those are the
+  passes our `m2v` CoreAnimation path runs, and
+  `docs/gpu/adreno-740-turnip.md` adds metal2vulkan's device floor
+  (`shaderInt64` cannot be worked around) plus the Turnip lessons: load it as
+  the loader's HAL module through libadrenotools, build Mesa with
+  `-Dandroid-strict=false`, and expect diamond-shaped black dots when Turnip
+  and the system driver disagree on UBWC (`TU_DEBUG=noubwc`, or
+  `FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1` where the firmware's driver sets
+  the hint). Their 120 Hz numbers (100-108 fps page drag, 111 in Settings) sit
+  in the same range as our GLES path.
+- **Firmware prep.** `tools/fwprep/aea/` is blacktop's AEA tooling (MIT), the
+  piece our root builder lacks for an AEA-encrypted IPSW.
+
+Licences: iDroid is GPL-3.0; the `reims-vgpu`/`metal2vulkan` patches carry
+GPL-2.0-or-later or LGPL-3.0-or-later; the AEA tooling is MIT, Turnip MIT and
+libadrenotools BSD-2-Clause. Read the code, and reuse the GPU patches under
+their own terms rather than iDroid's.
+
 ## The sibling mondrian port (audited 2026-11-28)
 
 [Emilelu/UniXNU-mondrian](https://github.com/Emilelu/UniXNU-mondrian) targets
