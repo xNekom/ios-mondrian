@@ -151,6 +151,17 @@ exactly what `0588`-`0590` measured. `0595` turns both branches on, waits for
 `BRANCH_HALT` (bit 31) to clear with a 100 ms ceiling, logs the result as
 `camera: gcc camera ahb/xo on`, and only then maps CAMCC.
 
+**Measured with `0595` in (2026-12-11): the clock is not enough.** The ring reads
+`camera: gcc camera ahb/xo on` and then nothing — the first CAMCC read still
+stops the probe thread. The channel survives (that is `0591`'s async worker
+doing its job), so the wedge is now a fact about the *block*, not about the
+clock. What is left is the power domain the upstream DT names:
+`power-domains = <&rpmhpd SM8450_MMCX>; required-opps = <&rpmhpd_opp_low_svs>;`.
+`0596` votes `mmcx.lvl` through the cmd-db with the same
+`mondrian_rpmh_write_batch` the ADSP uses for cx/mx, logs
+`camera: mmcx.lvl 0x.. -> corner N`, and refuses to read CAMCC when the vote
+fails.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is

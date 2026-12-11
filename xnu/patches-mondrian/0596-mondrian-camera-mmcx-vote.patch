@@ -1,0 +1,86 @@
+xnu 0596: the MMCX vote the camera clock controller needs
+
+Measured with 0595 in: the GCC camera AHB/XO branches start
+(`camera: gcc camera ahb/xo on`) and the first CAMCC read still stops the
+worker, so the missing clock was not the whole story. The upstream sm8450 DT
+puts the node in a power domain:
+`power-domains = <&rpmhpd SM8450_MMCX>; required-opps = <&rpmhpd_opp_low_svs>;`
+-- CAMCC's logic is unpowered until MMCX is voted.
+
+The ADSP path already votes its rails through the cmd-db
+(`mondrian_rpmh_write_batch` over cx/mx/lcx/lmx/xo), so MMCX is one more line:
+`mondrian_cmd_db_addr("mmcx.lvl")`, its level table, and the top corner, voted
+before CAMCC is touched. The probe logs `camera: mmcx.lvl 0xN -> corner N` and
+refuses to read CAMCC when the vote fails, so a wedge now names its cause.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 2965538..4fdb972 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2327,6 +2327,54 @@ cam_gcc_camera_clock(void)
+ 	return ETIMEDOUT;
+ }
+ 
++/*
++ * The camera clock controller sits in the MMCX power domain: the upstream
++ * sm8450 DT gives it `power-domains = <&rpmhpd SM8450_MMCX>` and
++ * `required-opps = <&rpmhpd_opp_low_svs>`. Measured 2026-12-11 with 0595 in:
++ * the GCC camera AHB/XO branches start (`camera: gcc camera ahb/xo on`) and the
++ * first CAMCC read still stops the thread, so the clock is not enough -- the
++ * domain is off.
++ *
++ * The ADSP path already votes its rails through the cmd-db
++ * (mondrian_rpmh_write_batch over cx/mx/lcx/lmx/xo), so MMCX is one more line:
++ * take its address and level table from the cmd-db and vote the top corner,
++ * the same way, before CAMCC is touched.
++ */
++extern uint32_t mondrian_cmd_db_addr(const char *id);
++extern const uint16_t *mondrian_cmd_db_data(const char *id, uint32_t *len);
++extern int mondrian_rpmh_write_batch(const uint32_t *addr, const uint32_t *data,
++    uint32_t n);
++
++static int
++cam_mmcx_vote(void)
++{
++	uint32_t addr = mondrian_cmd_db_addr("mmcx.lvl");
++	const uint16_t *tbl;
++	uint32_t len = 0, i, max = 0, corner = 0;
++
++	if (addr == 0) {
++		audio_log("camera: mmcx.lvl not in the cmd-db");
++		return ENOENT;
++	}
++	tbl = mondrian_cmd_db_data("mmcx.lvl", &len);
++	if (tbl == NULL || len < 2) {
++		audio_log("camera: mmcx.lvl has no level table");
++		return ENOENT;
++	}
++	for (i = 0; i < len / 2; i++) {
++		if (tbl[i] > max) {
++			max = tbl[i];
++			corner = i;
++		}
++	}
++	if (mondrian_rpmh_write_batch(&addr, &corner, 1) != 0) {
++		audio_log("camera: mmcx vote failed");
++		return EIO;
++	}
++	audio_log("camera: mmcx.lvl 0x%x -> corner %u", addr, corner);
++	return 0;
++}
++
+ void
+ mondrian_camera_probe(void)
+ {
+@@ -2342,6 +2390,11 @@ mondrian_camera_probe(void)
+ 	if (rc != 0) {
+ 		return;
+ 	}
++	rc = cam_mmcx_vote();
++	if (rc != 0) {
++		audio_log("camera: no MMCX, not touching CAMCC");
++		return;
++	}
+ 	camcc = ml_io_map(CAMCC_BASE, 0x2000);
+ 	if (camcc == 0) {
+ 		audio_log("camera: no CAMCC window");
