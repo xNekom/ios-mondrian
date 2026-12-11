@@ -1,0 +1,45 @@
+# 0590 - the camera probe reads the CAMCC state instead of writing it
+#
+# 0588/0589 wrote the MCLK2 root (0x15038 = parent TCXO, 0x1503c = 0)
+# and enabled the branch without polling; the command thread never
+# answered again, so the write wedges the interconnect. The probe now
+# logs cmd/cfg/en read-only, then does the rails, the reset pulse and
+# the SCCB chip-id read, and the clock sequence is left to a proper
+# clk-rcg2 port with halt polling.
+#
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2289,7 +2289,6 @@
+ 	struct audio_pins p;
+ 	vm_offset_t camcc, vdig, vana, c1, rst;
+ 	uint16_t id = 0;
+-	uint32_t reg;
+ 	int rc;
+ 
+ 	memset(&p, 0, sizeof p);
+@@ -2298,16 +2297,15 @@
+ 		audio_log("camera: no CAMCC window");
+ 		return;
+ 	}
+-	/* MCLK2 = TCXO (parent 0) / 1: 19.2 MHz, root on then branch on. */
+-	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 0x1;
+-	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR) = 0x0;
+-	delay(1000);
+-	reg = *(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE);
+-	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE) = reg | 1u;
+-	delay(5000);
+-	audio_log("camera: mclk2 cmd 0x%x cfg 0x%x en 0x%x -> 0x%x",
++	/*
++	 * Read-only on the clock first. Writing the CAMCC root (0588) wedged
++	 * the interconnect: the boot never reached userspace and the ring kept
++	 * one process (measured 2026-12-11). Report what the bootloader left
++	 * instead; the rails and the bus do not need the write to be tested.
++	 */
++	audio_log("camera: camcc mclk2 cmd 0x%x cfg 0x%x en 0x%x",
+ 	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR),
+-	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR), reg,
++	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR),
+ 	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE));
+ 
+ 	vdig = cam_page(CAM_GPIO_VDIG);

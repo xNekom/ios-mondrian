@@ -129,7 +129,11 @@ the branch halt or waiting for the RCG root to report, and a clock root that
 never starts can wedge the interconnect. Rework it as a clk-rcg2 sequence (poll
 `CFG_RCGR`/branch halt, verify `CMD_RCGR` root enable) and bring MCLK2 up on its
 own before the rails and the I2C. `0589` moves the probe to the ring's
-`camera` command so a wedged clock costs the command thread instead of the boot.
+`camera` command so a wedged clock costs the command thread instead of the boot,
+and `0590` makes the clock read-only: it logs `cmd`/`cfg`/`en` as the
+bootloader left them, then does the rails, the reset pulse and the SCCB read.
+The MCLK sequence stays for a proper clk-rcg2 port (poll the branch halt, verify
+the root enable) instead of the blind writes that wedged the interconnect.
 
 ## Audio
 
