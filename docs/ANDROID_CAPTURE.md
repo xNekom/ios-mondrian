@@ -172,6 +172,15 @@ goes through `ml_io_map(CAMCC_BASE, 0x2000)` and the probe reads `0x15038`,
 `0x20000` (its `reg` in the DT) and keeps the clock and MMCX work, since both
 are what a vendor probe does first.
 
+**Measured with `0597` in (2026-12-11): the block answers.** The ring reads
+`camera: camcc mclk2 cmd 0x80000000 cfg 0x0 en 0x80000000` — root and branch
+off, as the bootloader left them — then `camera: sensor0 id 0x0000 rc 5`: the
+SCCB read runs and NACKs because the sensor has no MCLK. `0598` drives MCLK2 the
+way clk-rcg2 does (source TCXO 0, no divider, `CMD_RCGR` bit 0 with the bit-24
+off status; the branch CBCR bit 0 with the bit-31 halt), logs the final
+registers and elapsed milliseconds, and then lets the rails, the reset pulse and
+the SCCB read run in the same command.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
