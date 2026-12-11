@@ -1,0 +1,34 @@
+xnu 0597: the CAMCC window was too small to hold the register it reads
+
+Every CAMCC access in the camera probe goes through one mapping made with
+`ml_io_map(CAMCC_BASE, 0x2000)`, and the probe then reads `0x15038` -- 0x13038
+bytes past the end of that window. The measurement fits a bad window better than
+a sleeping block: 0595 turns the GCC camera AHB/XO branches on (halt clears) and
+0596 votes `mmcx.lvl` at corner 5 through the cmd-db (accepted, the same batch
+that votes cx/mx at boot), and the first read still stops the thread.
+
+The node's reg is `<0 0x0ade0000 0 0x20000>`, so the probe maps the whole
+0x20000 now. The clock and MMCX work stays: both are correct prerequisites, and
+they are what a vendor probe does before touching the block.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 4fdb972..547646a 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2395,7 +2395,15 @@ mondrian_camera_probe(void)
+ 		audio_log("camera: no MMCX, not touching CAMCC");
+ 		return;
+ 	}
+-	camcc = ml_io_map(CAMCC_BASE, 0x2000);
++	/*
++	 * The window is the node's whole 0x20000, not a page pair: MCLK2 sits at
++	 * 0x15038 and the old 0x2000 mapping put the first read 0x13038 bytes
++	 * past the end of it, which is what stalled the thread -- not the clock
++	 * and not the power domain (measured 2026-12-11: 0595 turned the GCC
++	 * branches on and 0596 voted MMCX, and the read still stopped, while the
++	 * same read is what every other CAMCC register in this file uses).
++	 */
++	camcc = ml_io_map(CAMCC_BASE, 0x20000);
+ 	if (camcc == 0) {
+ 		audio_log("camera: no CAMCC window");
+ 		return;
