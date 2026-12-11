@@ -356,19 +356,33 @@ That decides the layout:
 - **`fastboot boot IMAGE` does not RAM-boot here**: it resets and boots the
   active slot, so a kernel cannot be tested in isolation that way.
 
-**Open: Android's normal boot still dies after init (2026-12-11).** With the
-LOS images on `_b`, `userdata` formatted and fsck-clean, `vbmeta_system_b`
-verity disabled, and a clean BCB, the ABL logs `Recovery:0`, hands off
-(`Start EBS`), and the next boot has `BootReason:1` + `Recovery:1`: a reset
-with no panic in `oops`, no pstore record, and no output on a `console=tty0`
-boot, so the kernel hangs and the watchdog resets it. The LOS recovery boots
-from the same `boot_b`, mounts `system_b`/`vendor_b` (a valid Android 17
-mondrian build) and `userdata`, and its `--wipe_data` runs (the BCB below), yet
-the normal boot still fails. `recovery_b` is **erased** so the ABL uses the
-LOS recovery inside `boot_b`'s ramdisk; re-flash `out/ofox-recovery.img` for
-OrangeFox. Next step is the patched boot cmdline (`tools/boot-cmdline.py` adds
-`console=tty0`, and the panel shows the panic) or a full OTA sideload from the
-LOS recovery — both need eyes on the screen, which is why this is parked.
+**Open: Android's normal boot hangs before the display module loads (2026-12-11).**
+The panel keeps the POCO logo and then the ABL boots OrangeFox, so the kernel
+never reaches `msm_drm` — with this GKI tree the display is a module that init
+loads, and init is where the boot stops. Every other explanation is now ruled
+out with a measurement:
+
+- the images on `_b` are the **official** LineageOS ones (`tools/ota-extract.py`
+  pulls them from the OTA's `payload.bin`; the SHA-256 of boot, vendor_boot,
+  dtbo and vbmeta equals `out/los/*`), and `vbmeta_system_b` now carries the
+  OTA's own 4 KiB image;
+- the kernel and the vendor modules agree (`5.10.269-gki-geff4b40407a1` on both);
+- `super`'s metadata lists the `_b` partitions (slot 0/1) and a dual-slot copy
+  (slot 2) with both `_a` and `_b`, and the recovery mounts `system_b` from it;
+- `/data` was formatted and fsck-cleaned by the LOS recovery, `misc` is zeroed,
+  and the recovery of the same kernel boots;
+- there is **no panic to read**: `oops` holds only recovery boots and
+  `mtdoops.dump_oops=0`, `pstore` stays empty even with `ramoops.console_size`
+  set and mtdoops moved off the MTD, and `console=tty0` shows nothing because
+  fbcon never binds without the display module.
+
+So the boot hangs silently in first-stage init. The next step is a log channel
+that does not depend on the display: add an early writer to the boot ramdisk
+(unpack the LOS `boot.img` ramdisk, wrap `/init` so it appends each step to a
+scratch partition or paints text into the bootloader framebuffer at
+`0xb8000000`), or attach a UART. `tools/ota-extract.py` and the diag images
+(`console=tty0`, `panic=10`, `mtdoops.mtddev=99`) are the pieces already in
+place.
 
 **Slot layout after 2026-12-11: iOS on A, Android on B.** The shim lives in
 `boot_a` (`fastboot flash boot_a shim/out/shim-boot.img`, `--set-active=a`) and
