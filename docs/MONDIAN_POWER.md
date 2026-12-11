@@ -339,6 +339,16 @@ on the boost wait. Measured 2026-11-28 on the `01:05:39` kernel:
 `MONDRIAN HAPTIC: /dev/mondrian-haptic major 20 node ok`. No iOS client has been
 seen opening it yet: the kernel half is proven, the userland route is not.
 
+**The system-sound route asks and is dropped (measured 2026-12-11).**
+`AudioServicesPlaySystemSound` with the vibrate ID `4095` and the peek/pop
+haptics `1519`/`1520`/`1104`, called from a process the UI hook spawns
+(`tools/mondrian-haptic-test.c`, armed through `/private/var/vm/mondrian-run`),
+is accepted by iOS 16 — the ring reads `haptic: play 4095` through
+`haptic: done` — and the node is never opened: the same ring has no
+`actuator node opened`. So that path gives up inside iOS before the kernel, and
+the only route that reaches the cdev is the UI bridge (`mondrianhaptic=1`)
+described below.
+
 The vibrator is not an I²C part. SM8475 drives an LRA from the PMIC's HV
 haptics block on `pm8350b@3`, three SPMI pages (`reg = <0xf000 0xf100 0xf200>`):
 CFG at 0xf000 (enable 0x46 bit 7, VMAX 0x48 = mV/50, play 0x4c = source | 0x80,
@@ -478,6 +488,20 @@ device as PCM, and feed that stream to the PM8350B's pattern engine (or its
 direct-path amplitude) instead of trying to make iOS drive the SWR slave. That
 turns haptics into an audio sink with a known waveform, which is the same shape
 our `mondrian_haptics.c` already knows how to play.
+
+**Tried 2026-12-11: the notifier publishes, and nothing starts.** `0592` adds the
+class under `AppleCLCD`; the ring reads `MONDRIAN HAPT:
+AHSFirmwareReadyNotifier published under AppleCLCD`, and no process appears.
+The reason is the root, not the class: this iOS 16.7.16 firmware has **no
+`com.apple.audio.hapticd`** (`rf
+/System/Library/LaunchDaemons/com.apple.audio.hapticd.plist` answers ENOENT, and
+`proc` lists 146 processes with no haptics daemon), which fits iDroid being an
+iOS 27 project. So on this root the haptic path is the 16.x one: the
+`ButtonResolver` gate and its audio assets under
+`/Library/Audio/Tunings/D22/ButtonHaptics` (that directory exists), with
+backboardd matching a service named **`AppleSPUHapticsAudioDriver`**
+(`IOK backboardd: IOServiceMatched ... AppleSPUHapticsAudioDriver` in the ring).
+This port publishes no such service, which is the piece to write next.
 
 Android keeps its own copy of that idea: `/vendor/etc/vibrator/effect_*.bin` are
 the predefined effects as short amplitude waveforms (243-681 bytes, 8-bit
