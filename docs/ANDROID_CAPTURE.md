@@ -181,6 +181,16 @@ off status; the branch CBCR bit 0 with the bit-31 halt), logs the final
 registers and elapsed milliseconds, and then lets the rails, the reset pulse and
 the SCCB read run in the same command.
 
+**Measured with `0598` in (2026-12-11): the root did not start, and the bits say
+why.** The ring reads `mclk2 root cmd 0x80000000 after 0 ms` and `mclk2 branch
+en 0x80000001 after 100 ms` — root off, branch halted, sensor still NACKing.
+`clk-rcg2.c` defines `CMD_UPDATE = BIT(0)`, `CMD_ROOT_EN = BIT(1)` and
+`CMD_ROOT_OFF = BIT(31)`, and the divider field takes `2*h-1` (the `F` macro
+stores `2*h-1`, `calc_rate` doubles the parent and divides by `hid+1`, so `hid`
+1 is a divider of 1). `0598` wrote `1` — the update bit — and polled bit 24, so
+the root was never enabled. `0599` writes `CFG_RCGR = 1`, `CMD_UPDATE`, then
+`ROOT_EN`, polls `ROOT_OFF`, and only then enables the branch.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
