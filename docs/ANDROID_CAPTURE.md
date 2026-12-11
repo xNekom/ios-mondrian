@@ -87,6 +87,33 @@ Probed by the vendor camera HAL (`dmesg` on the Android 15 firmware):
 carry the register tables; the `.bin` files are Chromatix tuning, not the
 module description.
 
+**The power recipe is in the live tree** (`dt_node` on the four `qcom,cam-sensor`
+nodes of `out/android/mondrian-dump/live-fdt.dtb`):
+
+| sensor | CCI master | CSIPHY | MCLK pad | reset pad | rails |
+| --- | --- | --- | --- | --- | --- |
+| 0 wide | 1 | 2 | 102 | 126 | `cam_vdig` 1.1 V, `cam_vana` 2.8 V, `cam_v_custom1` 1.86 V |
+| 1 front | 0 | 4 | 105 | 127 | `cam_vana` 2.8 V |
+| 2 ultra | 0 | 1 | 101 | 24 | `cam_vana` 2.8 V |
+| 3 macro | 0 | 0 | 100 | 128 | `cam_vio` 1.8 V, `cam_vana` 2.8 V |
+
+The rails are **fixed GPIO regulators**, not PMIC ones: `cam_vana` is
+`gpio-regulator@5` (TLMM 70) and `cam_v_custom1` is `gpio-regulator@7` (TLMM
+97); `cam_vdig` is `gpio-regulator@6` behind a `vin-supply`, and `cam_vio` is
+the PMIC's 1.8 V. The MCLK is CAMCC index `0x50` of
+`/soc/clock-controller@ade0000` at 24 MHz (`clock-rates = <0x124f800>`), and the
+sensor's `cam_clk` regulator is the always-on clock rail. So a bring-up probe is
+two TLMM writes, one CAMCC gate, the reset pad, and a CCI read of the chip-id
+register — no PMIC programming beyond `cam_vio`.
+
+**The CCI bus is bit-bangable.** `cci0_active`'s `pins` property is the string
+list `"gpio110", "gpio111"`, so CCI0's SDA/SCL are ordinary TLMM pads (drive 4,
+pull-up) and a probe can drive them the way `mondrian_audio_probe.c` drives the
+AW88261 I2C, without writing a CCI controller driver. CCI0 itself is at
+`0xac15000` (4 KiB, IRQ GIC SPI 460 / INTID 492) and takes `cci_0_clk_src` and
+`cci_0_clk` from CAMCC (indices 8 and 7). The sensor addresses from the table
+above are the 8-bit writes (wide `0x20`), so the 7-bit target is `0x10`.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
