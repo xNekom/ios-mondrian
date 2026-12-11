@@ -230,9 +230,16 @@ millivolts, `0x4` enable, `0x8` mode (PMIC5 SMPS: retention 3, PFM 4, AUTO 6,
 PWM 7), and the driver sends each one as its own single-command
 `rpmh_write(RPMH_ACTIVE_ONLY_STATE, ...)`. So `0602` left the SMPS disabled and
 the LDO without input. `0603` votes 1255 mV, then enable 1, then mode AUTO, one
-command per register. If the sensor still NACKs after that, the remaining
-suspects are the CCI pull-ups and the 100 µs rail ramp each fixed regulator
-declares.
+command per register.
+
+**Measured with `0603` in (2026-12-11):** `smpb12 0x40100 volt+en+mode(6) done`
+and still `sensor0 id 0x0000 rc 5`. The rail is now enabled, so the NACK is the
+bus, and the live tree says the bus was wrong: `qcom,cci0@ac15000` maps its
+`m1_active`/`m1_suspend` to `cci1_active`/`cci1_suspend` ("gpio112"/"gpio113"),
+and `qcom,cam-sensor0` declares `cci-master = 1`. The probe bit-banged 110/111,
+which are master 0, where nothing is wired. `0604` moves SDA/SCL to 112/113 and
+scans the slave addresses a wide OV64B can be strapped to (0x10, 0x36, 0x20,
+0x6c), because the node has no `reg`.
 
 ## Audio
 
