@@ -21,6 +21,17 @@ The image is opened read-only and never written.
 import struct
 import sys
 
+try:
+	from sparse_image import open_image
+except ImportError:                     # loaded by path, as dsc-patch does
+	import importlib.util as _ilu
+	_spec = _ilu.spec_from_file_location(
+	    "sparse_image",
+	    __file__.replace("hfs-audit.py", "sparse-image.py"))
+	_mod = _ilu.module_from_spec(_spec)
+	_spec.loader.exec_module(_mod)
+	open_image = _mod.open_image
+
 VOLUME_HEADER = 1024
 MAXPATHLEN = 1024
 S_IFMT = 0o170000
@@ -58,7 +69,7 @@ def walk_leaves(volume, fork):
 
 class Volume:
 	def __init__(self, path):
-		self.img = open(path, "rb")
+		self.img = open_image(path, "rb")
 		self.img.seek(VOLUME_HEADER)
 		h = self.img.read(512)
 		sig, version, attrs = struct.unpack(">HHI", h[0:8])

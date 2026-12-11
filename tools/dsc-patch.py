@@ -40,6 +40,7 @@ def load(name):
 
 _dsc = load("dsc-image.py")
 _hfs = load("hfs-audit.py")
+_sparse = load("sparse-image.py")
 
 # AArch64: nop.
 NOP = 0xD503201F
@@ -198,7 +199,7 @@ class HfsImage:
     def write(self, vaddr, want, word):
         name, fork, offset = self.where(vaddr)
         at = fork.physical(offset)
-        with open(self.path, "r+b") as f:
+        with _sparse.open_image(self.path, "r+b") as f:
             f.seek(at)
             if struct.unpack("<I", f.read(4))[0] != want:
                 raise SystemExit("%s+%#x changed between check and write" % (name, at))

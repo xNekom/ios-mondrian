@@ -1,5 +1,41 @@
 # Audio on mondrian
 
+**The tone reaches the HAL and dies at the node (measured 2026-12-11).** With
+the bundle installed, CoreAudio's list is
+`Speaker 41, PuffinOutput 47, Hawking 51, Actuator 54, Codec 58, Null_Device 67`
+and the aggregate (`72`) is the default output over Speaker 41. The hook's
+aggregate spawn plays `/private/var/vm/mondrian-sample.wav` when it exists: the
+client logs `wav 44100 Hz 2 ch 16 bit, 88200 frames -> 96000 at 48000`,
+`ioproc -> 0`, `start -> 0`, the kernel logs `audio node: PCM 256 frames` per
+write and the client `played 96000 frames, peak 11996`. **`tdm pcm` stays
+`in 0 out 0`**, and no `MONDRIAN AMP`/TDM line appears: the node takes the
+frames but the soft ring and the CPU TDM were not started by the open. That,
+not the HAL, is the next gap. `amp start` answers 2 (already started) and
+`amp rd 0x34 0x00` **wedged the control channel** — ping still answers, the
+ring's command thread never does — so read amplifier registers only with the
+pair known to be powered, and expect a reboot after a bad read.
+
+**A root flash drops the HAL driver, and then nothing can play.** Measured
+2026-12-11 on the dual-boot root: `/System/Library/Audio/Plug-Ins/HAL` had no
+`MondrianAudio.driver` (`rf` of its `Info.plist` answered `-2`), so CoreAudio
+fell back to the stock VirtualAudio. The aggregate client still reported
+`create -> 0`, `default -> 0` and `sOut -> 0`, but over VirtualAudio's Speaker:
+`tdm pcm` stayed `in 0 out 0` and a ringtone preview wrote nothing. Install the
+bundle with `tools/install-mondrian-hal.sh out/MondrianAudio.driver` and
+reboot; mediaserverd loads HAL plug-ins only at startup. The cache patch is
+already in the image: `tools/dsc-patch.py out/ios-root-bundle.simg --check`
+reports all four sites `patched` (the tool reads the Android sparse image
+directly through `tools/sparse-image.py`).
+
+**The `adspkeepgraph=1` render loop floods the ring when no client consumes
+it.** The log fills with `gpr rx ... status=1 opcode=0x5001004`, one per token
+(`AR_OP_WRITE_DONE`), tens of thousands of lines in minutes: `dsp frame:
+rendering the hal ring` re-queues the eight periods of the ring in a `for (;;)`
+and the DSP answers each with status 1, so the flood is the loop spinning, not
+a decoder failure. It hides every other line, so read the ring on a boot
+without `adspkeepgraph=1` (the deployment line has `adspnograph=1 adspsoft=1
+adspsoftpcm=1`) and use `rf`/`tdm pcm` for the audio state.
+
 **The speaker plays through the DSP (measured 2026-12-04).** With the ADSP
 authenticated and `adspkeepgraph=1`, the device graph starts (`apm speaker
 config` status=0 and both `start graph` status=0), the AW88261 pair locks to
