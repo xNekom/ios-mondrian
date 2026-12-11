@@ -321,10 +321,11 @@ architecture is not ours, but its findings map onto ours:
   made, `audiomxd` never started IO on the speaker and nothing played. Our iOS
   16 kernel carries `osfmk/ipc/ipc_eventlink.c` and
   `osfmk/mach/mach_eventlink.defs`, but neither `osfmk/kern/syscall_sw.c` nor
-  `osfmk/mach/mach_traps.h` names an eventlink trap, so the same `MIG_BAD_ID`
-  is plausible on our build. Either way the lesson is the same one our
-  `mediaserverd` measurement shows: the process that starts playback is not the
-  one whose device list our aggregate was created in.
+  `osfmk/mach/mach_traps.h` names an eventlink trap — expected, since our tree
+  is the iOS 16 one and the trap is the iOS 27 ABI, so #491's exact mechanism
+  does not apply here. What does is the architecture it exposes: the daemon
+  that starts playback is not the one whose device list our aggregate was
+  created in.
 - **Haptics on the device's motor.** PR #448 (the `dev.darwinkms.panel` fork
   carries it as "iOS haptics, LinearMotor/RichTap/HapticLink") drives the
   phone's actuator from iOS's haptic API. That is the userland half our
