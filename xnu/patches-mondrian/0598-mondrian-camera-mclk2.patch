@@ -1,0 +1,63 @@
+xnu 0598: drive MCLK2, now that CAMCC answers
+
+0597 mapped the whole node and the read came back: `camcc mclk2 cmd
+0x80000000 cfg 0x0 en 0x80000000` -- the root and the branch are off, exactly
+as the bootloader left them -- and the sensor read NACKed (`sensor0 id 0x0000
+rc 5`) because it has no clock. The 0x2000 window was what stopped 0588's clock
+write all along.
+
+This programs the root the way clk-rcg2 does: the mclk parents are {TCXO 0,
+PLL2 even 3, PLL2 main 5} and the 19.2 MHz entry is source 0 with no divider,
+so CFG_RCGR stays 0; CMD_RCGR bit 0 starts the root and bit 24 reports it still
+off. The branch is a CBCR: bit 0 enables, bit 31 is the halt status. Both waits
+log their final register and elapsed milliseconds, then the rails, the reset
+pulse and the SCCB read run as before, so the ring says whether the OV64B40
+answers `0x5664`.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 547646a..c2775b4 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2381,7 +2381,8 @@ mondrian_camera_probe(void)
+ 	struct audio_pins p;
+ 	vm_offset_t camcc, vdig, vana, c1, rst;
+ 	uint16_t id = 0;
+-	int rc;
++	uint32_t v = 0;
++	int i, rc;
+ 
+ 	memset(&p, 0, sizeof p);
+ 	rc = cam_gcc_camera_clock();
+@@ -2418,6 +2419,32 @@ mondrian_camera_probe(void)
+ 	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR),
+ 	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR),
+ 	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE));
++	/*
++	 * With the window fixed the block answers, so drive MCLK2 the way
++	 * clk-rcg2 does. The mclk parents are {TCXO 0, PLL2 even 3, PLL2 main
++	 * 5} and the 19.2 MHz entry is source 0 with no divider, so CFG stays
++	 * 0; CMD bit 0 starts the root and bit 24 reports it still off. The
++	 * branch is a CBCR: bit 0 enables it, bit 31 is its halt status.
++	 */
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR) = 0;
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 1;
++	for (i = 0; i < 100; i++) {
++		v = *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR);
++		if ((v & (1u << 24)) == 0) {
++			break;
++		}
++		delay(1000);
++	}
++	audio_log("camera: mclk2 root cmd 0x%x after %d ms", v, i);
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE) = 1;
++	for (i = 0; i < 100; i++) {
++		v = *(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE);
++		if ((v & 0x80000000u) == 0) {
++			break;
++		}
++		delay(1000);
++	}
++	audio_log("camera: mclk2 branch en 0x%x after %d ms", v, i);
+ 
+ 	vdig = cam_page(CAM_GPIO_VDIG);
+ 	vana = cam_page(CAM_GPIO_VANA);
