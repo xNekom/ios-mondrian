@@ -503,6 +503,16 @@ backboardd matching a service named **`AppleSPUHapticsAudioDriver`**
 (`IOK backboardd: IOServiceMatched ... AppleSPUHapticsAudioDriver` in the ring).
 This port publishes no such service, which is the piece to write next.
 
+**The gate is the audio driver, not ButtonResolver (measured 2026-12-11).**
+`tools/mondrian-haptic-feedback.c`, run inside the firmware through the same run
+file, reads `_feedbackSupportLevel` = **2** — iOS believes the device has a
+Taptic Engine — and sends `impactOccurred`, `selectionChanged` and
+`notificationOccurred:`; all three return and `/dev/mondrian-haptic` is still
+never opened (`actuator node opened` = 0). So the userland feedback gate is
+open, and what is missing is the system's haptic *audio driver*. `0594`
+publishes a bare service named `AppleSPUHapticsAudioDriver` to settle whether
+the registry name is enough or a real IOAudio2 engine has to sit behind it.
+
 Android keeps its own copy of that idea: `/vendor/etc/vibrator/effect_*.bin` are
 the predefined effects as short amplitude waveforms (243-681 bytes, 8-bit
 values climbing like an envelope), played sample by sample by the vibrator HAL.
