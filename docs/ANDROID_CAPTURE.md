@@ -266,19 +266,44 @@ head, and `adb pull` from a recovery for anything that must be exact.
   `fastboot boot IMAGE` does **not** RAM-boot on this ABL: it resets and boots
   the active slot, so it cannot be used to test a kernel in isolation.
 
-Measured 2026-12-10/11 on the first dual-boot repair: the failed boot's record
-reads `recovery: [libfs_mgr] Invalid f2fs superblock on
-'/dev/block/bootdevice/by-name/userdata'`, then `Failed to mount /data: File
-exists` and init's `/system/bin/recovery --prompt_and_wipe_data
---reason=enablefilecrypto_failed`. **`fastboot -w` erases userdata to raw and
-Android does not format it**, so the next boot cannot mount `/data` and init
-stops at the wipe prompt. Format it from a recovery with adb root:
+Measured 2026-12-10/11: the failed boot's record reads `recovery: [libfs_mgr]
+Invalid f2fs superblock on '/dev/block/bootdevice/by-name/userdata'`, then
+`Failed to mount /data: File exists` and init's
+`/system/bin/recovery --prompt_and_wipe_data --reason=enablefilecrypto_failed`.
+**`fastboot -w` erases userdata to raw and Android does not format it**, so the
+next boot cannot mount `/data` and stops at the wipe prompt. Formatting
+`userdata` from a shell is not enough on its own; **the recovery's "Factory data
+reset" is what fixes it**, because it also formats `metadata` through the same
+path Android uses. After that reset the build boots to the launcher.
+
+## The log that survives a reset: `minidump`
+
+`/dev/block/by-name/minidump` (96 MiB, `sda25`) carries the Qualcomm `md_*.BIN`
+sections the ABL writes before the next boot: one section per recorded crash
+holds the **whole kernel log** of that boot, `Kernel command line` included.
+Read it from any recovery:
 
 ```sh
-umount /data
-make_f2fs -f /dev/block/by-name/userdata   # sector size 4096, 41839099 sectors
+adb shell dd if=/dev/block/by-name/minidump of=/tmp/md.bin bs=1M
+adb pull /tmp/md.bin
+python3 tools/minidump-logs.py md.bin      # or strings -a, grep "Kernel panic"
 ```
 
-That reports `sector size = 4096` and `163433 MB`, matching the carved
-partition. `kmsg` from a working Android boot (`Index 2618`) is also in `oops`
-and is the best reference for which services the vendor image brings up.
+Two channels that look usable but are not, measured on this phone:
+
+- `ramoops`/`pstore` never survives a reset: the ABL retrains DDR
+  (`[ddr_retraining] Do ddr retraining` in `logfs`), so `/sys/fs/pstore` stays
+  empty even after `echo c > /proc/sysrq-trigger`. The ramoops console does
+  register and does log; the data is simply gone by the time anything can read it.
+- `mtdoops` needs its module, which does not load before userspace, so it cannot
+  capture a boot that stops early.
+
+A boot that **hangs** instead of panicking leaves no record, so make it panic:
+add `hung_task_panic=1 hung_task_timeout_secs=25` to the `boot` command line
+with `tools/boot-cmdline.py`. That is what exposed `enablefilecrypto_failed` —
+first-stage init blocked on the `/data` mount, the hung-task detector turned it
+into a panic, and the recovery then printed the reason the previous boot had
+recorded. The LineageOS recovery image has `kernel_size = 0`: it boots the
+kernel and command line of the `boot` partition next to it, so a diagnostic
+command line goes in `boot`, not in `recovery`.
+

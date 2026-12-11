@@ -85,6 +85,41 @@ never mount one.
 The names, the `sde` numbering and the A/B pairing are the device's own; a
 `by-name` link that does not appear here is one this session did not resolve.
 
+## The boot slots and how the phone picks one (measured 2026-12-11)
+
+The boot images live on **LUN 4** (`sde`), the dynamic partitions and the data
+partitions on **LUN 0** (`sda`). Read again with `ls -l /dev/block/by-name/`
+and `grep ' sda' /proc/partitions` in the recovery.
+
+| name | block device | size | what it is |
+| --- | --- | --- | --- |
+| `boot_a` | `sde14` | 192 MiB | the **iOS shim** (`ufsroot=darwin`, slot a) |
+| `boot_b` | `sde43` | 192 MiB | the LineageOS 24 kernel (slot b) |
+| `vendor_boot_a` | `sde25` | 96 MiB | the shim's vendor ramdisk |
+| `vendor_boot_b` | `sde54` | 96 MiB | LOS's GKI modules and vendor ramdisk |
+| `dtbo_a` / `dtbo_b` | `sde18` / `sde47` | 24 MiB | the per-slot device tree overlays |
+| `vbmeta_a` / `vbmeta_b` | `sde17` / `sde46` | 128 KiB | the per-slot AVB descriptors |
+| `recovery_a` / `recovery_b` | `sde28` / `sde56` | 100 MiB | the recovery ramdisks (OrangeFox in b) |
+| `vbmeta_system_a` / `_b` | `sda29` / `sda30` | 128 KiB | the dynamic-partition descriptors, **on LUN 0** |
+| `super` | `sda28` | 8.5 GiB | the logical partitions; metadata slot 2 holds both `_a` and `_b` |
+| `userdata` | `sda37` | 159.6 GiB | Android's data (f2fs) |
+| `darwin` | `sda38` | 64 GiB | the iOS root (HFS+) |
+| `misc` | `sda11` | 4 MiB | the bootloader control block |
+
+**Nothing has to be rewritten to switch systems.** The ABL boots
+`boot_<active>` with `vendor_boot_<active>`, `dtbo_<active>` and
+`vbmeta_<active>`, and the active slot is the only switch:
+
+    fastboot --set-active=a    # iOS: boot_a holds the shim, which mounts darwin
+    fastboot --set-active=b    # Android: boot_b holds the LOS kernel
+
+Two rules follow from the same table. A boot control block of `boot-recovery`
+in `misc` (written by a recovery, or by the ABL itself after a failed boot,
+which reports it as `BootReason:1`) sends the next boot to
+`recovery_<active>`; and `fastboot boot IMAGE` is ignored by this ABL — it
+resets into the active slot, so a RAM boot of a new image never happens and a
+command-line change only takes effect after `fastboot flash boot_<slot>`.
+
 ## SMP2P items
 
 Each `qcom,smp2p-*` node names two SMEM items and the remote processor that owns

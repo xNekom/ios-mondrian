@@ -356,33 +356,20 @@ That decides the layout:
 - **`fastboot boot IMAGE` does not RAM-boot here**: it resets and boots the
   active slot, so a kernel cannot be tested in isolation that way.
 
-**Open: Android's normal boot hangs before the display module loads (2026-12-11).**
-The panel keeps the POCO logo and then the ABL boots OrangeFox, so the kernel
-never reaches `msm_drm` — with this GKI tree the display is a module that init
-loads, and init is where the boot stops. Every other explanation is now ruled
-out with a measurement:
-
-- the images on `_b` are the **official** LineageOS ones (`tools/ota-extract.py`
-  pulls them from the OTA's `payload.bin`; the SHA-256 of boot, vendor_boot,
-  dtbo and vbmeta equals `out/los/*`), and `vbmeta_system_b` now carries the
-  OTA's own 4 KiB image;
-- the kernel and the vendor modules agree (`5.10.269-gki-geff4b40407a1` on both);
-- `super`'s metadata lists the `_b` partitions (slot 0/1) and a dual-slot copy
-  (slot 2) with both `_a` and `_b`, and the recovery mounts `system_b` from it;
-- `/data` was formatted and fsck-cleaned by the LOS recovery, `misc` is zeroed,
-  and the recovery of the same kernel boots;
-- there is **no panic to read**: `oops` holds only recovery boots and
-  `mtdoops.dump_oops=0`, `pstore` stays empty even with `ramoops.console_size`
-  set and mtdoops moved off the MTD, and `console=tty0` shows nothing because
-  fbcon never binds without the display module.
-
-So the boot hangs silently in first-stage init. The next step is a log channel
-that does not depend on the display: add an early writer to the boot ramdisk
-(unpack the LOS `boot.img` ramdisk, wrap `/init` so it appends each step to a
-scratch partition or paints text into the bootloader framebuffer at
-`0xb8000000`), or attach a UART. `tools/ota-extract.py` and the diag images
-(`console=tty0`, `panic=10`, `mtdoops.mtddev=99`) are the pieces already in
-place.
+**Android's normal boot failed on `/data`, not in the kernel or the images (measured 2026-12-11).**
+The POCO logo that never leaves and the fall back to recovery are first-stage
+init giving up on `/data`: it retries the mount, then reboots to recovery, which
+prints `Can't load Android system ... Reason: enablefilecrypto_failed`.
+`fastboot -w` had left `userdata` raw (`Invalid f2fs superblock`), and a shell
+`make_f2fs` of `userdata` alone does not put back what Android expects. **A
+factory data reset from the LineageOS recovery fixes it**, because it formats
+`userdata` and `metadata` through the same path Android uses; after it the
+build boots to the launcher. The images were never the problem: boot,
+vendor_boot, dtbo and vbmeta on `_b` are the OTA's own
+(`tools/ota-extract.py`), and kernel and modules both report
+`5.10.269-gki-geff4b40407a1`. `docs/ANDROID_CAPTURE.md` has the log channel that
+proved it — `minidump`, plus `hung_task_panic` to turn a stuck boot into a
+recorded panic.
 
 **Slot layout after 2026-12-11: iOS on A, Android on B.** The shim lives in
 `boot_a` (`fastboot flash boot_a shim/out/shim-boot.img`, `--set-active=a`) and

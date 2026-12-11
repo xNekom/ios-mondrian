@@ -191,6 +191,10 @@ marks
 above 20 visible once the console is off) and `mondrianreset=N` is a second
 clock: a boot that ends at about 45 s is that thread rebooting to fastboot.
 
+On the **Android** slot the log that survives a reset is `minidump`, not
+`pstore`: the ABL retrains DDR, so `ramoops` is gone, and `mtdoops` needs a
+module. `tools/minidump-logs.py` reads it (`docs/ANDROID_CAPTURE.md`).
+
 ## Measured hardware facts
 
 From the live device tree (and from the shim's own dump):
