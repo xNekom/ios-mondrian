@@ -467,7 +467,9 @@ plays it on an audio device whose UID is `Actuator`, which its speaker HAL also
 publishes; the driver opens `/dev/idroid-haptic` while iOS runs that device, the
 host finds the taps and vibrations in the waveform (`HapticDetector`) and plays
 them on the phone's motor with Android's vibrator, using OPPO's linear-motor
-effects or RichTap for taps. The trigger is explicit: **iOS's haptic server
+effects or RichTap for taps. `panel` in that fork name is iDroid's own app
+package (`dev.idroid.panel`, the full-screen host), not a display or backlight
+patch set, so there is no panel work to borrow from it. The trigger is explicit: **iOS's haptic server
 starts only once `AHSFirmwareReadyNotifier` is in the IOKit registry**
 (`add_haptics` in their `kernel/iokit.cpp`). Our port already publishes an
 `Actuator` device in CoreAudio, so the shape to copy is: register
