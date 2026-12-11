@@ -3161,3 +3161,17 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    The GLES line is 605 bytes: the board's line with `mondrianmetalui=1`, `mondrianaudioprobe=2`,
    `mondrianautolock=86400` and `mondrianbt=1` dropped and `mondrian_gpu_hook=1 mondrianfb_fps=1`
    added; the 607-byte ceiling is why four tokens go, and audio loses its boot probe with them.
+
+8. **The panel is a single buffer, so the copy races the scanout (read 2026-12-11).**
+   `MondrianFramebuffer` never allocates a frame: `fPhys = video.v_baseAddr` and
+   `fPixels = mondrian_early_fb_va()` are the ABL's splash framebuffer at `0xb8000000`, and the SSPP
+   scans that same memory while `swap()` copies 18.4 MB into it in 2.3-3.5 ms of an 8.33 ms period.
+   The display therefore reads a buffer that is being rewritten, and the tear line follows the copy:
+   that is the black band across the top and the streaks below, why they appear only while the UI
+   animates, and why the last torn frame stays once the compositor stops presenting (two captures two
+   seconds apart are byte-identical, `out/st-a.png` = `out/st-b.png`). It is neither the renderer (GLES
+   shows it too) nor the copy's geometry (the shape log's one entry covers the whole panel with the
+   right strides). The fix is a second panel buffer: write the back one, flip the SSPP's source to it
+   at the vsync the framebuffer already tracks (`fLastVsync`), and never copy into the buffer being
+   scanned - `mondrian_scan_src0` already programs that address for direct scanout. It costs 18.4 MB
+   and one address in the flip; the copy itself stays, and with it the 2.3-3.5 ms.
