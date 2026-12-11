@@ -241,6 +241,16 @@ which are master 0, where nothing is wired. `0604` moves SDA/SCL to 112/113 and
 scans the slave addresses a wide OV64B can be strapped to (0x10, 0x36, 0x20,
 0x6c), because the node has no `reg`.
 
+**Measured with `0604` in (2026-12-12): master 1 NACKs on all four addresses**
+(`m1 addr 0x10|0x36|0x20|0x6c id 0x0000 rc 5`), so the pair is not the whole
+story. The vendor camera is closed (mondrian-s-oss ships only a `techpack` stub)
+and the node has no `reg`, so neither the reset polarity nor the wired pair can
+be read. `0605` scans the four pinctrl groups the tree defines (cci0 m0 =
+110/111, cci0 m1 = 112/113, cci1 m0 = 114/115, cci1 m1 = 208/209) with the
+reset held low and again released high, logging the idle level of both lines and
+the reply of every plausible address (0x10/0x20/0x36/0x3d/0x6c, EEPROM 0x50,
+actuator 0x0c). One boot answers polarity, bus and address.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is

@@ -1,0 +1,104 @@
+xnu 0605: scan both CCI0 masters and both reset polarities in one boot
+
+Measured with 0604 in: all four addresses NACK on CCI0 master 1 (TLMM 112/113),
+and every earlier boot NACKed on master 0 (110/111). The rail (S12 volt+enable+
+mode), the MCLK (root, branch, pad 102) and the domain are proven, so the
+remaining unknowns are the reset polarity and which pair the wide module is
+really wired to -- and neither is readable: the vendor camera is closed (only a
+techpack stub ships in mondrian-s-oss) and the sensor node has no `reg`.
+
+0605 turns the boot into the instrument: it scans CCI0 master 1 (112/113) and
+master 0 (110/111) with the reset held low and again with it released high,
+logging the idle level of both lines first (a line stuck low means a bus problem,
+not an address) and the reply of every plausible address, the EEPROM's 0x50 and
+the actuator's 0x0c included. One boot answers polarity, bus and slave address.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 6839fef..4319e66 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2433,6 +2433,43 @@ cam_s12_vote(void)
+ 	return 0;
+ }
+ 
++/*
++ * Neither the reset polarity nor the bus pair is in anything this port can
++ * read: the vendor camera is closed (techpack only ships the stub), the sensor
++ * node has no `reg`, and the pinctrl mapping alone did not produce an ACK. One
++ * boot tries every combination: the four pinctrl groups the tree defines
++ * (cci0 m0 = 110/111, cci0 m1 = 112/113, cci1 m0 = 114/115, cci1 m1 =
++ * 208/209), reset held low and reset released high, logging the idle level of
++ * both lines first (a line stuck low means the bus, not the address) and the
++ * reply of every plausible address, the EEPROM's included.
++ */
++static void
++cam_bus_scan(const char *bus, unsigned sda_pin, unsigned scl_pin,
++    vm_offset_t rst, int rst_level)
++{
++	static const uint8_t addrs[] = { 0x10, 0x20, 0x36, 0x3d, 0x6c, 0x0c, 0x50 };
++	struct audio_pins p;
++	uint16_t id;
++	uint32_t k;
++	int rc;
++
++	cam_drive(rst, rst_level);
++	delay(2000);
++	p.sda = cam_page(sda_pin);
++	p.scl = cam_page(scl_pin);
++	audio_pin_release(p.sda);
++	audio_pin_release(p.scl);
++	delay(1000);
++	audio_log("camera: %s rst%d idle sda %d scl %d", bus, rst_level,
++	    audio_pin_level(p.sda), audio_pin_level(p.scl));
++	for (k = 0; k < sizeof(addrs) / sizeof(addrs[0]); k++) {
++		id = 0;
++		rc = cam_sccb_read(&p, addrs[k], CAM_CHIP_ID_REG, &id);
++		audio_log("camera: %s rst%d addr 0x%02x id 0x%04x rc %d",
++		    bus, rst_level, addrs[k], id, rc);
++	}
++}
++
+ void
+ mondrian_camera_probe(void)
+ {
+@@ -2575,26 +2612,20 @@ mondrian_camera_probe(void)
+ 	cam_drive(rst, 1);
+ 	delay(10000);
+ 
+-	p.sda = cam_page(CAM_GPIO_SDA);
+-	p.scl = cam_page(CAM_GPIO_SCL);
+-	audio_pin_release(p.sda);
+-	audio_pin_release(p.scl);
+-	delay(1000);
+-
+-	{
+-		static const uint8_t addrs[] = { 0x10, 0x36, 0x20, 0x6c };
+-		uint32_t k;
+-
+-		for (k = 0; k < sizeof(addrs) / sizeof(addrs[0]); k++) {
+-			id = 0;
+-			rc = cam_sccb_read(&p, addrs[k], CAM_CHIP_ID_REG, &id);
+-			audio_log("camera: m1 addr 0x%02x id 0x%04x rc %d",
+-			    addrs[k], id, rc);
+-			if (rc == 0 && id != 0) {
+-				break;
+-			}
+-		}
+-	}
++	p.sda = cam_page(112);
++	p.scl = cam_page(113);
++
++	cam_bus_scan("m1", 112, 113, rst, 0);
++	cam_bus_scan("m0", 110, 111, rst, 0);
++	cam_bus_scan("c1m0", 114, 115, rst, 0);
++	cam_bus_scan("c1m1", 208, 209, rst, 0);
++	cam_bus_scan("m1", 112, 113, rst, 1);
++	cam_bus_scan("m0", 110, 111, rst, 1);
++	cam_bus_scan("c1m0", 114, 115, rst, 1);
++	cam_bus_scan("c1m1", 208, 209, rst, 1);
++	id = 0;
++	rc = cam_sccb_read(&p, 0x10, CAM_CHIP_ID_REG, &id);
++	audio_log("camera: last bus 0x10 id 0x%04x rc %d", id, rc);
+ 	mondrian_log_flush_now();
+ }
+ 
