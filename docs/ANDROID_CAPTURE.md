@@ -218,6 +218,18 @@ bit-bangs), its `gpios` are 102 (MCLK2) and 126 (reset), and
 `qcom,init-voltage = 0x132a40` (1.255 V) that the bootloader leaves off. `0602`
 votes S12 at 1255 mV through the cmd-db before the rails.
 
+**Measured with `0602` in (2026-12-11): the vote lands and the sensor still
+NACKs.** The ring reads `smpb12 0x40100 -> 1255 mV` (the cmd-db calls the
+resource `smpb12`, not `pm8350_s12`), then the pad, root and branch as before,
+and `sensor0 id 0x0000 rc 5`. So the S12 vote was accepted by the RSC and the
+sensor still does not answer. The open question is the **RPMh VRM command
+layout**: the vendor's `rpmh-regulator.c` writes more than a millivolt count into
+the resource (the mode/enable encoding shares the data word), and this port's
+batch sends `data` byte-for-byte, which is right for the ARC `.lvl` resources the
+ADSP votes and unproven for a VRM. Read that encoding from the vendor source
+before the next vote; the alternative suspects are the CCI pull-ups and the LDO
+ramp (each regulator declares a 100 µs ramp delay).
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
