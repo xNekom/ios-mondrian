@@ -292,6 +292,17 @@ mondrian_metal_loaded(void)
 	}
 	mondrian_probe_assetloader();
 	if (access("/private/var/vm/mondrian-gpu-log", F_OK) == 0) {
+		/*
+		 * The frontend reads these in its own constructors, which run when
+		 * Metal loads the CA bundle after this image: set them here and not
+		 * in mondrian_metal_make, which runs too late. SHENG_LOG_GPU keeps
+		 * the pipeline journal, NMB_LOG_STDERR mirrors refusals to stderr
+		 * (the plug-in's log), NATIVE_METAL_ABORT_PROBE prints the registers
+		 * and frames of an abort.
+		 */
+		setenv("SHENG_LOG_GPU", "1", 1);
+		setenv("NMB_LOG_STDERR", "1", 1);
+		setenv("NATIVE_METAL_ABORT_PROBE", "1", 1);
 		mondrian_metal_logging = 1;
 		_dyld_register_func_for_add_image(mondrian_image_added);
 		mondrian_metal_watch_aegir();
