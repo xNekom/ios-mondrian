@@ -46,9 +46,15 @@ fetch() {	# repository, revision, directory, patches...
 		fi
 	done
 }
-fetch https://github.com/UniXNU/AdrenoMetal.git "$AM_PIN" AdrenoMetal "$root/tools/m2v/adrenometal-ios16.patch" "$root/tools/m2v/adrenometal-globaltraceobjectid.patch" "$root/tools/m2v/adrenometal-device-query-log.patch" "$root/tools/m2v/adrenometal-mps-conformance.patch" "$root/tools/m2v/adrenometal-surface-copy-fallback.patch" "$root/tools/m2v/adrenometal-no-copy-copy.patch"
+# Each tree is frozen as one patch against its pinned upstream: the per-change files
+# in tools/m2v are the history of how it got here, but two of them (the AdrenoMetal
+# surface-copy fallback and the runtime's texture storage) no longer apply to the pin
+# and the tree's newest work was never written down as one. `tools/m2v/*-mondrian.patch`
+# is a `git diff` of the tree as it builds today, verified to rebuild it byte for byte
+# from the pin, so a fresh clone produces the same stack the phone runs.
+fetch https://github.com/UniXNU/AdrenoMetal.git "$AM_PIN" AdrenoMetal "$root/tools/m2v/adrenometal-mondrian.patch"
 A=$B/AdrenoMetal
-fetch https://github.com/steelbrain/metal2vulkan.git "$M2V_PIN" metal2vulkan "$A/bridge/patches/00"*.patch "$root/tools/m2v/metal2vulkan-hakios.patch" "$root/tools/m2v/metal2vulkan-runtime-port.patch" "$root/tools/m2v/metal2vulkan-rog-degrade.patch" "$root/tools/m2v/metal2vulkan-block-bytes.patch" "$root/tools/m2v/metal2vulkan-pass-extent.patch"
+fetch https://github.com/steelbrain/metal2vulkan.git "$M2V_PIN" metal2vulkan "$root/tools/m2v/metal2vulkan-mondrian.patch"
 S=$B/metal2vulkan
 
 $LLVM_AS -o obj/runtime_examples.air "$S/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll"

@@ -1,0 +1,398 @@
+diff --git a/NativeBridgeMetalFrontend.h b/NativeBridgeMetalFrontend.h
+index 25ed8e5..1f45ee7 100644
+--- a/NativeBridgeMetalFrontend.h
++++ b/NativeBridgeMetalFrontend.h
+@@ -32,5 +32,7 @@ bool native_bridge_metal_work_stats(uint64_t out[10]);
+ size_t native_bridge_metal_benchmark(id device, const char *metallib, unsigned pairs, char *out, size_t size);
+ // Lets go of every held IOSurface import whose surface only the import still retains (also done at each command buffer's completion).
+ void native_bridge_metal_trim_surface_imports(void);
++// (hakios) Core Animation's uber shader variants: set by the plug-in (see the frontend's variantFunction()).
++extern const void *(*native_bridge_metal_variant_hook)(const char *name, const char *label, const char *pipeline, int vertex, size_t *length);
+ }
+ #endif
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index aec500d..831b7df 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -183,7 +183,7 @@ static Timed gTimeResourceWait;
+ static std::atomic<uint64_t> gResourceChecks,gResourceSkipped;
+ static Timed gTimeSurfaceFlush;
+ static std::atomic<uint64_t> gSurfaceFlushBytes,gSurfaceFlushDuplicates;
+-struct EncodedWork {uint32_t passes,draws,dispatches,blits;uint64_t pixels;};
++struct EncodedWork {uint32_t passes,draws,dispatches,blits;uint32_t big,small;uint64_t pixels;};
+ struct CommitRecord {uint64_t committedUs=0,callbackUs=0,ageUs=0;int64_t scheduledUs=-1;uint32_t index=0;EncodedWork work={};};
+ static CommitRecord gCommitRing[32];
+ // Where the time between two render commits goes, by how long that interval was: [0] under 11 ms, [1] to 16.7, [2] to 33, [3] to 200 ms
+@@ -870,6 +870,10 @@ static void answerMissing(NSInvocation *invocation) {
+ - (void)forwardInvocation:(NSInvocation *)invocation {answerMissing(invocation);}
+ // SPI that attributes a resource's memory to another process (iPadOS 27 QuartzCore sends it for every buffer and texture). Nothing to attribute.
+ - (void)setResponsibleProcess:(int)pid {(void)pid;}
++// Metal's GPU-trace identity (MTLCommandBuffer/MTLCommandEncoder SPI), asked by MetalPerformanceShaders'
++// MPSCommandBufferImageCache as the key of its per-command-buffer cache. Answering nil made the cache
++// constructor dereference the nil key (PridePosterExtension, MPSCore MPSAutoCache, 2026-12-06).
++- (uint64_t)globalTraceObjectID {return (uint64_t)(uintptr_t)self;}
+ @end
+ 
+ // ---- resources ----
+@@ -892,6 +896,11 @@ static void waitForResource(id resource);
+ @property(nonatomic) NSUInteger heapOffset;
+ // A surface import's own surface object, which the runtime buffer retains until it is freed (surfaceBuffer); nullptr otherwise.
+ @property(nonatomic) IOSurfaceRef importedSurface;
++// A no-copy request whose pages the driver would not import, answered with a copy: the
++// client's deallocator still runs when this buffer dies, as it would have with the import.
++@property(nonatomic,copy) void (^copiedDeallocator)(void *, NSUInteger);
++@property(nonatomic) void *copiedPointer;
++@property(nonatomic) NSUInteger copiedLength;
+ @end
+ @interface NBTexture : NBObject
+ @property(nonatomic) NmbTexture *handle;
+@@ -925,6 +934,7 @@ static void releaseSurface(void *context,void *,uint64_t) {DetailSpan timing(7,(
+ - (void)dealloc {
+  DetailSpan timing(4,(uintptr_t)_handle);
+  nmb_buffer_release(_handle);
++ if(_copiedDeallocator){_copiedDeallocator(_copiedPointer,_copiedLength);_copiedDeallocator=nil;}
+ }
+ - (NSUInteger)length {return nmb_buffer_length(_handle);}
+ - (void *)contents {return nmb_buffer_contents(_handle);}
+@@ -994,6 +1004,17 @@ static void holdImport(uint64_t identity,uint64_t address,uint64_t bytes,NBBuffe
+  pruneHeldImports(false,gone);
+  gHeldImports[{identity,address,bytes}]={buffer,buffer.importedSurface};
+ }
++// (hakios) Turnip there imports a host pointer only as an IOSurface's memory, which its kernel makes a buffer of by the surface's ID:
++// the surface mapped at base is told to it (tools/mesa/hakios-drm: hakios_drm_host_surface) before the runtime imports the pages.
++static void tellHostSurface(IOSurfaceRef surface,void *base,size_t bytes) {
++ static void (*tell)(const void *,uint64_t,uint32_t);
++ static std::once_flag once;
++ std::call_once(once,[]{
++  if(void *turnip=gLoaderPath.empty()?nullptr:dlopen(gLoaderPath.c_str(),RTLD_NOW|RTLD_NOLOAD))
++   tell=(void (*)(const void *,uint64_t,uint32_t))dlsym(turnip,"hakios_drm_host_surface");
++ });
++ if(tell)tell(base,bytes,IOSurfaceGetID(surface));
++}
+ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
+  struct Key {uint64_t identity,address,bytes;};
+  const Key value={IOSurfaceGetID(surface),(uintptr_t)base,bytes};
+@@ -1005,8 +1026,25 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
+  NBBuffer *buffer=key?[gSurfaceImports objectForKey:key]:nil;
+  if(buffer){if(key)holdImport(value.identity,value.address,value.bytes,buffer,gone);return buffer;}
+  // The surface keeps its CPU mapping (the imported pages) until the import is freed.
++ tellHostSurface(surface,base,bytes);
+  NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,releaseSurface,(void *)CFRetain(surface));
+- if(!handle){CFRelease(surface);NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
++ if(!handle){
++  /*
++   * Turnip refuses to import these pages (HostMemory not representable), and a
++   * nil buffer here means a nil texture for every client that asked - the app
++   * switcher's snapshot cards are the visible case. Copy the surface once and
++   * hand back a plain buffer: correct for a read-only snapshot, and a render
++   * into it loses only that surface's live update rather than the frame.
++   */
++  static std::atomic<unsigned> copies;
++  NmbBuffer *copy=nmb_buffer_new(gDevice,bytes,MTLResourceStorageModeShared,(const void *)base);
++  CFRelease(surface);
++  if(!copy){NBLOG(@"native-metal: surface import and copy refused: %@",lastError());return nil;}
++  unsigned n=copies.fetch_add(1);
++  if(n<4)NBLOG(@"native-metal: surface copied (%llu bytes) for the refused import",(unsigned long long)bytes);
++  buffer=[NBBuffer new];buffer.handle=copy;buffer.options=MTLResourceStorageModeShared;
++  return buffer;
++ }
+  gSurfaceImportsMade++;buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;buffer.importedSurface=surface;
+  if(key) {
+   // Associations whose import is gone are pruned whenever the table has doubled since the last pruning; a live one is never evicted.
+@@ -1442,8 +1480,41 @@ static std::string quartzCoreCallers();
+ // no runtime handle: it is stitched from its bitcode (functionBitcode) and refused as a pipeline's own function.
+ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name);
+ static bool forEachLibraryEntry(NBLibrary *library,const std::function<bool(const std::string &,int)> &visit);
++// (hakios) The module of the variant of a Core Animation uber shader a pipeline is made of (its function's name, the function's
++// label, the pipeline's label, vertex or not), from the plug-in that knows QuartzCore's pipeline library; null: the function itself.
++extern "C" const void *(*native_bridge_metal_variant_hook)(const char *,const char *,const char *,int,size_t *);
++const void *(*native_bridge_metal_variant_hook)(const char *,const char *,const char *,int,size_t *);
++static id<MTLFunction> variantFunction(id<MTLFunction> f,NSString *pipeline,bool vertex) {
++ if(!f || ![f.name hasPrefix:@"fixed_"])return f;
++ size_t length=0;
++ NSString *label=[f respondsToSelector:@selector(label)]?[(id)f label]:nil;
++ const void *air=native_bridge_metal_variant_hook(f.name.UTF8String,label.UTF8String,pipeline.UTF8String,vertex,&length);
++ if(!air || !length)return f;
++ static NSMutableDictionary *libraries;static std::mutex lock;
++ id library;
++ {std::lock_guard<std::mutex> hold(lock);
++  if(!libraries)libraries=[NSMutableDictionary dictionary];
++  NSNumber *key=@((uintptr_t)air);
++  library=libraries[key];
++  if(!library){library=native_bridge_metal_library_with_air(air,length);if(library)libraries[key]=library;}}
++ if(!library)return f;
++ NSString *name=[[library functionNames] containsObject:f.name]?f.name:[[library functionNames] firstObject];
++ MTLFunctionConstantValues *values=[f isKindOfClass:[NBFunction class]]?((NBFunction *)f).constantValues:nil;
++ NSError *error=nil;
++ id<MTLFunction> chosen=values?[library newFunctionWithName:name constantValues:values error:&error]:[library newFunctionWithName:name];
++ if(!chosen && values)chosen=[library newFunctionWithName:name];
++ return chosen?:f;
++}
++
+ @implementation NBLibrary
+ - (void)dealloc {DetailSpan timing(9,(uintptr_t)_handle);nmb_library_release(_handle);}
++// (hakios) iOS 16's pipeline library builder (MTLPipelineLibrary over pipelines.desc) asks with Metal's function cache, which holds
++// nothing of this device's: the same as without it.
++- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values functionCache:(id)cache
++                                 error:(NSError **)error {
++ (void)cache;
++ return values?[self newFunctionWithName:name constantValues:values error:error]:[self newFunctionWithName:name];
++}
+ - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values error:(NSError **)error {
+  return [self nb_newFunctionWithName:name constantValues:values zeroRest:NO error:error];
+ }
+@@ -1827,6 +1898,9 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+ // waiting for their encoder (dumpPending), how many passes and kernels it encoded so far, and whether it is the plugin's own readback.
+ @property(nonatomic,strong) NSMutableArray *dumpTargets,*dumpPending;
+ @property(nonatomic) uint32_t dumpPasses,dumpKernels;
++// PORT DIAG (mondrian): the shape of the last render pass, taken from its descriptor when the
++// encoder is created - the label is only set later, so endEncoding needs these carried over.
++@property(nonatomic) uint64_t logW,logH;@property(nonatomic) uint32_t logFmt,logLoad,logStore;
+ @property(nonatomic) BOOL dumpReadback;
+ @property(nonatomic,strong) NBTexture *wallpaperOutput;
+ @property(nonatomic,strong) NSMutableArray<NSString *> *dumpLog;   // its passes and first draws, as encoded (NBEncoder dumpDraw:)
+@@ -2178,6 +2252,51 @@ static uint64_t encodeCommandOf(id object) {
+ - (void)endEncoding {
+  if(self.label.length)for(NSMutableDictionary *entry in _dumpEntries)entry[@"encoder"]=self.label;
+  if(_dumpDraws)dumpLine(_commandBuffer,[NSString stringWithFormat:@"pass %u: %u draws %@",_commandBuffer.dumpPasses,_dumpDraws,self.label?:@""]);
++ // PORT DIAG (mondrian): the shape of the render passes, in windows. The console relay drops a
++ // process's stderr in bursts, so one line per pass loses most of them (measured: three of a
++ // frame's ten survived); every pass is recorded in a small ring instead and one line every
++ // 200 ms carries the window's histogram and its last entries. Armed by a file, bounded.
++ //   tag: A the canvas (assembly-encoder), O an offscreen layer, F the framebuffer, - other
++ //   each tail entry is [tag]WxH lLOAD sSTORE, so a transition frame reads in order.
++ {
++  struct PassEntry {uint64_t w,h;uint32_t load,store;char tag;};
++  static PassEntry ring[64];
++  static unsigned wrote=0,prev=0,lines=0;
++  static uint64_t lastMs=0;
++  NSString *lb=self.label;
++  char tag='-';
++  if([lb containsString:@"coreanimation.assembly-encoder"])tag='A';
++  else if([lb containsString:@"coreanimation.offscreen-encoder"])tag='O';
++  else if([lb containsString:@"MONDRIAN FB"])tag='F';
++  ring[wrote&63]=PassEntry{_commandBuffer.logW,_commandBuffer.logH,
++      _commandBuffer.logLoad,_commandBuffer.logStore,tag};
++  wrote++;
++  struct timespec ts={};clock_gettime(CLOCK_MONOTONIC,&ts);
++  const uint64_t now=(uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
++  if(now-lastMs>=200) {
++   const bool armed=access("/private/var/vm/mondrian-passlog",F_OK)==0;
++   lastMs=now;
++   if(armed && lines<300) {
++    lines++;
++    unsigned counts[4]={0,0,0,0};
++    const unsigned first=prev>(wrote>64?wrote-64:0)?prev:(wrote>64?wrote-64:0);
++    for(unsigned k=first;k<wrote;k++) {
++     const char t=ring[k&63].tag;
++     counts[t=='A'?0:t=='O'?1:t=='F'?2:3]++;
++    }
++    char tail[420]={0};size_t at=0;
++    const unsigned from=wrote>12?wrote-12:0;
++    for(unsigned k=from;k<wrote && at<sizeof(tail)-24;k++) {
++     at+=snprintf(tail+at,sizeof(tail)-at,"%c%llux%llul%us%u ",
++         ring[k&63].tag,(unsigned long long)ring[k&63].w,(unsigned long long)ring[k&63].h,
++         ring[k&63].load,ring[k&63].store);
++    }
++    fprintf(stderr,"metal2vulkan: passlog %u A%u O%u F%u X%u | %s\n",
++        wrote-first,counts[0],counts[1],counts[2],counts[3],tail);
++    prev=wrote;
++   }
++  }
++ }
+  if(_dumpRuns.count>1 || _dumpDraws>6)for(NSArray *run in _dumpRuns)
+   dumpLine(_commandBuffer,[NSString stringWithFormat:@"pass %u run: draws %@..%lu | %@ | depth %@",_commandBuffer.dumpPasses,run[2],
+                            (unsigned long)([run[2] unsignedIntegerValue]+[run[3] unsignedIntegerValue]-1),run[0],run[1]]);
+@@ -2939,6 +3058,13 @@ static char kUserDictionaryKey;
+  NmbRenderPassDescriptor pass={};
+  std::vector<SingleSampleCopy> resolveCopies;
+  _dumpPasses++;
++ {
++  MTLRenderPassColorAttachmentDescriptor *c=d.colorAttachments[0];
++  const uint64_t w=d.renderTargetWidth?d.renderTargetWidth:(c.texture?c.texture.width:0);
++  const uint64_t h=d.renderTargetHeight?d.renderTargetHeight:(c.texture?c.texture.height:0);
++  self.logW=w;self.logH=h;self.logFmt=c.texture?(uint32_t)c.texture.pixelFormat:0;
++  self.logLoad=(uint32_t)c.loadAction;self.logStore=(uint32_t)c.storeAction;
++ }
+  if(dumpMaybe(self)) {
+   if(!_dumpTargets)_dumpTargets=[NSMutableArray array];
+   _dumpPending=[NSMutableArray array];
+@@ -2970,7 +3096,7 @@ static char kUserDictionaryKey;
+   id<MTLTexture> first=d.colorAttachments[0].texture;
+   if(first) {
+    const uint64_t pixels=(uint64_t)first.width*first.height;
+-   gPasses++;gPassPixels+=pixels;encodedWork.passes++;encodedWork.pixels+=pixels;
++   gPasses++;gPassPixels+=pixels;encodedWork.passes++;encodedWork.pixels+=pixels;if(pixels>=3u*1024u*1024u)encodedWork.big++;else encodedWork.small++;
+    uint64_t seen=gBiggestPass.load();while(pixels>seen && !gBiggestPass.compare_exchange_weak(seen,pixels)){}
+    if(pixels>=2000000)gFullScreenPasses++;
+   }
+@@ -4150,6 +4276,24 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+  void *context=deallocator?(__bridge_retained void *)[deallocator copy]:nullptr;
+  NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,pointer,length,options,context?releaseBlock:nullptr,context);
+  if(!handle) {
++  /*
++   * Turnip will not import these pages (HostMemory not representable; the
++   * ring counts thousands of these in backboardd), so the client used to get
++   * nil - which is a missing surface or a black element. Copy the bytes and
++   * keep the client's deallocator for when this buffer dies: the GPU never
++   * reads the client's pages, so the copy is correct for every use Metal
++   * allows a no-copy buffer to have.
++   */
++  static std::atomic<unsigned> copied;
++  NmbBuffer *copy=nmb_buffer_new(gDevice,length,options,pointer);
++  if(copy){
++   NBBuffer *buffer=[NBBuffer new];buffer.handle=copy;buffer.options=options;
++   buffer.copiedPointer=pointer;buffer.copiedLength=length;
++   if(context)buffer.copiedDeallocator=(__bridge_transfer void (^)(void *,NSUInteger))context;
++   unsigned n=copied.fetch_add(1);
++   if(n<4)NBLOG(@"native-metal: no-copy buffer copied (%llu bytes) for the refused import",(unsigned long long)length);
++   return (id<MTLBuffer>)buffer;
++  }
+   if(context)(void)(__bridge_transfer id)context;
+   NBLOG(@"native-metal: no-copy buffer refused: %@",lastError());return nil;
+  }
+@@ -4367,6 +4511,13 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+  if(reflection)*reflection=nil;
++ // (hakios) Core Animation's uber shaders: the variant of the pipeline (native_bridge_metal_variant_hook) in place of the function
++ if(native_bridge_metal_variant_hook && ([d.vertexFunction.name hasPrefix:@"fixed_"] || [d.fragmentFunction.name hasPrefix:@"fixed_"])) {
++  id<MTLFunction> vertex=variantFunction(d.vertexFunction,d.label,true),fragment=variantFunction(d.fragmentFunction,d.label,false);
++  if(vertex!=d.vertexFunction || fragment!=d.fragmentFunction) {
++   d=[d copy];d.vertexFunction=vertex;d.fragmentFunction=fragment;
++  }
++ }
+  auto *p=new NBRenderDescriptor();
+  if(!renderDescriptor(d,p,error)) {
+   static std::atomic<int> told{0};
+@@ -4550,7 +4701,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+ #if defined(__arm64e__)
+  if(!base){NBLOG(@"native-metal: no _MTLDevice");return nil;}
+ #else
+- if(!base || class_getInstanceSize(base)!=536){NBLOG(@"native-metal: unexpected _MTLDevice ABI");return nil;}
++ if(!base){NBLOG(@"native-metal: no _MTLDevice");return nil;}  // (hakios: iOS 16.5, whose _MTLDevice is of another size)
+ #endif
+ #endif
+  if(!base)base=[NSObject class];
+@@ -4569,7 +4720,21 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+    {"NBQueue","MTLCommandQueue"},{"NBCommandBuffer","MTLCommandBuffer"},{"NBEncoder","MTLCommandEncoder"},
+    {"NBComputeEncoder","MTLComputeCommandEncoder"},{"NBRenderEncoder","MTLRenderCommandEncoder"},{"NBBlitEncoder","MTLBlitCommandEncoder"},
+    {"NBHeap","MTLHeap"},{"NBBinaryArchive","MTLBinaryArchive"}};
+-  for(const auto &c:conformances){Class k=objc_getClass(c[0]);Protocol *pr=objc_getProtocol(c[1]);if(k&&pr)class_addProtocol(k,pr);}}
++  for(const auto &c:conformances){Class k=objc_getClass(c[0]);Protocol *pr=objc_getProtocol(c[1]);
++   if(k&&pr)class_addProtocol(k,pr);
++   else fprintf(stderr,"MONDRIAN CONF missing class %s protocol %s\n",c[0],c[1]);}
++  // MPS asks whether a Metal object conforms to its own protocols (MPSCommandBuffer, ...) before it will use it as one.
++  // Nothing here implements those methods, so the answer costs nothing but the missing-selector path answers nil; add the
++  // conformance so the caller takes its own path instead of returning nil (PridePosterExtension, MPSAutoCache, 2026-12-06).
++  {unsigned np=0;Protocol * __unsafe_unretained *list=objc_copyProtocolList(&np);
++   Class cb=objc_getClass("NBCommandBuffer");
++   Protocol *mtl=objc_getProtocol("MTLCommandBuffer");
++   fprintf(stderr,"MONDRIAN CONF cb %p mtl %p conforms %d protocols %u\n",cb,mtl,
++       cb&&mtl?class_conformsToProtocol(cb,mtl):-1,np);
++   if(cb){for(unsigned i=0;i<np;i++){const char *pn=protocol_getName(list[i]);
++       if(pn&&strncmp(pn,"MPS",3)==0){class_addProtocol(cb,list[i]);
++           fprintf(stderr,"MONDRIAN CONF cb + %s\n",pn);}}}
++   free(list);}}
+  objc_registerClassPair(cls);
+  gDeviceObject=[cls new];
+  return gDeviceObject;
+@@ -4868,8 +5033,8 @@ extern "C" size_t native_bridge_metal_telemetry(char *out,size_t size) {
+   for(uint32_t k=0;k<20 && k<newest;k++) {
+    const CommitRecord &r=gCommitRing[(newest-k)%32];
+    if(r.index!=newest-k)continue;
+-   row("K%u t=%llu.%03llus rp%u dr%u kpx%llu cs%u bl%u ctc=%lluus",r.index,(unsigned long long)(r.committedUs/1000000),(unsigned long long)((r.committedUs/1000)%1000),
+-    r.work.passes,r.work.draws,(unsigned long long)(r.work.pixels>>10),r.work.dispatches,r.work.blits,(unsigned long long)r.callbackUs);
++   row("K%u t=%llu.%03llus rp%u dr%u kpx%llu big%u small%u cs%u bl%u ctc=%lluus",r.index,(unsigned long long)(r.committedUs/1000000),(unsigned long long)((r.committedUs/1000)%1000),
++    r.work.passes,r.work.draws,(unsigned long long)(r.work.pixels>>10),r.work.big,r.work.small,r.work.dispatches,r.work.blits,(unsigned long long)r.callbackUs);
+    if(k<4)row("E%u age=%lluus scheduled=%lldus",r.index,(unsigned long long)r.ageUs,(long long)r.scheduledUs);
+   }
+  }
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+index ccea667..8bf6093 100644
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -48,10 +48,16 @@ fn guard<T>(fallback: T, body: impl FnOnce() -> Result<T, String>) -> T {
+     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+         Ok(Ok(value)) => value,
+         Ok(Err(why)) => {
++            if std::env::var_os("SHENG_LOG_GPU").is_some() {
++                eprintln!("mondrian-metal: refused: {why}");
++            }
+             set_error(why);
+             fallback
+         }
+         Err(_) => {
++            if std::env::var_os("SHENG_LOG_GPU").is_some() {
++                eprintln!("mondrian-metal: panic in the Metal runtime");
++            }
+             set_error("panic in the Metal runtime".into());
+             fallback
+         }
+@@ -580,10 +586,17 @@ pub unsafe extern "C" fn nmb_device_answer_selector(index: usize, kind: *mut u32
+ /// against and which `supportsFamily:` answers true even where rows of Apple's tables are not exact here. The OS takes its only working path
+ /// through them: Core Image's Metal context needs Apple2 (`CIMetalDeviceIsSupported`), and without it falls back to an OpenGL ES context
+ /// this device has none of (iconservicesagent crashed in `CI::GLContext::init`, int-155); QuartzCore splits a frame into command buffers of
+-/// 128 draws where Apple3 is false (`MetalContext::flush`). Each waived row stays the runtime's own refusal where it is used, and
+-/// `nmb_device_family_waivers` names them for the journal.
+-const TARGET_FAMILIES: [GpuFamily; 5] =
+-    [GpuFamily::Apple1, GpuFamily::Apple2, GpuFamily::Apple3, GpuFamily::Common1, GpuFamily::Common2];
++/// 128 draws where Apple3 is false (`MetalContext::flush`); RenderBox only draws its icons (the Dock's and Settings') in Apple4, which
++/// stambha measured on macOS and is the cheapest knob for the first CoreAnimation-on-Metal boot. Each waived row stays the runtime's own
++/// refusal where it is used, and `nmb_device_family_waivers` names them for the journal.
++const TARGET_FAMILIES: [GpuFamily; 6] = [
++    GpuFamily::Apple1,
++    GpuFamily::Apple2,
++    GpuFamily::Apple3,
++    GpuFamily::Apple4,
++    GpuFamily::Common1,
++    GpuFamily::Common2,
++];
+ 
+ /// The rows of Apple's tables the device does not meet in the target families `supportsFamily:` answers true (`TARGET_FAMILIES`), one
+ /// family per line ("Apple2 4: <row> ..."), into `out` (NUL-terminated); the length the whole text needs.
+@@ -616,6 +629,24 @@ pub extern "C" fn nmb_device_family_waivers(device: *const NmbDevice, out: *mut
+     })
+ }
+ 
++/// Every device query a process makes, with the answer, capped per process (a
++/// crashing Metal client asks a handful before it dies; a running one would
++/// fill the ring). `MONDRIAN DEVQ <pid> <selector> <arg> -> <value>`.
++fn device_query_log(selector: &str, arg: u64, value: u64) {
++    use std::sync::Mutex;
++    use std::collections::HashMap;
++    unsafe extern "C" { fn getpid() -> i32; }
++    static CALLS: Mutex<Option<HashMap<i32, u32>>> = Mutex::new(None);
++    let pid = unsafe { getpid() };
++    let mut guard = match CALLS.lock() { Ok(g) => g, Err(_) => return };
++    let map = guard.get_or_insert_with(HashMap::new);
++    let n = map.entry(pid).or_insert(0);
++    if *n < 250 {
++        *n += 1;
++        eprintln!("MONDRIAN DEVQ {} {} {} -> {}", pid, selector, arg, value);
++    }
++}
++
+ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, String> {
+     let d = &device.0;
+     let p = d.properties();
+@@ -628,7 +659,7 @@ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, St
+     }
+     let gap = |r: Result<bool, metal2vulkan_runtime::RuntimeGap>| r.map(u64::from).map_err(|g| format!("{selector}: {g:?}"));
+     let format_supported = |f: PixelFormat| d.pixel_format_capabilities(f) != metal2vulkan_runtime::FormatCapabilities::NONE;
+-    Ok(match selector {
++    let value = match selector {
+         "maxThreadgroupMemoryLength" => p.max_threadgroup_memory_length,
+         "argumentBuffersSupport" => p.argument_buffers_support.as_raw() as u64,
+         "readWriteTextureSupport" => p.read_write_texture_support.as_raw() as u64,
+@@ -668,7 +699,9 @@ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, St
+         "supportsPrimitiveType:" => p.supports_primitive_type(arg) as u64,
+         "supportsTextureWriteRoundingMode:" => p.supports_texture_write_rounding_mode(arg) as u64,
+         _ => return Err(format!("{selector} is not a device query of the bridge")),
+-    })
++    };
++    device_query_log(selector, arg, value);
++    Ok(value)
+ }
+ 
+ /// The runtime's answer on the device to `selector` (one `nmb_device_answer_selector` lists), with `arg` for a selector that takes one.
