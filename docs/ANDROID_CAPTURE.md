@@ -132,8 +132,13 @@ own before the rails and the I2C. `0589` moves the probe to the ring's
 `camera` command so a wedged clock costs the command thread instead of the boot,
 and `0590` makes the clock read-only: it logs `cmd`/`cfg`/`en` as the
 bootloader left them, then does the rails, the reset pulse and the SCCB read.
-The MCLK sequence stays for a proper clk-rcg2 port (poll the branch halt, verify
-the root enable) instead of the blind writes that wedged the interconnect.
+**The read-only probe wedges the command thread too** (measured 2026-12-11:
+`camera` answers `camera probe` and `pos` never answers again), so the wedge is
+the first CAMCC access itself, not the write: a register block whose GDSC or
+power domain is off stalls the interconnect on access. The next step is to
+leave CAMCC alone, read the CAMSS GDSC/ownership from the vendor kernel or the
+SPMI map, and enable that before any MCLK register is touched — not another
+probe iteration.
 
 ## Audio
 
