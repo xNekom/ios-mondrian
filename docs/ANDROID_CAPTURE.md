@@ -118,13 +118,18 @@ above are the 8-bit writes (wide `0x20`), so the 7-bit target is `0x10`.
 CAMCC (`0x15038` RCG, `0x1503c` CFG, `0x15050` branch), reset on TLMM 126 and
 one SCCB read of register `0x300a`. **It hangs the phone before USB enumerates
 (measured 2026-12-11), so the boot image that carries `mondriancam=1` must be
-replaced with a clean shim before powering the phone on again.** The first
-suspect is the MCLK2 write: the CAMCC root is written as parent 0 (TCXO) with
-div 1 and the branch is enabled without polling the branch halt or waiting for
-the RCG root to report, and a clock root that never starts can wedge the
-interconnect. Rework it as a clk-rcg2 sequence (poll `CFG_RCGR`/branch halt,
-verify `CMD_RCGR` root enable) and bring MCLK2 up on its own before the rails
-and the I2C.
+replaced with a clean shim before powering the phone on again.** The previous
+boot's ring shows the shape of the hang: the kernel is alive at
+`SMP t=1174s 1 procs` with only the timer/memory lines and no userspace, and
+no panic text at all — the probe wedges the root-mount thread, the boot never
+reaches launchd, and the early `camera:` lines are already overwritten when the
+ring is read afterwards. The first suspect is the MCLK2 write: the CAMCC root is
+written as parent 0 (TCXO) with div 1 and the branch is enabled without polling
+the branch halt or waiting for the RCG root to report, and a clock root that
+never starts can wedge the interconnect. Rework it as a clk-rcg2 sequence (poll
+`CFG_RCGR`/branch halt, verify `CMD_RCGR` root enable) and bring MCLK2 up on its
+own before the rails and the I2C. `0589` moves the probe to the ring's
+`camera` command so a wedged clock costs the command thread instead of the boot.
 
 ## Audio
 

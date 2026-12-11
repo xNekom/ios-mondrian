@@ -1,0 +1,49 @@
+# 0589 - the camera probe is a ring command, not a boot argument
+#
+# 0588 ran the probe from the root-mount path when mondriancam=1; a
+# clock root that never starts then wedged the whole boot (measured
+# 2026-12-11: the kernel lived but no userspace ever ran, and the
+# ring held only timer/mem lines). "camera" from the ring runs the
+# same probe on demand: a hang takes the command thread, not the boot.
+#
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -3212,6 +3212,16 @@
+ 			} else if (strcmp(cmd, "gpuperf") == 0 ||
+ 			    strncmp(cmd, "gpuperf ", 8) == 0) {
+ 				ud_cmd_gpuperf(so, peer, cmd);
++			} else if (strcmp(cmd, "camera") == 0) {
++				/*
++				 * The camera bring-up probe on demand (0588), so a clock or
++				 * bus that wedges takes the command thread with it instead of
++				 * the whole boot (measured 2026-12-11).
++				 */
++				extern void mondrian_camera_probe(void);
++
++				ud_cmd_send(so, peer, "camera probe\n", 13);
++				mondrian_camera_probe();
+ 			} else if (strncmp(cmd, "amp ", 4) == 0) {
+ 				ud_cmd_amp(so, peer, cmd);
+ 			} else if (strncmp(cmd, "tdm", 3) == 0) {
+diff --git a/bsd/dev/mondrian_ufs.c b/bsd/dev/mondrian_ufs.c
+--- a/bsd/dev/mondrian_ufs.c
++++ b/bsd/dev/mondrian_ufs.c
+@@ -2610,17 +2610,6 @@
+ 		extern void mondrian_usb_probe(void);
+ 		extern void mondrian_audio_probe_start(void);
+ 
+-		/*
+-		 * Camera bring-up (`mondriancam=1`): the rails, MCLK2, the reset
+-		 * pulse and one SCCB chip-id read (docs/ANDROID_CAPTURE.md).
+-		 */
+-		extern void mondrian_camera_probe(void);
+-		uint32_t cam = 0;
+-
+-		if (PE_parse_boot_argn("mondriancam", &cam, sizeof(cam)) &&
+-		    cam != 0) {
+-			mondrian_camera_probe();
+-		}
+ 		extern void mondrian_adsp_premap(void);
+ 		extern void mondrian_adsp_start(void);
+ 		extern void mondrian_venus_start(void);

@@ -607,7 +607,7 @@ def main():
                                  "btuart", "wififw", "wifibhi", "wifistat",
                                  "wifistage",
                                  "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs", "mkdir",
-                                 "amp", "tdm", "prm"))
+                                 "amp", "tdm", "prm", "camera"))
     parser.add_argument("args", nargs="*")
     parser.add_argument("--timeout", type=float, default=60.0,
                         help="seconds to wait for the dump (default 60)")
@@ -761,7 +761,7 @@ def main():
             return 1
         print(answer.decode(errors="replace").strip())
         return 0
-    if args.command in ("amp", "tdm", "prm"):
+    if args.command in ("amp", "tdm", "prm", "camera"):
         # The DSP-free audio path: "tdm on|off|bits N" clocks the pads and
         # "amp start|stop|rd|wr" reaches the AW88261 over bit-banged I2C, so
         # an amplifier experiment is a line instead of a kernel build.
