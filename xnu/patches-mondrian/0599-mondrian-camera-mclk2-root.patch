@@ -1,0 +1,56 @@
+xnu 0599: ROOT_EN is bit 1, so 0598 never started MCLK2
+
+Measured with 0598 in: `mclk2 root cmd 0x80000000 after 0 ms` and `mclk2 branch
+en 0x80000001 after 100 ms` -- the root stayed off and the branch stayed
+halted, and the sensor kept NACKing. The write was `CMD_RCGR = 1`, which is
+CMD_UPDATE; clk-rcg2.c has CMD_UPDATE = BIT(0) and CMD_ROOT_EN = BIT(1), with
+CMD_ROOT_OFF = BIT(31), and its 0598 status poll read bit 24.
+
+This is the vendor sequence: CFG_RCGR takes the source select and the divider
+field, which for F(19200000, TCXO 0, h=1, 0, 0) is 2*h-1 = 1 (calc_rate doubles
+the parent and divides by hid+1, so hid 1 is a divider of 1); CMD_UPDATE (bit 0)
+latches it and self-clears; CMD_ROOT_EN (bit 1) starts the root; the poll waits
+for ROOT_OFF (bit 31). The branch then follows, still the CBCR bit 0 with bit 31
+as its halt.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index c2775b4..54d1a32 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2421,16 +2421,29 @@ mondrian_camera_probe(void)
+ 	    *(volatile uint32_t *)(camcc + CAMCC_MCLK2_ENABLE));
+ 	/*
+ 	 * With the window fixed the block answers, so drive MCLK2 the way
+-	 * clk-rcg2 does. The mclk parents are {TCXO 0, PLL2 even 3, PLL2 main
+-	 * 5} and the 19.2 MHz entry is source 0 with no divider, so CFG stays
+-	 * 0; CMD bit 0 starts the root and bit 24 reports it still off. The
+-	 * branch is a CBCR: bit 0 enables it, bit 31 is its halt status.
++	 * clk-rcg2 does. The 19.2 MHz entry is F(19200000, TCXO 0, h=1, 0, 0):
++	 * the source selector is 0 and the divider field takes 2*h-1 = 1
++	 * (calc_rate doubles the parent and divides by hid+1, so hid 1 is a
++	 * divider of 1). CMD_RCGR bit 0 is UPDATE and self-clears when the
++	 * configuration lands; bit 1 is ROOT_EN and bit 31 is ROOT_OFF. 0598
++	 * wrote bit 0 thinking it was the root enable and read bit 24 as the
++	 * off status, so the root never started -- measured: cmd stayed
++	 * 0x80000000 and the branch stayed halted at 0x80000001.
+ 	 */
+-	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR) = 0;
+-	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 1;
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR) = 1;
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 0x1;
+ 	for (i = 0; i < 100; i++) {
+ 		v = *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR);
+-		if ((v & (1u << 24)) == 0) {
++		if ((v & 0x1) == 0) {
++			break;
++		}
++		delay(1000);
++	}
++	audio_log("camera: mclk2 update cmd 0x%x after %d ms", v, i);
++	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 0x2;
++	for (i = 0; i < 100; i++) {
++		v = *(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR);
++		if ((v & 0x80000000u) == 0) {
+ 			break;
+ 		}
+ 		delay(1000);
