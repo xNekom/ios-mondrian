@@ -208,6 +208,16 @@ TLMM 102, and a TLMM pad stays a GPIO until its function is selected (`cam_mclk`
 is selector 5 in `pinctrl-sm8450.c`'s function list). `0601` muxes it (no pull,
 2 mA, output) and logs the register before the root is programmed.
 
+**Measured with `0601` in (2026-12-11): the pad takes the function and the sensor
+still NACKs.** The ring reads `mclk pad 102 cfg 0x214` (function 5 = `cam_mclk`,
+output enabled), `mclk2 root cmd 0x2` and `mclk2 branch en 0x1`, so the clock
+does reach the pad. The rest of the recipe was checked against the live tree:
+`qcom,cam-sensor0` sits under `qcom,cci0@ac15000` (pads 110/111, which the probe
+bit-bangs), its `gpios` are 102 (MCLK2) and 126 (reset), and
+`camera_wide_dvdd_ldo`'s `vin-supply` is `pm8350_s12`, an RPMh SMPS with
+`qcom,init-voltage = 0x132a40` (1.255 V) that the bootloader leaves off. `0602`
+votes S12 at 1255 mV through the cmd-db before the rails.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is

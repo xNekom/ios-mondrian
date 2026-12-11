@@ -1,0 +1,79 @@
+xnu 0602: PMIC S12, the wide sensor's DVDD input
+
+Measured with 0601 in: domain on (`titan gdsc 0xf822f000`), pad muxed
+(`mclk pad 102 cfg 0x214`, function 5 = cam_mclk, output enabled), root and
+branch running (`cmd 0x2`, `en 0x1`) -- and the sensor still NACKs.
+
+The live tree says why: `camera_wide_dvdd_ldo` (gpio-regulator@6, TLMM 2) has
+`vin-supply = <&pm8350_s12>`, an RPMh SMPS with `qcom,init-voltage = 0x132a40`
+(1.255 V). The bootloader leaves it off, so the LDO has no input and the sensor
+has no 1.1 V. A VRM resource takes the voltage in millivolts through the same
+cmd-db and RSC batch the ADSP uses for its rails, so the probe votes 1255 mV for
+`pm8350_s12` / `s12` / `smpb12` (the three names the tree and the RPMh resource
+database use) before the rails and the clock.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 60fabde..50e54be 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2376,6 +2376,39 @@ cam_mmcx_vote(void)
+ 	return 0;
+ }
+ 
++/*
++ * PMIC S12 at its DT voltage (1.255 V), through the cmd-db and the same RPMh
++ * batch the ADSP uses for its rails. The resource name is whichever the
++ * partition's cmd-db carries: the DT calls it pm8350_s12, the RPMh resource is
++ * s12, and the PMIC rev name is smpb12.
++ */
++static int
++cam_s12_vote(void)
++{
++	static const char *ids[] = { "pm8350_s12", "s12", "smpb12" };
++	const char *id = NULL;
++	uint32_t addr = 0, mv = 1255;
++	unsigned k;
++
++	for (k = 0; k < sizeof(ids) / sizeof(ids[0]); k++) {
++		addr = mondrian_cmd_db_addr(ids[k]);
++		if (addr != 0) {
++			id = ids[k];
++			break;
++		}
++	}
++	if (addr == 0) {
++		audio_log("camera: no S12 resource in the cmd-db");
++		return ENOENT;
++	}
++	if (mondrian_rpmh_write_batch(&addr, &mv, 1) != 0) {
++		audio_log("camera: S12 vote failed");
++		return EIO;
++	}
++	audio_log("camera: %s 0x%x -> %u mV", id, addr, mv);
++	return 0;
++}
++
+ void
+ mondrian_camera_probe(void)
+ {
+@@ -2449,6 +2482,20 @@ mondrian_camera_probe(void)
+ 	}
+ 	audio_log("camera: titan gdsc 0x%x after %d ms", v, i);
+ 
++	/*
++	 * The wide sensor's DVDD LDO is fed by PMIC S12 (`vin-supply` =
++	 * pm8350_s12 in the live tree, qcom,init-voltage 0x132a40 = 1.255 V),
++	 * which the bootloader leaves off: without it the sensor has no 1.1 V
++	 * and cannot answer on SCCB whatever the clock does. A VRM resource
++	 * takes the voltage in millivolts through the same cmd-db + RSC batch
++	 * the ADSP rails use.
++	 */
++	rc = cam_s12_vote();
++	if (rc != 0) {
++		audio_log("camera: no S12, the sensor has no DVDD");
++		return;
++	}
++
+ 	/*
+ 	 * MCLK2 leaves the SoC on TLMM 102 (sensor 0's MCLK pad in the live
+ 	 * tree). The pad has to be muxed to cam_mclk or the clock never reaches
