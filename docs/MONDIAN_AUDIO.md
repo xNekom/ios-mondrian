@@ -1,5 +1,41 @@
 # Audio on mondrian
 
+**Two audio paths, and the deployment command line can only carry one.** The
+CPU path needs `mondrianaudioprobe=2`, the token that maps the pads and
+prepares the AW88261 pair; without it `mondrian_audio_soft_start()` answers
+`ENOENT` and `amp start` prints `2`, which is why `tdm pcm` stays at zero on
+the deployment boot even though the HAL writes 96,000 frames into the node.
+**Put that token first in the line**: the payload builder appends
+`mondriantime=<epoch>` and, when the line is too long, the tail is what gets
+lost (measured 2026-12-11: with the token last the kernel never saw it and the
+soft TDM stayed down). It fits by dropping `keepsyms=1` and `glblob=1`: the
+line is 574 bytes and the 25-byte stamp lands at 599 against the 607-byte
+ceiling. **A command-line change needs `fastboot flash boot_b
+shim/out/shim-boot.img`**: `fastboot boot` on this ABL resets into the active
+slot, so a RAM boot looks like it worked while the phone ran the previously
+flashed payload and the new token never reached the kernel. The DSP path
+(`adspkeepgraph=1`) must **not** carry
+`adspsoft=1 adspsoftpcm=1`: with `adspsoftpcm` the node hands the HAL's frames
+to the software ring while the DSP renders `adsp_pcm_va`, so the two halves
+never meet and the render loop spins on `WRITE_DONE` status 1. Keep one path
+per boot: `adspkeepgraph=1` alone for the DSP, or the probe without the DSP
+tokens for the CPU.
+
+**The soft TDM plays frames but the pair receives zeros (measured 2026-12-11).**
+With the probe-first line flashed, `amp start` answers 0, both parts log
+`amplifier power-down off`, `status 0x0011 after amplifier on` and `unmuted at
+the profile volume 0x1900 (-24.000 dB)`, `spksw GPIO52` is high and `tdm pcm`
+counts `in == out` (46,146 frames for the 2 s sample, 1,487,938 during a 30 s
+one). The amplifier still reads **`ISNDAT (0x24) = 0x0000`** throughout the
+playback, so it does not accept our samples: the bit clock and the word select
+reach it (the PLL locks) but the data it samples is not framed the way
+`I2SCTRL2 = 0x3020` asks for — RX left in slot 0 and **RX right in slot 2** of
+the stock four-slot frame, while `audio_soft_frame` put the right channel in
+slot 1. `0583` moves it to `2 * word` for four-slot frames and `tdm bits 128`
+switches the frame to that shape. Read `ISNDAT` during a playback to tell a
+receiving part from a muted one; `I2SCAPCNT (0x27)` reads a fixed `0x07c0` on
+this part and proves nothing.
+
 **The tone reaches the HAL and dies at the node (measured 2026-12-11).** With
 the bundle installed, CoreAudio's list is
 `Speaker 41, PuffinOutput 47, Hawking 51, Actuator 54, Codec 58, Null_Device 67`
@@ -10,10 +46,12 @@ client logs `wav 44100 Hz 2 ch 16 bit, 88200 frames -> 96000 at 48000`,
 write and the client `played 96000 frames, peak 11996`. **`tdm pcm` stays
 `in 0 out 0`**, and no `MONDRIAN AMP`/TDM line appears: the node takes the
 frames but the soft ring and the CPU TDM were not started by the open. That,
-not the HAL, is the next gap. `amp start` answers 2 (already started) and
-`amp rd 0x34 0x00` **wedged the control channel** — ping still answers, the
-ring's command thread never does — so read amplifier registers only with the
-pair known to be powered, and expect a reboot after a bad read.
+not the HAL, is the next gap. `amp start` answered 2 (**ENOENT**: the probe
+never prepared the bus, not "already started") and `amp rd 0x34 0x00`
+**wedged the control channel** — ping still answers, the ring's command thread
+never does — so read amplifier registers only with the pair known to be
+powered, and expect a reboot after a bad read. `0582` refuses that access
+instead of hanging.
 
 **A root flash drops the HAL driver, and then nothing can play.** Measured
 2026-12-11 on the dual-boot root: `/System/Library/Audio/Plug-Ins/HAL` had no

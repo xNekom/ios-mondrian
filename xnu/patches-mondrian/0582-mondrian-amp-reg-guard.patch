@@ -1,0 +1,30 @@
+# 0582 - refuse an amp register access when the audio bus is not mapped
+#
+# Measured 2026-12-11: on a boot without mondrianaudioprobe the pair is
+# never prepared, so audio_bus has no pin numbers (amp start already
+# answers ENOENT). "amp rd 0x34 0x00" then bit-bangs a transaction on pin
+# 0 and never returns: ping still answers, but the ring command thread
+# is gone and the phone needs a power cycle. Return ENOENT instead.
+#
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2053,6 +2053,18 @@
+ 	if (a == NULL) {
+ 		return ENOENT;
+ 	}
++	/*
++	 * The pads are muxed and the pair prepared by the boot probe
++	 * (`mondrianaudioprobe=2`). Without it `audio_bus` has no pins, and a
++	 * bit-banged transaction on a zero pin number hangs the caller in the
++	 * TLMM access: measured 2026-12-11, `amp rd 0x34 0x00` on a boot
++	 * without the probe wedged the ring's command thread (ping still
++	 * answered, no command ever completed again). Refuse the access
++	 * instead of wedging the control channel.
++	 */
++	if (audio_bus.sck == 0 || audio_bus.ws == 0 || audio_bus.data0 == 0) {
++		return ENOENT;
++	}
+ 	if (write) {
+ 		return audio_amp_write(&audio_bus, a, (uint8_t)reg, v, &why) ==
+ 		    0 ? 0 : EIO;
