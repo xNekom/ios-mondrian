@@ -1,0 +1,82 @@
+xnu 0595: the camera AHB clock, before CAMCC is touched
+
+CAMCC's register interface is clocked by GCC's camera AHB clock. gcc-sm8450.c
+marks `gcc_camera_ahb_clk` (0x36004) and `gcc_camera_xo_clk` (0x36020)
+CLK_IS_CRITICAL and sets both enable bits in its own probe, which is why an
+unmodified boot can read CAMCC at all. This port never did, and 0588-0590
+measured the consequence: the first CAMCC access -- even a read of 0x15038 --
+stalled the interconnect and the command thread never answered again.
+
+The probe now enables both branches, waits for BRANCH_HALT (bit 31) to clear
+with a 100 ms ceiling, logs the result and only then maps CAMCC. `camera` on
+the ring answers `camera: gcc camera ahb/xo on` before anything else, so the
+next wedge (if there is one) is not this clock.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 9400c4e..2965538 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2283,6 +2283,50 @@ cam_sccb_read(struct audio_pins *p, uint8_t addr, uint16_t reg, uint16_t *out)
+ 	return 0;
+ }
+ 
++/*
++ * CAMCC's register interface runs on GCC's camera AHB clock. gcc-sm8450.c marks
++ * it CLK_IS_CRITICAL and turns it on in probe():
++ *
++ *     regmap_update_bits(regmap, 0x36004, BIT(0), BIT(0));   camera_ahb
++ *     regmap_update_bits(regmap, 0x36020, BIT(0), BIT(0));   camera_xo
++ *
++ * Without that clock the first CAMCC access stalls the interconnect: 0588-0590
++ * measured exactly that (the command thread stopped answering after a *read*
++ * of 0x15038). So the camera probe turns both on and waits for BRANCH_HALT to
++ * clear before it maps -- let alone reads -- CAMCC.
++ */
++#define CAM_GCC_AHB_PAGE	0x00136000UL	/* GCC + 0x36000 */
++#define CAM_GCC_CAMERA_AHB	0x004		/* 0x36004: bit 0 en, bit 31 halt */
++#define CAM_GCC_CAMERA_XO	0x020		/* 0x36020 */
++
++static int
++cam_gcc_camera_clock(void)
++{
++	vm_offset_t gcc = ml_io_map(CAM_GCC_AHB_PAGE, 0x1000);
++	uint32_t v;
++	int i;
++
++	if (gcc == 0) {
++		return ENOMEM;
++	}
++	v = *(volatile uint32_t *)(gcc + CAM_GCC_CAMERA_AHB);
++	if ((v & 1u) == 0) {
++		*(volatile uint32_t *)(gcc + CAM_GCC_CAMERA_AHB) = v | 1u;
++	}
++	v = *(volatile uint32_t *)(gcc + CAM_GCC_CAMERA_XO);
++	if ((v & 1u) == 0) {
++		*(volatile uint32_t *)(gcc + CAM_GCC_CAMERA_XO) = v | 1u;
++	}
++	for (i = 0; i < 100; i++) {
++		v = *(volatile uint32_t *)(gcc + CAM_GCC_CAMERA_AHB);
++		if ((v & 0x80000000u) == 0) {
++			return 0;
++		}
++		delay(1000);
++	}
++	return ETIMEDOUT;
++}
++
+ void
+ mondrian_camera_probe(void)
+ {
+@@ -2292,6 +2336,12 @@ mondrian_camera_probe(void)
+ 	int rc;
+ 
+ 	memset(&p, 0, sizeof p);
++	rc = cam_gcc_camera_clock();
++	audio_log("camera: gcc camera ahb/xo %s",
++	    rc == 0 ? "on" : "did not start");
++	if (rc != 0) {
++		return;
++	}
+ 	camcc = ml_io_map(CAMCC_BASE, 0x2000);
+ 	if (camcc == 0) {
+ 		audio_log("camera: no CAMCC window");

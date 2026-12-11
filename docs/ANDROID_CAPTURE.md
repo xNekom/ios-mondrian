@@ -140,6 +140,17 @@ leave CAMCC alone, read the CAMSS GDSC/ownership from the vendor kernel or the
 SPMI map, and enable that before any MCLK register is touched — not another
 probe iteration.
 
+**The missing piece is a GCC clock, not the write (derived 2026-12-11).** The
+upstream `camcc` node takes `GCC_CAMERA_AHB_CLK` as its interface clock, and
+`gcc-sm8450.c` marks `gcc_camera_ahb_clk` (`0x36004`) and `gcc_camera_xo_clk`
+(`0x36020`) `CLK_IS_CRITICAL`, setting both enable bits in its own probe
+(`regmap_update_bits(regmap, 0x36004, BIT(0), BIT(0))` and the same at
+`0x36020`). This port never did, so CAMCC's register interface had no clock and
+the first access stalls the interconnect whether it reads or writes — which is
+exactly what `0588`-`0590` measured. `0595` turns both branches on, waits for
+`BRANCH_HALT` (bit 31) to clear with a 100 ms ceiling, logs the result as
+`camera: gcc camera ahb/xo on`, and only then maps CAMCC.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
