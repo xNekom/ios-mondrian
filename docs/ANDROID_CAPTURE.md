@@ -200,6 +200,14 @@ in a power domain that is off looks like. `0600` enables `titan_top_gdsc`
 branch, so the SCCB read after it is the first one with a real MCLK on the
 sensor.
 
+**Measured with `0600` in (2026-12-11): the domain and the branch come up.**
+The ring reads `titan gdsc 0xf822f000 after 1 ms` (`POWER_ON` set) and `mclk2
+branch en 0x1 after 0 ms` (halt clear), so CAMCC does run MCLK2 — and the sensor
+still NACKs. What the probe never did is mux the MCLK pad: sensor 0's pad is
+TLMM 102, and a TLMM pad stays a GPIO until its function is selected (`cam_mclk`
+is selector 5 in `pinctrl-sm8450.c`'s function list). `0601` muxes it (no pull,
+2 mA, output) and logs the register before the root is programmed.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is

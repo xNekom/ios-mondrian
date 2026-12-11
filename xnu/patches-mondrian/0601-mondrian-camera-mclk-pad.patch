@@ -1,0 +1,47 @@
+xnu 0601: mux the MCLK pad, or the clock stops at the SoC
+
+Measured with 0600 in: `titan gdsc 0xf822f000 after 1 ms` (POWER_ON set) and
+`mclk2 branch en 0x1` (halt clear) -- CAMCC is running the clock -- and the
+sensor still NACKed (`sensor0 id 0x0000 rc 5`). What the probe never did is mux
+the MCLK pad itself: sensor 0's MCLK pad is TLMM 102 (the live tree's table in
+docs/ANDROID_CAPTURE.md, next to rails 2/70/97 and reset 126), and a TLMM pad
+stays a GPIO until its function is selected. pinctrl-sm8450.c's function list
+is gpio, aon_cam, atest_char, atest_usb, audio_ref, cam_mclk, so the selector is
+5.
+
+The probe muxes the pad (no pull, 2 mA, output) and logs the register before it
+programs the root, so the ring shows whether the pad took the function.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index f5fc1b6..60fabde 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2380,7 +2380,7 @@ void
+ mondrian_camera_probe(void)
+ {
+ 	struct audio_pins p;
+-	vm_offset_t camcc, vdig, vana, c1, rst;
++	vm_offset_t camcc, vdig, vana, c1, rst, mclk;
+ 	uint16_t id = 0;
+ 	uint32_t v = 0;
+ 	int i, rc;
+@@ -2449,6 +2449,19 @@ mondrian_camera_probe(void)
+ 	}
+ 	audio_log("camera: titan gdsc 0x%x after %d ms", v, i);
+ 
++	/*
++	 * MCLK2 leaves the SoC on TLMM 102 (sensor 0's MCLK pad in the live
++	 * tree). The pad has to be muxed to cam_mclk or the clock never reaches
++	 * the sensor, whatever CAMCC says: pinctrl-sm8450.c's function list is
++	 * gpio, aon_cam, atest_char, atest_usb, audio_ref, cam_mclk, so the
++	 * selector is 5.
++	 */
++	mclk = cam_page(102);
++	mondrian_tlmm_write(mclk, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(5, AUDIO_TLMM_PULL_NONE, AUDIO_TLMM_DRIVE_2MA, 1));
++	audio_log("camera: mclk pad 102 cfg 0x%x",
++	    *(volatile uint32_t *)(mclk + AUDIO_TLMM_CFG));
++
+ 	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CFG_RCGR) = 1;
+ 	*(volatile uint32_t *)(camcc + CAMCC_MCLK2_CMD_RCGR) = 0x1;
+ 	for (i = 0; i < 100; i++) {
