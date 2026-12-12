@@ -9,8 +9,10 @@ reads `0x0000` on both amplifiers: the amp's TDM4 profile wants four 32-bit
 slots and ignores a two-slot frame. The ring's own switch proves it in one
 command — `tdm bits 128` with the same tone takes both amps to `0x0311`
 (locked, 6.144 MHz bit clock) and the speaker plays. `0610` makes 128 the
-default, and the aggregate bridge no longer emits its 1 kHz idle tone, so a
-boot is silent until a request asks for a sound.
+default, `0611` stops the `adspsoft` bring-up from overwriting it back to 64
+(three `mondrian_audio_soft_slots(64)` calls after `soft_start`), and the
+aggregate bridge no longer emits its 1 kHz idle tone, so a boot is silent until
+a request asks for a sound.
 
 **System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
 held, `'dOut'` and `'sOut'` on the system object both name it
