@@ -1,0 +1,50 @@
+xnu 0612: the hBoost PBS bytes go to SID 3, and VSET is forced on every play
+
+Measured 2026-12-12: our click wrote the PBS argument to the SDAM through SID 0
+(`MONDRIAN_HAP_SDAM 0x009d`) and read back `0x00` (`hboost on: sdam 0x42=0x00
+0xe5=0x00`), so the PBS never raised the rail, the H-bridge had no HV and the
+LRA never moved -- not with the pattern, not with DIRECT_PLAY at full amplitude.
+
+`jebbranch/ios-port-marble` solved exactly this on the sibling POCO F5: their
+patch 0157 writes the same two bytes through **SID 3** (`0x9d42`, `0x9de5`),
+waits 20 ms, re-reads the boost VREG and then forces `0xf068 |= 1` before
+`0xf04c = 0x81`; their notes report 44 of 44 pulses felt. 0612 moves our SDAM
+base to SID 3 and sets FORCE_VREG_RDY on every play instead of only when a
+boost was already voted.
+
+diff --git a/bsd/dev/mondrian_haptics.c b/bsd/dev/mondrian_haptics.c
+index 828e659..dfff902 100644
+--- a/bsd/dev/mondrian_haptics.c
++++ b/bsd/dev/mondrian_haptics.c
+@@ -47,7 +47,14 @@ extern void delay(int us);
+ #define MONDRIAN_HAP_CFG	0x03f0u
+ #define MONDRIAN_HAP_PTN	0x03f1u
+ #define MONDRIAN_HAP_HBST	0x03f2u
+-#define MONDRIAN_HAP_SDAM	0x009du
++/*
++ * The hBoost PBS argument lives on the PM8350B's hap_cfg SDAM, which is
++ * SID 3 at 0x9d00 -- not the PMK8350 SDAM at SID 0. Measured 2026-12-12:
++ * writing 0x9d42/0x9de5 through SID 0 reads back 0x00 and the rail never
++ * comes up, while jebbranch/ios-port-marble's working sequence (44/44
++ * pulses felt) writes the same bytes at SID 3.
++ */
++#define MONDRIAN_HAP_SDAM	0x039du
+ 
+ #define HAP_CFG_REV		0x00
+ #define HAP_CFG_STATUS_MSB	0x09
+@@ -384,9 +391,12 @@ hap_click_inner(unsigned int mv, int tail)
+ 	ok &= hap_w(0, HAP_CFG_FAULT_CLR, 0x07);
+ 	/* CL brake, sine, sine brake waveform: the DT's qcom,brake-mode 1. */
+ 	ok &= hap_w(0, HAP_CFG_BRAKE_CFG, 0x41);
+-	/* First play leaves VSET clear, then PLAY, then raise hBoost. */
+-	ok &= hap_w(0, HAP_CFG_VSET_CFG,
+-	    hap_hbst_on ? HAP_FORCE_VREG_RDY : 0);
++	/*
++	 * Force VREG ready before PLAY. The donor that made this motor move
++	 * (marble, 44/44) sets it on every play; the older first-play-clears-it
++	 * order was part of the sequence that never moved.
++	 */
++	ok &= hap_w(0, HAP_CFG_VSET_CFG, HAP_FORCE_VREG_RDY);
+ 	ok &= hap_w(0, HAP_CFG_PLAY, HAP_SRC_PATTERN1 | HAP_PLAY_EN);
+ 	ok &= hap_boost(1);
+ 	(void)hap_boost_ready();
