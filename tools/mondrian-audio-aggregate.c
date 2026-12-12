@@ -444,7 +444,54 @@ main(int argc, char **argv)
 		printf("MONDRIAN AGG: sOut -> %d\n",
 		    (int)set(SYS, &sout, 0, NULL, sizeof(agg), &agg));
 	}
+	{
+		struct pa dp = { DEFAULT_OUT, GLOBAL, 0 };
+		struct pa sp = { FOURCC('s', 'O', 'u', 't'), GLOBAL, 0 };
+		uint32_t d = 0, s = 0, ds = sizeof(d), ss = sizeof(s);
+
+		(void)get(SYS, &dp, 0, NULL, &ds, &d);
+		(void)get(SYS, &sp, 0, NULL, &ss, &s);
+		printf("MONDRIAN AGG: read back dOut %u sOut %u (want %u)\n",
+		    (unsigned)d, (unsigned)s, (unsigned)agg);
+		fflush(stdout);
+	}
 	dump_devices(get_size, get);
+
+	/*
+	 * Does the default stay on the aggregate? The set returns noErr and the
+	 * next reader still sees the Actuator, so watch it: read both system
+	 * properties every 5 s for the first 40 s, print what the system really
+	 * holds, and re-set whatever moved. That separates "the set never took"
+	 * from "something reset it afterwards".
+	 */
+	if (hold) {
+		int i;
+
+		for (i = 0; i < 8; i++) {
+			struct pa dp = { DEFAULT_OUT, GLOBAL, 0 };
+			struct pa sp = { FOURCC('s', 'O', 'u', 't'), GLOBAL, 0 };
+			uint32_t d = 0, s = 0, ds = sizeof(d), ss = sizeof(s);
+			OSStatus e1 = get(SYS, &dp, 0, NULL, &ds, &d);
+			OSStatus e2 = get(SYS, &sp, 0, NULL, &ss, &s);
+
+			printf("MONDRIAN AGG: t%ds dOut %d -> %u sOut %d -> %u\n",
+			    i * 5, (int)e1, (unsigned)d, (int)e2, (unsigned)s);
+			if (e1 == 0 && d != agg) {
+				printf("MONDRIAN AGG: dOut reset -> %d\n",
+				    (int)set(SYS, &dp, 0, NULL, sizeof(agg), &agg));
+			}
+			if (e2 == 0 && s != agg) {
+				printf("MONDRIAN AGG: sOut reset -> %d\n",
+				    (int)set(SYS, &sp, 0, NULL, sizeof(agg), &agg));
+			}
+			fflush(stdout);
+			if (i < 7) {
+				struct timespec ts = { 5, 0 };
+
+				nanosleep(&ts, NULL);
+			}
+		}
+	}
 
 	/*
 	 * play PATH: fetch the file, render it through this aggregate's own

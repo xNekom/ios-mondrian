@@ -21,12 +21,20 @@ except the haptic node. Restricting that property to the Speaker was tried and
 reverted the same day: HALS then reset the default to the raw Speaker and
 `AudioQueueStart` answered `-66680` (`kAudioQueueErr_InvalidDevice`) — the raw
 plug-in device has no I/O context — which costs even the client's own playback
-path. With the original property restored, the aggregate client still reports
-`create -> 0 agg=72`, `default -> 0`, `sOut -> 0`, and the very next reader sees
-`default 54 (Actuator)` and `sOut 54`: the set returns noErr but does not stick,
-so the system default never became the aggregate in the first place. Any system
-audio needs that default to land on an aggregate and stay there; the client's
-`hold` evidently does not make it stick.
+path. With the original property restored, the aggregate client sets `'dOut'`
+and `'sOut'` to 72 and the read-back is 72, stable in a 5 s poll for 40 s, so the
+set does stick; an earlier "it does not stick" reading was the play client
+running before the aggregate client had set it. The system-sound question is
+therefore not the default: with `default output 72` printed and the ringer at
+0.80 (`sysvol`), `AudioServicesPlaySystemSound(1104)` from that same unentitled
+process still produces no `start io`, which is consistent with the call being a
+no-op outside a UI audio session rather than with a wrong route.
+
+**AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
+carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`
+and backtrace (35 crashes across one boot, `exec` climbing 752→769). It is the
+wallpaper poster, not audio, but it burns CPU and exec budget on every boot and
+deserves its own pass (`docs/MONDIAN_GPU.md`).
 
 **The probe's own log did not append (measured 2026-12-12).** `fopen` of
 `/private/var/mobile/Library/Logs/ap2.log` stopped appending after one boot, so
