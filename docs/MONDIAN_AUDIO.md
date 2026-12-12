@@ -60,6 +60,25 @@ plug-in ring → node → soft ring → TDM → pair) is complete; audibility is
 this bench cannot read, and the remaining work is the
 `AudioServicesPlaySystemSound` interpose that generates the requests.
 
+**The interpose: entry patching fails, a dlopen'd tuple loads (measured
+2026-12-12).** Rewriting `AudioServicesPlaySystemSound`'s entry in place
+(`ldr x16, #8; br x16; .quad target`) answered `MONDRIAN SND: patch protect 2`
+— `KERN_PROTECTION_FAILURE`, because the framework lives in the dyld shared
+cache and the page will not become writable. The supported route is
+`mondrian-sound-hook.dylib` (`tools/build-mondrian-sound-hook.sh`), whose
+`__DATA,__interpose` tuple the hook dlopens in every process it enters; its
+dynamic_lookup binding makes the load succeed only where AudioToolbox is present
+(`MONDRIAN SND: interposer 0x…` in four processes, and it fails harmlessly in
+containermanagerd). The replacement writes the request file and logs to
+`/dev/console` because a daemon's stdout is not the ring.
+
+**No trigger yet (measured 2026-12-12).** A volume key press produces no
+`MONDRIAN SND: id` line in any hooked process: the volume beep is not an
+`AudioServicesPlaySystemSound` call there (mediaserverd owns the system-sound
+server and is not a hooked process). The next driver is a real in-app sound (a
+keyboard click from a focused text field) or injecting the interposer into
+mediaserverd, which the hook does not currently enter.
+
 **AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
 carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`
 and backtrace (35 crashes across one boot, `exec` climbing 752→769). It is the

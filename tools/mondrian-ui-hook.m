@@ -17,6 +17,7 @@
 #import <grp.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
+static void mondrian_sound_bridge_install(void);
 #import <mach/thread_act.h>
 #import <mach/thread_state.h>
 #import <mach/thread_info.h>
@@ -29,6 +30,14 @@
 extern kern_return_t mach_vm_read_overwrite(vm_map_t target_task,
     mach_vm_address_t address, mach_vm_size_t size, mach_vm_address_t data,
     mach_vm_size_t *outsize);
+/*
+ * The same, for the one entry patch in this dylib: a shared-cache page has to
+ * become writable for the four instructions that carry the branch, and the
+ * iPhoneOS SDK refuses to ship <mach/mach_vm.h>.
+ */
+extern kern_return_t mach_vm_protect(vm_map_t target_task,
+    mach_vm_address_t address, mach_vm_size_t size, boolean_t set_maximum,
+    vm_prot_t new_protection);
 #import <dlfcn.h>
 
 /*
@@ -13854,6 +13863,32 @@ install_screen_size_hooks(void)
 			say("MONDRIAN UI: cc gesture thread failed\n");
 		}
 	}
+	/*
+	 * The system-sound bridge, in every process the hook enters: the
+	 * interposer dylib binds AudioServicesPlaySystemSound through
+	 * dynamic_lookup, so dlopen succeeds where AudioToolbox is loaded and
+	 * fails harmlessly where it is not (containermanagerd). The volume beep
+	 * is not SpringBoard's alone, which is why this is not gated on it.
+	 */
+	mondrian_sound_bridge_install();
+}
+
+/*
+ * The system-sound bridge. Patching AudioServicesPlaySystemSound's entry was
+ * tried first and the shared-cache page refuses to become writable
+ * (mach_vm_protect answers 2, KERN_PROTECTION_FAILURE), so the call is
+ * interposed by a dylib loaded here only: a tuple in this image would have to
+ * bind AudioToolbox in every daemon the hook enters, and containermanagerd does
+ * not load it. The loaded dylib writes /private/var/vm/mondrian-sound-req, and
+ * `mondrian-audio-aggregate hold` plays the click the file names.
+ */
+static void
+mondrian_sound_bridge_install(void)
+{
+	void *lib = dlopen("/private/var/vm/mondrian-sound-hook.dylib",
+	    RTLD_NOW);
+
+	mondrian_probe_fmt("MONDRIAN SND: interposer %p\n", lib);
 }
 
 static void

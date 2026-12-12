@@ -593,6 +593,27 @@ main(int argc, char **argv)
 			printf("MONDRIAN AGG: bridge ioproc %d start %d proc %p\n",
 			    (int)me, (int)se, proc);
 			fflush(stdout);
+			/*
+			 * Prime: a request left by the previous boot is not a sound.
+			 * Without this the bridge replays the last file once per
+			 * start, which is how a stale tone-c kept sounding.
+			 */
+			{
+				FILE *pf = fopen("/private/var/vm/mondrian-sound-req",
+				    "r");
+
+				if (pf != NULL) {
+					if (fgets(req, sizeof(req), pf) != NULL) {
+						size_t n = strlen(req);
+
+						while (n > 0 && (req[n - 1] == '\n' ||
+						    req[n - 1] == '\r')) {
+							req[--n] = '\0';
+						}
+					}
+					fclose(pf);
+				}
+			}
 			for (;;) {
 				char line[160] = "";
 				struct timespec ts = { 0, 50 * 1000 * 1000 };
