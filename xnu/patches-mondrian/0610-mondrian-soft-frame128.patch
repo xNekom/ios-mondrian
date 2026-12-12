@@ -1,0 +1,33 @@
+xnu 0610: the soft TDM's default frame is four 32-bit slots
+
+Measured 2026-12-12 on the CPU audio image with the ring's own switches:
+`tdm bits 64` (the code's default) plus `tdm tone 1` leaves the AW88261 pair at
+`0x34 status 0x0011` (switching bits not set) while the pads show the data
+toggling (`data1 edges 884`), and `tdm bits 128` with the same tone takes both
+amplifiers to `0x0311` -- the locked value docs/MONDIAN_AUDIO.md names, at a
+6.144 MHz bit clock. The TDM4 profile wants four 32-bit slots with the right
+channel in slot 2, which is exactly what audio_soft_frame produces once the
+frame is 128 bits, so the default becomes 128 instead of 64.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index f92a796..19e61d3 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1572,7 +1572,16 @@ mondrian_audio_probe_start(void)
+  * slow and robotic (measured 2026-12-11). The half period is recomputed from
+  * the real timebase in soft_start.
+  */
+-#define AUDIO_SOFT_BITS		64u
++/*
++ * Four 32-bit slots, which is the frame the pair locks to. Measured
++ * 2026-12-12 with the ring's `tdm bits` command: 64 bits/frame leaves the
++ * AW88261 at SYSCTL 0x0011 (switching bits not set) while it drives the same
++ * PCM, and 128 bits/frame takes it to 0x0311 -- the locked value the port
++ * documents. The right channel has to sit in slot 2 (audio_soft_frame puts it
++ * there when the frame carries at least four words), so this default is what
++ * the amp's TDM4 profile expects.
++ */
++#define AUDIO_SOFT_BITS		128u
+ #define AUDIO_SOFT_HALF_TICKS	32u		/* 400 MHz / 12.288 MHz */
+ #define AUDIO_SOFT_HALF_FRAC	141u		/* 0.55 in 1/256 */
+ 
