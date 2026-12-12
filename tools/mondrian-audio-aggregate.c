@@ -43,6 +43,7 @@ struct abl { uint32_t count; struct abuf b[8]; };
 static int16_t *wav_pcm;                /* 48000 Hz, S16, L R interleaved */
 static volatile uint32_t wav_frames, wav_pos, wav_peak;
 static volatile int wav_on;
+static volatile uint32_t ioproc_calls;
 
 static uint16_t
 wav_le16(const uint8_t *p)
@@ -256,6 +257,7 @@ ioproc(AudioObjectID dev, const void *now, const void *in, const void *in_time,
 	if (out == NULL) {
 		return 0;
 	}
+	__atomic_fetch_add(&ioproc_calls, 1, __ATOMIC_RELAXED);
 	if (wav_on) {
 		file_fill(out);
 		return 0;
@@ -572,10 +574,64 @@ main(int argc, char **argv)
 			}
 			fflush(stdout);
 		}
-		for (;;) {
-			struct timespec ts = { 3600, 0 };
+		/*
+		 * The bridge's player half: keep this aggregate's IOProc running on
+		 * silence and render a WAV whenever a path appears in
+		 * /private/var/vm/mondrian-sound-req. One device and one IOProc, so
+		 * a system sound costs a file write instead of a process. A request
+		 * that arrives while a sound is still playing is retried on the
+		 * next tick, because wav_pcm is swapped and the audio thread reads
+		 * it.
+		 */
+		{
+			void *proc = NULL;
+			char req[160] = "";
+			uint32_t calls = 0;
+			OSStatus me = mk != NULL ? mk(agg, ioproc, NULL, &proc) : -1;
+			OSStatus se = (me == 0 && start != NULL) ? start(agg, proc) : me;
 
-			nanosleep(&ts, NULL);
+			printf("MONDRIAN AGG: bridge ioproc %d start %d proc %p\n",
+			    (int)me, (int)se, proc);
+			fflush(stdout);
+			for (;;) {
+				char line[160] = "";
+				struct timespec ts = { 0, 50 * 1000 * 1000 };
+				FILE *sf = fopen("/private/var/vm/mondrian-sound-req",
+				    "r");
+
+				if (sf != NULL) {
+					if (fgets(line, sizeof(line), sf) != NULL) {
+						size_t n = strlen(line);
+
+						while (n > 0 && (line[n - 1] == '\n' ||
+						    line[n - 1] == '\r')) {
+							line[--n] = '\0';
+						}
+					}
+					fclose(sf);
+				}
+				if (line[0] != '\0' && strcmp(line, req) != 0 &&
+				    !wav_on) {
+					strlcpy(req, line, sizeof(req));
+					if (wav_load(req) == 0) {
+						wav_pos = 0;
+						wav_peak = 0;
+						wav_on = 1;
+						printf("MONDRIAN AGG: sound %s\n", req);
+					} else {
+						printf("MONDRIAN AGG: sound %s: not a WAV\n",
+						    req);
+					}
+					fflush(stdout);
+				}
+				nanosleep(&ts, NULL);
+				if (++calls % 40 == 0) {
+					printf("MONDRIAN AGG: ioproc calls %u\n",
+					    (unsigned)__atomic_load_n(&ioproc_calls,
+					    __ATOMIC_RELAXED));
+					fflush(stdout);
+				}
+			}
 		}
 	}
 

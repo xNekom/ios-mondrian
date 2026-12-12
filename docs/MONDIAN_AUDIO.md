@@ -40,6 +40,20 @@ practical way to give apps their sounds is to hook
 `AudioServicesPlaySystemSound` in the processes that emit them and play a sound
 file through the aggregate, the same shape as the haptics bridge.
 
+**The bridge's player half works; the node still sees silence (measured
+2026-12-12).** `mondrian-audio-aggregate hold` now keeps its IOProc running and
+renders whatever WAV path appears in `/private/var/vm/mondrian-sound-req`, which
+is the write the hook will make per system sound. With `mondrianaudioprobe=2`
+first on the command line (`tools/wsl/audio-image.sh`, 602 bytes, drops
+`keepsyms`/`glblob`) the ring reads `start io 2 at 48000 Hz`, `adspsoft: amp
+start -> 0`, `bridge ioproc 0 start 0` and `ioproc calls` climbing ~100 a second,
+and a request loads (`MONDRIAN AGG: sound /private/var/vm/mondrian-tone.wav`).
+The kernel still reports `audio node: PCM 256 frames peak 0` for the whole one
+second tone and the HAL's own stats say `guard peak in 0`, so either the buffers
+this IOProc fills are not the ones handed to the node or the soft path samples a
+silent region. That is the next thing to instrument: log the first buffer's
+amplitude inside the plug-in.
+
 **AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
 carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`
 and backtrace (35 crashes across one boot, `exec` climbing 752→769). It is the
