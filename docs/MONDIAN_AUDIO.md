@@ -40,19 +40,25 @@ practical way to give apps their sounds is to hook
 `AudioServicesPlaySystemSound` in the processes that emit them and play a sound
 file through the aggregate, the same shape as the haptics bridge.
 
-**The bridge's player half works; the node still sees silence (measured
-2026-12-12).** `mondrian-audio-aggregate hold` now keeps its IOProc running and
+**The bridge's player half works; `peak 0` was a DSP-only metric (measured
+2026-12-12).** `mondrian-audio-aggregate hold` keeps its IOProc running and
 renders whatever WAV path appears in `/private/var/vm/mondrian-sound-req`, which
-is the write the hook will make per system sound. With `mondrianaudioprobe=2`
-first on the command line (`tools/wsl/audio-image.sh`, 602 bytes, drops
-`keepsyms`/`glblob`) the ring reads `start io 2 at 48000 Hz`, `adspsoft: amp
-start -> 0`, `bridge ioproc 0 start 0` and `ioproc calls` climbing ~100 a second,
-and a request loads (`MONDRIAN AGG: sound /private/var/vm/mondrian-tone.wav`).
-The kernel still reports `audio node: PCM 256 frames peak 0` for the whole one
-second tone and the HAL's own stats say `guard peak in 0`, so either the buffers
-this IOProc fills are not the ones handed to the node or the soft path samples a
-silent region. That is the next thing to instrument: log the first buffer's
-amplitude inside the plug-in.
+is the write the hook makes per system sound. With `mondrianaudioprobe=2` first
+on the command line (`tools/wsl/audio-image.sh`, 602 bytes, drops
+`keepsyms`/`glblob`) the ring reads `start io 2 at 48000 Hz`,
+`adspsoft: amp start -> 0` and `bridge ioproc 0 start 0`, and the plug-in's own
+meter says what it hands the node:
+`MondrianAudio:write 18500: 4096 bytes peak 32768 (io puts 18505 peak 32768)`.
+
+The kernel's `PCM ... peak 0` and the HAL's `guard peak in 0 ... least gain
+-120.0 dB` are **not** about this path: `mas_dev_write` routes the frames to
+`mondrian_audio_soft_pcm()` when `adspsoftpcm=1`, and only the DSP branch updates
+`mas_peak_in`/`mas_gain`. The soft path itself is alive — `tdm pcm in 34193527
+out 34190167 drop 2953 frames 37182893` keeps advancing at 48 kHz with a
+constant drop count while the tone plays. So the CPU audio chain (IOProc →
+plug-in ring → node → soft ring → TDM → pair) is complete; audibility is what
+this bench cannot read, and the remaining work is the
+`AudioServicesPlaySystemSound` interpose that generates the requests.
 
 **AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
 carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`

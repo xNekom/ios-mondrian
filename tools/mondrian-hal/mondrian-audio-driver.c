@@ -159,6 +159,7 @@ static const char *sink_path = MONDRIAN_AUDIO_DEVICE;
 _Static_assert((RING_BYTES & (RING_BYTES - 1)) == 0, "the ring size must be a power of two");
 static uint8_t ring[RING_BYTES];
 static UInt64 ring_head, ring_tail;     /* atomics */
+static UInt32 put_peak, put_count;      /* atomics: what the I/O thread hands the ring */
 static UInt64 frames_in, frames_dropped, bytes_out;     /* atomics: since the Speaker started */
 static pthread_t writer;
 static bool writer_on;                  /* under lock: a writer thread exists */
@@ -305,6 +306,7 @@ static void
 writer_round(void)
 {
 	int fd;
+	static UInt32 writes, node_peak, in_peak;
 
 	pthread_mutex_lock(&lock);
 	sink_open();
@@ -324,6 +326,32 @@ writer_round(void)
 		}
 		if (n > RING_BYTES - at) {
 			n = RING_BYTES - at;
+		}
+		/*
+		 * What the node is actually handed: a peak over the piece about to
+		 * be written. With the client's IOProc running at 100 Hz and the
+		 * kernel still reporting silence, this line says whether the
+		 * silence is produced here or later.
+		 */
+		{
+			const int16_t *s = (const int16_t *)(ring + at);
+			UInt32 i, samples = n / 2;
+
+			for (i = 0; i < samples; i++) {
+				UInt32 a = s[i] < 0 ? (UInt32)-(int32_t)s[i] : (UInt32)s[i];
+
+				if (a > node_peak) {
+					node_peak = a;
+				}
+			}
+			in_peak = __atomic_load_n(&put_peak, __ATOMIC_RELAXED);
+			if (writes < 4 || (writes % 500) == 0) {
+				say("write %u: %u bytes peak %u (io puts %u peak %u)", writes,
+				    (unsigned)n, (unsigned)node_peak,
+				    (unsigned)__atomic_load_n(&put_count, __ATOMIC_RELAXED),
+				    (unsigned)in_peak);
+			}
+			writes++;
 		}
 		took = write(fd, ring + at, n);
 		if (took < 0) {
@@ -390,6 +418,26 @@ static void
 ring_put(const void *frames, UInt32 count)
 {
 	UInt64 head = ring_head, tail = __atomic_load_n(&ring_tail, __ATOMIC_ACQUIRE);
+	/*
+	 * Peak of what the I/O thread hands this ring. Sampled every fourth
+	 * sample: enough to tell a tone from silence without costing the audio
+	 * thread a full pass.
+	 */
+	{
+		const int16_t *s = (const int16_t *)frames;
+		UInt32 i, samples = count * 2;
+		UInt32 peak = __atomic_load_n(&put_peak, __ATOMIC_RELAXED);
+
+		for (i = 0; i < samples; i += 4) {
+			UInt32 a = s[i] < 0 ? (UInt32)-(int32_t)s[i] : (UInt32)s[i];
+
+			if (a > peak) {
+				peak = a;
+			}
+		}
+		__atomic_store_n(&put_peak, peak, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&put_count, 1, __ATOMIC_RELAXED);
+	}
 	UInt32 room = (UInt32)((RING_BYTES - (head - tail)) / MONDRIAN_AUDIO_FRAME), n = count < room ? count : room;
 	UInt32 bytes = n * MONDRIAN_AUDIO_FRAME, at = (UInt32)(head % RING_BYTES), first = bytes < RING_BYTES - at ? bytes : RING_BYTES - at;
 
