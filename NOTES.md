@@ -144,6 +144,20 @@ Current blockers, in order:
    `CoreFoundation+0x7ab64`); SpringBoard and backboardd stay up. `bluetoothd`
    still dies twice per boot with `sig 6` after HCI traffic; large `wfile`
    uploads can still hurt HFS (`docs/MONDIAN_GPU.md`).
+7. **Camera: the sensor's bus is dead in this port and the wall is electrical.**
+   CAMCC answers with its window fixed, `titan_top_gdsc` is on, MCLK2's root and
+   branch run (`cmd 0x2`, `en 0x1`, TCXO/1 = 19.2 MHz, checked against
+   `camcc-sm8450.c`), the MCLK pad is muxed (pad 102 `cfg 0x214`, function 5) and
+   the wide sensor's three rails are enabled (TLMM 2/70/97 all read `inout 0x3`),
+   plus `pm8350_s12` voted at 1255 mV with voltage+enable+mode. Every CCI pair
+   (`110/111`, `112/113`, `114/115`) reads `sda 0 scl 0` idle with the vendor's
+   own `bias-pull-up`, while pad 126 reads 1 the same way, so the pull-up works
+   and something clamps the bus. Voting `pm8350c_l12`, `pm8350c_l2`,
+   `pm8350c_s1`, `pm8350_s10` at 1.8 V and holding the rails low/high with 100 ms
+   settles changes nothing (`0608`), and the address (`0x10`, id `0x5664`) is the
+   one Android probes (`docs/ANDROID_CAPTURE.md`). The remaining suspects are
+   hardware: the module's I/O rail or a level shifter between the SoC and the
+   module, which needs a meter on the board.
 
 ## Building and booting
 
