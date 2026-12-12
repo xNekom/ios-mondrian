@@ -712,9 +712,19 @@ destroy_device(__unused AudioServerPlugInDriverRef driver, __unused AudioObjectI
 }
 
 static OSStatus
-device_client(__unused AudioServerPlugInDriverRef driver, __unused AudioObjectID object,
-    __unused const AudioServerPlugInClientInfo *client)
+device_client(__unused AudioServerPlugInDriverRef driver, AudioObjectID object,
+    const AudioServerPlugInClientInfo *client)
 {
+	/*
+	 * Which process attaches to which of our devices. The system-sound
+	 * question needs this: if mediaserverd never appears here, its sounds
+	 * never reach the HAL at all; if it does, the refusal is later.
+	 */
+	if (client != NULL && (object == OBJECT_SPEAKER ||
+	    object == OBJECT_PUFFIN || object == OBJECT_ACTUATOR)) {
+		hal_note("client %u pid %d on %u", (unsigned)client->mClientID,
+		    (int)client->mProcessID, (unsigned)object);
+	}
 	return 0;
 }
 
