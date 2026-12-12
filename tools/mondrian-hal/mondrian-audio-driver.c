@@ -931,13 +931,15 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyDeviceCanBeDefaultDevice:
 		case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
 			/*
-			 * Only the Speaker. With every output device claiming this,
-			 * iOS picked the Actuator (a 1-channel haptic device) as the
-			 * default, and a system sound then plays into the haptic node
-			 * and never reaches the audio node (measured 2026-12-12:
-			 * `default 54 (Actuator) is live, kept`).
+			 * Every output claims it: iOS then keeps an aggregate (the
+			 * only object that can start I/O, see docs/MONDIAN_AUDIO.md)
+			 * as the default. Restricting it to the Speaker made HALS
+			 * reset the default to the raw Speaker instead, and
+			 * AudioQueueStart then fails with kAudioQueueErr_InvalidDevice
+			 * (-66680), which costs media playback (measured
+			 * 2026-12-12). The Actuator-as-default quirk stays open.
 			 */
-			WORD(d->object == OBJECT_SPEAKER);
+			WORD(d->output != 0);
 			break;
 		case kAudioDevicePropertyStreamConfiguration:
 			/*

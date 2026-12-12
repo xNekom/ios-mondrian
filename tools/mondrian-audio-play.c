@@ -189,14 +189,24 @@ mondrian_play_log(const char *fmt, ...)
 	FILE *f = fopen("/private/var/mobile/Library/Logs/ap2.log", "a");
 	va_list ap;
 
-	if (f == NULL) {
-		return;
+	/*
+	 * The file is the durable copy, but on this root it often appends
+	 * nothing (measured 2026-12-12: the file stopped growing after one
+	 * boot). The caller's stderr is /dev/console, which is the ring, so
+	 * mirror every line there and the probe is never blind.
+	 */
+	if (f != NULL) {
+		va_start(ap, fmt);
+		vfprintf(f, fmt, ap);
+		va_end(ap);
+		fputc('\n', f);
+		fclose(f);
 	}
 	va_start(ap, fmt);
-	vfprintf(f, fmt, ap);
+	vfprintf(stderr, fmt, ap);
 	va_end(ap);
-	fputc('\n', f);
-	fclose(f);
+	fputc('\n', stderr);
+	fflush(stderr);
 }
 
 /*

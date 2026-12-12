@@ -16,14 +16,21 @@ before mediaserverd reads its devices — not another `sOut` write.
 own log reads `default 54 (Actuator) is live, kept`: every output device claimed
 `kAudioDevicePropertyDeviceCanBeDefaultDevice`, and iOS picked the 1-channel
 haptic device as the default output, so a system sound had nowhere to render
-except the haptic node. The HAL now lets only the Speaker claim that property
-(`c665a66`). It is not the whole story: with the fix installed, the aggregate
-created and `default`/`sOut` on it, `AudioServicesPlaySystemSound(1104)` from a
-spawned process and a volume-key press both still produce no `start io` in the
-ring (whether iOS emitted the volume beep at all is unverified). The play
-client's log is not a usable channel either: its `fopen` of
-`/private/var/mobile/Library/Logs/ap2.log` appends nothing on this root, which is
-why the probe prints to the ring instead.
+except the haptic node. Restricting that property to the Speaker was tried and
+reverted the same day: HALS then reset the default to the raw Speaker and
+`AudioQueueStart` answered `-66680` (`kAudioQueueErr_InvalidDevice`) — the raw
+plug-in device has no I/O context — which costs even the client's own playback
+path. With the original property restored, the aggregate client still reports
+`create -> 0 agg=72`, `default -> 0`, `sOut -> 0`, and the very next reader sees
+`default 54 (Actuator)` and `sOut 54`: the set returns noErr but does not stick,
+so the system default never became the aggregate in the first place. Any system
+audio needs that default to land on an aggregate and stay there; the client's
+`hold` evidently does not make it stick.
+
+**The probe's own log did not append (measured 2026-12-12).** `fopen` of
+`/private/var/mobile/Library/Logs/ap2.log` stopped appending after one boot, so
+`mondrian_play_log` now mirrors every line to stderr, which the run watcher
+points at `/dev/console` (the ring). That is how the `-66680` above was read.
 
 **An early aggregate through LaunchDaemons does not work (measured 2026-12-12).**
 A `com.mondrian.audio` job in `/Library/LaunchDaemons` and in
