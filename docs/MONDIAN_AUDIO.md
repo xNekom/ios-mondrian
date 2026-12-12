@@ -1,5 +1,17 @@
 # Audio on mondrian
 
+**The speaker is audible (measured 2026-12-12, user-confirmed).** After months of
+"the node gets frames but nothing is heard", the gate was the soft TDM's frame
+length. With the code's default of 64 bits/frame the AW88261 pair stays at
+SYSCTL `0x0011` (switching bits not set) even while the pads show the data
+toggling (`after pcm test: data1 edges 884`) and `ISNDAT` (register `0x24`)
+reads `0x0000` on both amplifiers: the amp's TDM4 profile wants four 32-bit
+slots and ignores a two-slot frame. The ring's own switch proves it in one
+command — `tdm bits 128` with the same tone takes both amps to `0x0311`
+(locked, 6.144 MHz bit clock) and the speaker plays. `0610` makes 128 the
+default, and the aggregate bridge no longer emits its 1 kHz idle tone, so a
+boot is silent until a request asks for a sound.
+
 **System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
 held, `'dOut'` and `'sOut'` on the system object both name it
 (`MONDRIAN AGG: default output 72`; the 2026-12-12 boots below show that same
