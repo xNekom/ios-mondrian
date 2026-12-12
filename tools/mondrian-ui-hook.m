@@ -13885,9 +13885,18 @@ install_screen_size_hooks(void)
 static void
 mondrian_sound_bridge_install(void)
 {
-	void *lib = dlopen("/private/var/vm/mondrian-sound-hook.dylib",
-	    RTLD_NOW);
+	void *lib;
 
+	/*
+	 * Off unless asked for: a marker file arms it for one boot. The first
+	 * session with it loaded ended in a SpringBoard crash loop (sig 6, same
+	 * shape as the pre-existing AegirPoster one, cause not isolated), so the
+	 * default boot must not depend on it.
+	 */
+	if (access("/private/var/vm/mondrian-sound-hook.on", R_OK) != 0) {
+		return;
+	}
+	lib = dlopen("/private/var/vm/mondrian-sound-hook.dylib", RTLD_NOW);
 	mondrian_probe_fmt("MONDRIAN SND: interposer %p\n", lib);
 }
 

@@ -75,9 +75,22 @@ containermanagerd). The replacement writes the request file and logs to
 **No trigger yet (measured 2026-12-12).** A volume key press produces no
 `MONDRIAN SND: id` line in any hooked process: the volume beep is not an
 `AudioServicesPlaySystemSound` call there (mediaserverd owns the system-sound
-server and is not a hooked process). The next driver is a real in-app sound (a
-keyboard click from a focused text field) or injecting the interposer into
-mediaserverd, which the hook does not currently enter.
+server and is not a hooked process). A real keyboard does not help either: with
+Spotlight's field focused and the taps landing (`qwa` typed on screen), four key
+taps leave `tdm pcm in/out` exactly where they were, and with the interposer
+armed (`/private/var/vm/mondrian-sound-hook.on` plus the dylib, SpringBoard
+logging `interposer 0x…`) the same taps still produce no id line. So the click
+is not an `AudioServicesPlaySystemSound` call in the hooked processes, and
+`com.apple.preferences.sounds.plist` does not exist on this root to say whether
+the setting is even on.
+
+**The interposer is off by default.** The first session with it loaded ended in a
+SpringBoard crash loop (`CRASH SpringBoard sig 6`, 140 crashes, black screen);
+deleting the dylib and rebooting brought the UI back with zero SpringBoard
+crashes, and the cause was not isolated (the signature matches the pre-existing
+AegirPoster one). The hook now loads it only when
+`/private/var/vm/mondrian-sound-hook.on` exists, so a default boot never depends
+on it.
 
 **AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
 carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`
