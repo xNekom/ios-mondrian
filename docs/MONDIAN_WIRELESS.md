@@ -1454,6 +1454,22 @@ Concrete traps paid for by those ports, all relevant here:
   (kext matching does this; a launch daemon loses the race), and firmware held
   in RAM does not survive a power cycle.
 
+**The donor for this port is PongWifi, not marble (measured 2026-12-12).**
+`jebbranch/ios-port-marble` reaches `en0` on the sibling POCO F5, but its
+embedded driver is **ath12k for WCN6855**: wrong chip, and its `prepare.sh`
+already refuses on this host because the source lock expects a FreeBSD commit
+that is no longer the branch head. `Chengdong-Yu/pong-wifi` is the same
+**SM8475 / QCA6490** as this phone — same PCIe0, same GPIOs (`wlan-enable` 80,
+reset 94, clkreq 95, wake 96, xo 204), MSI to SPI140/GIC 172, SMMU SID `0x1c01`,
+firmware from the modem's `image/qca6490` — with the **real ath11k (Linux
+v7.0.14) PCI/MHI/QMI** behind it and a Darwin ifnet/Apple80211 interface. Its
+evidence stops at PCIe/SMMU/MHI/QMI ready and 102 channels registered, then an
+MHI RDDM firmware crash, so no scan yet; the port is further than this one but
+not done. Both trees are imported under `research/donors/wifi/`
+(`pong/` and `marble/`); the next work is to build ath11k v7.0.14 with pong's
+compat layer and drive it with the PHY/PCIe bring-up this port already has
+(W1-W5), not to re-derive W6.
+
 ## What is next
 
 Bluetooth is done: the controller, the RAM patch/NVM and the tty (`0386`,
@@ -1463,7 +1479,6 @@ route, and the choice between a virtual `AudioServerPlugIn` and a codec driver
 is still open.
 
 Wi-Fi is the remaining half, and it needs a decision made up front:
-
 - The driver work is PCIe enumeration (PERST, wake, clocks) → MHI → QMI
   (`cnss2`) → `ath11k` WMI (scan, join, keys). The `qwz` port in
   `AirportWCN7850` is the map for the macOS side; our chip is `ath11k`, not
