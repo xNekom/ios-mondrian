@@ -21106,6 +21106,27 @@ mondrian_haptic_deferred(void *unused)
 	return NULL;
 }
 
+/*
+ * A self-test that runs where UIKit is already alive: the standalone probe
+ * hung when spawned from the run watcher on the DSP image (no output, no
+ * exit), and SpringBoard has everything loaded. Armed by
+ * /private/var/vm/mondrian-hapself and only in SpringBoard, so the taps are
+ * not multiplied by every hooked process.
+ */
+static void *
+mondrian_haptic_selftest(void *unused)
+{
+	int i;
+
+	(void)unused;
+	sleep(5);
+	for (i = 0; i < 3; i++) {
+		mondrian_haptic_tap();
+		sleep(1);
+	}
+	return NULL;
+}
+
 static void
 mondrian_haptic_bridge(void)
 {
@@ -21117,6 +21138,12 @@ mondrian_haptic_bridge(void)
 	if (objc_getClass("UIImpactFeedbackGenerator") != Nil ||
 	    objc_getClass("UIDevice") != Nil) {
 		mondrian_haptic_install();
+		if (strcmp(getprogname(), "SpringBoard") == 0 &&
+		    access("/private/var/vm/mondrian-hapself", R_OK) == 0 &&
+		    pthread_create(&thread, NULL, mondrian_haptic_selftest,
+		    NULL) == 0) {
+			(void)pthread_detach(thread);
+		}
 		return;
 	}
 	if (pthread_create(&thread, NULL, mondrian_haptic_deferred, NULL) == 0) {

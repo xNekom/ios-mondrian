@@ -543,6 +543,16 @@ output nor an exit line in the ring. So the chain is proven when the generators
 are called directly (above) and synthetic touches do not call them; the LRA
 test needs a real hand on the screen.
 
+**The self-test inside SpringBoard does produce the frames (measured
+2026-12-12).** The standalone probe hangs when the run watcher spawns it, so the
+hook now runs the taps where UIKit is already up, armed by
+`/private/var/vm/mondrian-hapself` and only in SpringBoard. On the DSP image the
+ring reads `MONDRIAN HAPTIC: tap 1` -> `actuator node opened` -> `actuator 96
+frames -> 2 ms amp 0x3f, click`, and the same for taps 2 and 3: the frames and
+the PM8350B click are there on the DSP build too. Whether the LRA moves is still
+the physical half, and the marker is deleted after the measurement so a normal
+boot does not tap by itself.
+
 Android keeps its own copy of that idea: `/vendor/etc/vibrator/effect_*.bin` are
 the predefined effects as short amplitude waveforms (243-681 bytes, 8-bit
 values climbing like an envelope), played sample by sample by the vibrator HAL.

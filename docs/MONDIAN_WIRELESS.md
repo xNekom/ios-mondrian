@@ -48,6 +48,17 @@ stalled the worker; one page holds MHI and BHI. Measured 2026-11-25:
 ready for a BHI image; the next step is a DMA-mapped `amss.bin`/`m3.bin` load,
 not another register read.
 
+**The BHI handoff is not in any ath11k we can read (measured 2026-12-12).**
+Neither mainline `ath11k` (`v6.6` `pci.c`/`mhi.c`/`core.c`, zero `BHI_` hits)
+nor the vendor tree (`MiCode/Xiaomi_Kernel_OpenSource@mondrian-s-oss`, same
+files, one `"bhi"` device name only) contains a BHI image loader: `pci.c` does
+`sw_reset` + `mhi_start`, and the AMSS image reaches the PBL from outside the
+driver. So the sequence to compare against the W6 trace is the bootloader's
+(XBL loads the WLAN firmware before a normal Android boot), not a driver's, and
+that source is proprietary — the W6 experiments were already the only available
+oracle. Any further BHI work has to come from a captured XBL trace or a donor
+device where the same XBL does load the firmware.
+
 `0425` adds that load path: `wififw` reads `/private/var/vm/amss.bin`, maps the
 wired buffer through the W2 SMMU context, enables PCI bus mastering and passes
 the first 512 KiB (ath11k's `sbl_size`) to BHI. Measured 2026-11-26:
