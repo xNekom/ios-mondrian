@@ -27,6 +27,17 @@
 
 typedef uint32_t AudioObjectID;
 typedef int32_t OSStatus;
+/*
+ * AVSystemController is reached through objc_msgSend. The class and selector
+ * types and the three entry points are declared once here: a block-scope
+ * `extern` whose parameter is a block-scope struct tag is a different type in
+ * each block, and two such declarations of the same function conflict.
+ */
+struct objc_class;
+struct objc_selector;
+extern struct objc_class *objc_getClass(const char *);
+extern struct objc_selector *sel_registerName(const char *);
+extern void *objc_msgSend(void);
 struct pa { uint32_t selector, scope, element; };
 struct asbd {
 	double mSampleRate;     /* Float64, not UInt32: the rest shifts if it is */
@@ -235,6 +246,51 @@ main(int argc, char **argv)
 		    "AudioServicesPlaySystemSound") : NULL;
 
 		mondrian_play_log("sysonly %s", snd != NULL ? "found" : "MISSING");
+		if (snd != NULL) {
+			snd(1104);      /* Tock */
+			sleep(3);
+		}
+		return 0;
+	}
+	/*
+	 * sysvol SCALAR: the ringer half of the same probe. A system sound
+	 * follows the ringer category and the mute state, neither of which this
+	 * port detects or sets; the media category that `vol` writes is not what
+	 * the keyboard click reads. Set "Ringtone" to the given scalar, log what
+	 * it was and what it became, then play the sound through AudioServices so
+	 * the frame counters say whether the ringer volume was the gate.
+	 */
+	if (argc > 2 && strcmp(argv[1], "sysvol") == 0) {
+		void *cel = dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY);
+		struct objc_class *cls = cel != NULL ? objc_getClass("AVSystemController") : NULL;
+		float want = (float)atof(argv[2]);
+		float before = -1.0f, after = -1.0f;
+		int ok = -1;
+
+		if (cls != NULL) {
+			void *(*shared)(void *, struct objc_selector *) = (void *(*)(void *, struct objc_selector *))objc_msgSend;
+			signed char (*setv)(void *, struct objc_selector *, float, void *) = (signed char (*)(void *, struct objc_selector *, float, void *))objc_msgSend;
+			signed char (*getv)(void *, struct objc_selector *, float *, void *) = (signed char (*)(void *, struct objc_selector *, float *, void *))objc_msgSend;
+			void *(*mkstr)(void *, struct objc_selector *, const char *) = (void *(*)(void *, struct objc_selector *, const char *))objc_msgSend;
+			struct objc_class *nsc = objc_getClass("NSString");
+			void *category = mkstr((void *)nsc, sel_registerName("stringWithUTF8String:"), "Ringtone");
+			void *ctrl = shared((void *)cls, sel_registerName("sharedAVSystemController"));
+
+			(void)getv(ctrl, sel_registerName("getVolume:forCategory:"), &before, category);
+			ok = (int)setv(ctrl, sel_registerName("setVolumeTo:forCategory:"), want, category);
+			(void)getv(ctrl, sel_registerName("getVolume:forCategory:"), &after, category);
+			mondrian_play_log("sysvol ringer %.2f -> %d before %.2f now %.2f",
+			    want, ok, before, after);
+		} else {
+			mondrian_play_log("sysvol no AVSystemController");
+		}
+		void *tb = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+		    RTLD_LAZY);
+		typedef void (*snd_fn)(uint32_t);
+		snd_fn snd = tb ? (snd_fn)dlsym(tb,
+		    "AudioServicesPlaySystemSound") : NULL;
+
+		mondrian_play_log("sysvol sound %s", snd != NULL ? "found" : "MISSING");
 		if (snd != NULL) {
 			snd(1104);      /* Tock */
 			sleep(3);
