@@ -214,8 +214,29 @@ On the **Android** slot the log that survives a reset is `minidump`, not
 `pstore`: the ABL retrains DDR, so `ramoops` is gone, and `mtdoops` needs a
 module. `tools/minidump-logs.py` reads it (`docs/ANDROID_CAPTURE.md`).
 
-## Measured hardware facts
+## Bench checks that need a person
 
+Everything on the register side is measured; these three need eyes, ears, hands or
+a meter, and each has a yes/no answer.
+
+1. **Speaker**: with the audio bridge client running (`mondrianaudio=1`), the
+   aggregate's IOProc plays a 1 kHz tone whenever no request is pending, so the
+   phone should sound it continuously. Answer: is it audible, and does it stop
+   when the client is killed (`MONDRIAN AUDIO CLIENT: pid N` in the ring)?
+2. **LRA**: boot with `mondrianhaptic=1` (the DSP+haptic image,
+   `tools/wsl/audio-image.sh` plus the token) and either touch the screen
+   normally or arm the self-test (`wfile /private/var/vm/mondrian-hapself` then
+   `respring`). The ring already shows `actuator 96 frames -> 2 ms amp 0x3f,
+   click`; answer: does the motor move?
+3. **Camera I/O rail**: probe with the battery connected and the boot at the
+   point where the driver has enabled the rails (the wide module's LDOs are
+   TLMM 2/70/97): the module's DVDD (1.1 V), AVDD (2.8 V) and DOVDD (1.86 V) at
+   the camera connector, the CCI lines (TLMM 112/113) idle high or low, and
+   whether a level shifter sits between the SoC and the module. The software side
+   already votes every rail and reads the pad levels (`docs/ANDROID_CAPTURE.md`),
+   so a reading of these points is what decides the next code change.
+
+## Measured hardware facts
 From the live device tree (and from the shim's own dump):
 
 | what | value |
