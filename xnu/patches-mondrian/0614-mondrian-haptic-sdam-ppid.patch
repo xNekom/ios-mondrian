@@ -1,0 +1,37 @@
+xnu 0614: the hap_cfg SDAM is PPID 0x09d on this unit's map
+
+Measured 2026-12-12: the ring's `spmimap` dump (768 entries) carries the
+hap_cfg SDAM as `apid 428 ppid 0x09d owner 0` -- SID 0, the PMK8350's
+sdam@9d00. The marble donor uses SID 3 for the same bytes, but its APID map is
+its own and its LRA is strapped to the PM8350B's internal bridge, which this
+unit's is not.
+
+0612 had moved the base to 0x039d on the donor's word; 0613 then put the write
+on the raw path. This patch keeps the raw path (the page's owner bits are not a
+reason to skip a byte the charger's PBS reads) and puts the address back to the
+one the map names.
+
+diff --git a/bsd/dev/mondrian_haptics.c b/bsd/dev/mondrian_haptics.c
+index a382ca8..02d0803 100644
+--- a/bsd/dev/mondrian_haptics.c
++++ b/bsd/dev/mondrian_haptics.c
+@@ -48,13 +48,13 @@ extern void delay(int us);
+ #define MONDRIAN_HAP_PTN	0x03f1u
+ #define MONDRIAN_HAP_HBST	0x03f2u
+ /*
+- * The hBoost PBS argument lives on the PM8350B's hap_cfg SDAM, which is
+- * SID 3 at 0x9d00 -- not the PMK8350 SDAM at SID 0. Measured 2026-12-12:
+- * writing 0x9d42/0x9de5 through SID 0 reads back 0x00 and the rail never
+- * comes up, while jebbranch/ios-port-marble's working sequence (44/44
+- * pulses felt) writes the same bytes at SID 3.
++ * The hBoost PBS argument lives in the hap_cfg SDAM. This unit's SPMI APID
++ * map (ring `spmimap`, 2026-12-12) carries it as PPID 0x09d, SID 0: the
++ * PMK8350's sdam@9d00. The marble donor writes 0x9d42 through SID 3, but its
++ * map is not ours and its LRA is strapped to the PM8350B's internal bridge,
++ * while this one is not (see docs/MONDIAN_POWER.md).
+  */
+-#define MONDRIAN_HAP_SDAM	0x039du
++#define MONDRIAN_HAP_SDAM	0x009du
+ 
+ #define HAP_CFG_REV		0x00
+ #define HAP_CFG_STATUS_MSB	0x09

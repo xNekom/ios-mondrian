@@ -1,0 +1,43 @@
+xnu 0613: the hBoost SDAM write goes past the ownership gate
+
+Measured 2026-12-12 with 0612 in (SDAM base moved to SID 3): the click log says
+`hboost on: sdam 0x42=0x00 0xe5=0x00 ... failed` and `hboost ready: vreg 0x00`
+-- the gated SPMI write refuses PPID 0x39d because the boot-time map records that
+SDAM page as owned by another execution environment (the charger's PBS), and the
+rail never comes up.
+
+`jebbranch/ios-port-marble` writes the same two bytes past the same guard: its
+patch 0157 adds peripheral 0x9d to the SID-3 allowlist in `sweet_spmi.c`. This
+port already has that escape hatch as `mondrian_spmi_reg_write_raw()`, so
+0613 moves the PBS argument and its trigger to the raw path, with the readback
+on the same path.
+
+diff --git a/bsd/dev/mondrian_haptics.c b/bsd/dev/mondrian_haptics.c
+index dfff902..a382ca8 100644
+--- a/bsd/dev/mondrian_haptics.c
++++ b/bsd/dev/mondrian_haptics.c
+@@ -143,13 +143,20 @@ hap_boost(unsigned int on)
+ 	uint8_t arg = on ? 1 : 2, got_arg = 0, got_trig = 0;
+ 	int ok;
+ 
+-	ok = mondrian_spmi_reg_write(MONDRIAN_HAP_SDAM,
++	/*
++	 * The raw path on purpose: the map records this SDAM page as owned by
++	 * another execution environment (the charger's PBS), and the gated write
++	 * refuses it -- measured 2026-12-12, `ppid 0x39d ... failed` and the
++	 * rail stayed down. The donor that makes this motor move writes the same
++	 * bytes past the same guard (sweet_spmi.c allowlist, patch 0157).
++	 */
++	ok = mondrian_spmi_reg_write_raw(MONDRIAN_HAP_SDAM,
+ 	    HAP_SDAM_PBS_ARG, arg);
+-	ok &= mondrian_spmi_reg_write(MONDRIAN_HAP_SDAM,
++	ok &= mondrian_spmi_reg_write_raw(MONDRIAN_HAP_SDAM,
+ 	    HAP_SDAM_PBS_TRIG, 1);
+-	(void)mondrian_spmi_reg_read(MONDRIAN_HAP_SDAM,
++	(void)mondrian_spmi_reg_read_raw(MONDRIAN_HAP_SDAM,
+ 	    HAP_SDAM_PBS_ARG, &got_arg);
+-	(void)mondrian_spmi_reg_read(MONDRIAN_HAP_SDAM,
++	(void)mondrian_spmi_reg_read_raw(MONDRIAN_HAP_SDAM,
+ 	    HAP_SDAM_PBS_TRIG, &got_trig);
+ 	printf("MONDRIAN HAP: hboost %s: sdam 0x42=0x%02x 0xe5=0x%02x"
+ 	    " ppid 0x09d %s\n", on ? "on" : "off", got_arg, got_trig,
