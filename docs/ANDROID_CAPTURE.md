@@ -283,6 +283,20 @@ are off.
 97), the MCLK pad sampled four times, the bus idle level after toggling each
 rail off and on, and the bus after voting `ldoc12`/`ldoc2` at 1.8 V.
 
+**Measured with `0607` in (2026-12-12): the enables are high and nothing moves
+the bus.** Pads 2/70/97 read `cfg 0x200 inout 0x3` (driving, EN high) before and
+after the drive test, and hold high with no pull. The MCLK pad samples `inout
+0x0` four times (a 19.2 MHz output should not read the same level four times;
+the root and branch registers are correct for TCXO/1, so the pad's input bit may
+simply not follow a muxed clock). The bus stays `0/0` after every rail toggle
+and after `ldoc12 -> 1800 mV on` and `ldoc2 -> 1800 mV on`.
+
+`0608` closes the electrical list: it votes the two 1.8 V SMPS an Android boot
+keeps enabled (`pm8350c_s1`, `pm8350_s10`) with the bus read after each, holds
+the three camera rails high 100 ms, low 100 ms and high again (an inverted
+enable would show), and pulses the reset with 20 ms on each side, reading 0x10
+after each level. A bus that never moves under all that is a hardware wall.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is

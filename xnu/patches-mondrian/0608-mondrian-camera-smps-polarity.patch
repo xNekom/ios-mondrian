@@ -1,0 +1,66 @@
+xnu 0608: the two 1.8 V SMPS, the rail polarity and a slow reset
+
+Measured with 0607 in: the three rail enables read 0x3 (high, and they hold high
+with no pull), the MCLK pad reads 0 in all four samples and the CCI bus stays
+0/0 across every rail toggle and after voting ldoc12/ldoc2 at 1.8 V. So neither
+the enable pins nor those two LDOs move the bus.
+
+0608 covers the remaining electrical hypotheses in one boot: it votes the two
+1.8 V SMPS an Android boot keeps enabled (pm8350c_s1, pm8350_s10) -- a board
+pull-up rail does not have to appear in the sensor's supplies -- reads the bus
+after each, then holds the three camera rails high for 100 ms, low for 100 ms
+and high again, which also catches an inverted enable, and finally pulses the
+reset with 20 ms on each side, reading 0x10 after each level. A bus that never
+moves under all of that is a hardware wall, not a missing register.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index bf0741d..a134e58 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2759,7 +2759,46 @@ mondrian_camera_probe(void)
+ 		if (cam_vrm_vote("ldoc2", 1800) == 0) {
+ 			cam_bus_idle_log("ldoc2 on");
+ 		}
++		/*
++		 * The two 1.8 V SMPS an Android boot keeps enabled (pm8350c_s1
++		 * and pm8350_s10) are the likely home of the board's CCI
++		 * pull-ups: a rail the sensor does not list can still be the
++		 * one that lifts the bus.
++		 */
++		if (cam_vrm_vote("smpc1", 1800) == 0) {
++			cam_bus_idle_log("smpc1 on");
++		}
++		if (cam_vrm_vote("smpb10", 1800) == 0) {
++			cam_bus_idle_log("smpb10 on");
++		}
++		cam_drive(vdig, 1);
++		cam_drive(vana, 1);
++		cam_drive(c1, 1);
++		delay(100);
++		cam_bus_idle_log("rails high 100ms");
++		cam_drive(vdig, 0);
++		cam_drive(vana, 0);
++		cam_drive(c1, 0);
++		delay(100);
++		cam_bus_idle_log("rails low 100ms");
++		cam_drive(vdig, 1);
++		cam_drive(vana, 1);
++		cam_drive(c1, 1);
++		delay(100);
++		cam_bus_idle_log("rails high again");
+ 	}
++	cam_drive(rst, 0);
++	delay(20);
++	cam_bus_idle_log("rst low 20ms");
++	id = 0;
++	rc = cam_sccb_read(&p, 0x10, CAM_CHIP_ID_REG, &id);
++	audio_log("camera: rst low 0x10 id 0x%04x rc %d", id, rc);
++	cam_drive(rst, 1);
++	delay(20);
++	cam_bus_idle_log("rst high 20ms");
++	id = 0;
++	rc = cam_sccb_read(&p, 0x10, CAM_CHIP_ID_REG, &id);
++	audio_log("camera: rst high 0x10 id 0x%04x rc %d", id, rc);
+ 	cam_bus_scan("m1", 112, 113, rst, 1);
+ 	cam_bus_scan("m0", 110, 111, rst, 1);
+ 	id = 0;
