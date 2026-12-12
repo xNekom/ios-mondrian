@@ -106,10 +106,15 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   amplifier's stock -24 dB are what keep the keyboard click audible. The CPU
   frame still plays as the fallback (`adspnograph=1 adspsoft=1 adspsoftpcm=1`);
   its gate was `ml_get_timebase()` being used as a frequency: the bit clock ran
-  39 times too slow until patch `0528` used the ADT's 19.2 MHz.
+  39 times too slow until patch `0528` used the ADT's 19.2 MHz. **The DSP graph
+  boots from the flashed slot (measured 2026-12-12):** with `adspkeepgraph=1`
+  and the soft tokens removed, the ring reads `apm prepare graph
+  opcode=0x1001001 status=0`, `apm start graph opcode=0x1001002 status=0` and a
+  steady `gpr rx ... rc=0` exchange; the three failures that looked like "the
+  graph wedges the boot" were RAM-boot handoffs, and the graph is fine when the
+  slot is flashed (`tools/wsl/to-fastboot.sh` + `fastboot flash boot_a`).
 
 Current blockers, in order:
-
 1. **Wi-Fi link, SMMU, MHI and BHI proven; the firmware is next.** W1 reaches
    Gen2 x1 and QCA6490 ID; W2 programs bank 74/SID `0x1c01`; W3 assigns BAR0
    and proves bus master; W4/W5 read MHI and BHI 1.2. The BHI image load is
