@@ -17,6 +17,8 @@
 #include <unistd.h>
 
 extern void AudioServicesPlaySystemSound(uint32_t id);
+extern void AudioServicesPlaySystemSoundWithCompletion(uint32_t id,
+    void (^completion)(void));
 
 static void
 mondrian_sound_request(uint32_t id)
@@ -65,4 +67,25 @@ __attribute__((used, section("__DATA,__interpose")))
 static const struct mondrian_interpose mondrian_sound_interpose = {
 	{ (const void *)mondrian_sound_request,
 	  (const void *)AudioServicesPlaySystemSound },
+};
+
+/*
+ * UIKit's keyboard click does not reach the plain symbol on this root (no id
+ * line from any hooked process), and the completion variant is the one the
+ * system sound server exposes for client-supplied work: interpose both, so the
+ * request is written whichever door the click comes through.
+ */
+static void
+mondrian_sound_request_complete(uint32_t id, void (^completion)(void))
+{
+	mondrian_sound_request(id);
+	if (completion != NULL) {
+		completion();
+	}
+}
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct mondrian_interpose mondrian_sound_complete_interpose = {
+	{ (const void *)mondrian_sound_request_complete,
+	  (const void *)AudioServicesPlaySystemSoundWithCompletion },
 };
