@@ -533,6 +533,16 @@ stamp is already at 607, so making it the default means dropping
 deployment line already drops the first. Whether the LRA moves is the separate
 SWR/DSP question above, and that boot carried `adspnograph=1`.
 
+**Synthetic UI does not fire the generators (measured 2026-12-12).** On the
+DSP image with `mondrianhaptic=1` and `adspkeepgraph=1` (599 bytes) the bridge
+installs (`MONDRIAN HAPTIC: generators bridged in SpringBoard` and in
+Spotlight), but a long-press context menu and three Spotlight key taps produce
+no `actuator … frames` line; the standalone probe spawns
+(`MONDRIAN RUN: /private/var/vm/mondrian-haptic-feedback`) and leaves neither
+output nor an exit line in the ring. So the chain is proven when the generators
+are called directly (above) and synthetic touches do not call them; the LRA
+test needs a real hand on the screen.
+
 Android keeps its own copy of that idea: `/vendor/etc/vibrator/effect_*.bin` are
 the predefined effects as short amplitude waveforms (243-681 bytes, 8-bit
 values climbing like an envelope), played sample by sample by the vibrator HAL.
