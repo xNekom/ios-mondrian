@@ -301,6 +301,35 @@ main(int argc, char **argv)
 		    "AudioServicesPlaySystemSound") : NULL;
 
 		mondrian_play_log("sysvol sound %s", snd != NULL ? "found" : "MISSING");
+		/*
+		 * AudioServicesPlaySystemSound from a process with no audio
+		 * session is allowed to be a no-op. Give it one: an Ambient
+		 * category, active, through AVFAudio's AVAudioSession, before the
+		 * sound is sent.
+		 */
+		{
+			void *av = dlopen("/System/Library/Frameworks/AVFAudio.framework/AVFAudio", RTLD_LAZY);
+			struct objc_class *sc = objc_getClass("AVAudioSession");
+
+			if (av != NULL && sc != NULL) {
+				void *(*shared)(void *, struct objc_selector *) = (void *(*)(void *, struct objc_selector *))objc_msgSend;
+				signed char (*setcat)(void *, struct objc_selector *, void *, void **) = (signed char (*)(void *, struct objc_selector *, void *, void **))objc_msgSend;
+				signed char (*seton)(void *, struct objc_selector *, signed char, void **) = (signed char (*)(void *, struct objc_selector *, signed char, void **))objc_msgSend;
+				void *(*mkstr)(void *, struct objc_selector *, const char *) = (void *(*)(void *, struct objc_selector *, const char *))objc_msgSend;
+				struct objc_class *nsc = objc_getClass("NSString");
+				void *sess = shared((void *)sc, sel_registerName("sharedInstance"));
+				void *amb = mkstr((void *)nsc, sel_registerName("stringWithUTF8String:"), "Ambient");
+				signed char a = setcat(sess, sel_registerName("setCategory:error:"), amb, NULL);
+				signed char b = seton(sess, sel_registerName("setActive:error:"), 1, NULL);
+
+				mondrian_play_log("session ambient %d active %d",
+				    (int)a, (int)b);
+			} else {
+				mondrian_play_log("session: AVFAudio %p class %p",
+				    av, (void *)sc);
+			}
+			fflush(stderr);
+		}
 		if (snd != NULL) {
 			snd(1104);      /* Tock */
 			sleep(3);

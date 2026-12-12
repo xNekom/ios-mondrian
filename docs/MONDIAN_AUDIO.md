@@ -30,6 +30,16 @@ therefore not the default: with `default output 72` printed and the ringer at
 process still produces no `start io`, which is consistent with the call being a
 no-op outside a UI audio session rather than with a wrong route.
 
+**An active audio session does not change it (measured 2026-12-12).** `sysvol`
+now also creates and activates an `AVAudioSession` (`session ambient 0 active 1`,
+category Ambient) before sending the sound, with the ringer at 0.80 and
+`default output 72` on the aggregate. `AudioServicesPlaySystemSound(1104)` is
+still accepted and still produces no `start io`. So the missing piece is the
+system-sound renderer itself, not the route, the volume or the session; the
+practical way to give apps their sounds is to hook
+`AudioServicesPlaySystemSound` in the processes that emit them and play a sound
+file through the aggregate, the same shape as the haptics bridge.
+
 **AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
 carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`
 and backtrace (35 crashes across one boot, `exec` climbing 752→769). It is the
