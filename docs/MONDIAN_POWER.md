@@ -547,6 +547,19 @@ AudioReach APM's SWR haptics port, which has to feed this slave over the RX SWR
 master — the same DSP graph the audio work now boots, with a haptics stream added
 — not an SPMI click.
 
+**The internal path is dead on this board (measured 2026-12-12).** With the
+module enabled (`0x46=0x80`), VMAX 3600 mV (`0x48=0x48`), PATTERN1 programmed
+with real amplitudes (`0x35/0x36=0x00/0x1f`, `0x39=0x3f`), fault clear, VREG
+forced ready (`0x68`), the vendor's exact play sequence BY HAND (`0x66=0x07`,
+`0x68=0x01`, `0x4C=0x82` for a second) and finally `DIRECT_PLAY` at full
+amplitude (`0x26=0xff`, `0x4C=0x81`, brake forced open loop `0x50=0x00`) with
+fault status `0x0C=0x00`, the motor still does not move (user-confirmed twice).
+Android enumerates the haptics slave on the RX SoundWire master —
+`swrm_get_logical_dev_num: devnum 1 assigned for dev 1f0170220` — so the working
+route is SoundWire samples, either through the DSP's AFE/APM haptics port or a
+SoundWire master in this kernel; nothing on the SPMI side of the PM8350B drives
+this LRA. The registers are back to the boot values (`0x4E=0xe0`, `0x50=0x41`).
+
 **Synthetic UI does not fire the generators (measured 2026-12-12).** On the DSP image with `mondrianhaptic=1` and `adspkeepgraph=1` (599 bytes) the bridge
 installs (`MONDRIAN HAPTIC: generators bridged in SpringBoard` and in
 Spotlight), but a long-press context menu and three Spotlight key taps produce
