@@ -1470,6 +1470,18 @@ not done. Both trees are imported under `research/donors/wifi/`
 compat layer and drive it with the PHY/PCIe bring-up this port already has
 (W1-W5), not to re-derive W6.
 
+**The buildable base is marble's tree, the board facts are pong's (measured
+2026-12-12).** Pong's glue needs the `lx_*` shim (`lx_pump`, `lx_dma_alloc`,
+`lx_ioremap`, `lx_irq_raise_all`), which lives in `UniXNU-pong` — not public —
+but marble's `Ath12kWifi` carries the same shim (`shim/src/lx_rt.c`, 33 kB, plus
+`lx_pci.h`/`lx_os.h`/`lx_skb.h`) *and* an ath11k transport of its own
+(`src/nw_wifi_ath11k.c`, WCN6855 hw2.1) next to the ath12k one, with the build
+that turns the bundle into a relocatable arm64 object. So the port composes:
+marble's shim and build, pong's SM8475/QCA6490 board facts (GPIOs 80/94/95/96/204,
+PCIe0, MSI SPI140/GIC 172, SID `0x1c01`, firmware `image/qca6490`), this port's
+PHY/PCIe enumeration, and `qca6490/amss20.bin` from the phone. Nothing else has
+to be invented.
+
 ## What is next
 
 Bluetooth is done: the controller, the RAM patch/NVM and the tty (`0386`,
