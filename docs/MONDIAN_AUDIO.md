@@ -12,6 +12,28 @@ is why the tone plays. Next step is making the plug-in's Speaker accept an
 IOProc directly (the 'unop' of the raw device), or creating the aggregate
 before mediaserverd reads its devices — not another `sOut` write.
 
+**The default output was the Actuator (measured 2026-12-12).** The play client's
+own log reads `default 54 (Actuator) is live, kept`: every output device claimed
+`kAudioDevicePropertyDeviceCanBeDefaultDevice`, and iOS picked the 1-channel
+haptic device as the default output, so a system sound had nowhere to render
+except the haptic node. The HAL now lets only the Speaker claim that property
+(`c665a66`). It is not the whole story: with the fix installed, the aggregate
+created and `default`/`sOut` on it, `AudioServicesPlaySystemSound(1104)` from a
+spawned process and a volume-key press both still produce no `start io` in the
+ring (whether iOS emitted the volume beep at all is unverified). The play
+client's log is not a usable channel either: its `fopen` of
+`/private/var/mobile/Library/Logs/ap2.log` appends nothing on this root, which is
+why the probe prints to the ring instead.
+
+**An early aggregate through LaunchDaemons does not work (measured 2026-12-12).**
+A `com.mondrian.audio` job in `/Library/LaunchDaemons` and in
+`/System/Library/LaunchDaemons` never ran (no `exec` in the ring, the hook's
+25 s spawn was still the one that created the aggregate). launchd with
+`launchd_unsecure_cache=1` reads its job table from
+`/System/Library/xpc/launchd.plist` (`tools/patch-launchd-plist.py`), so an
+earlier aggregate needs that binary plist patched on the device — a risky edit
+for an unproven gain.
+
 **The speaker produces sound from iOS (measured 2026-12-11).** With the HAL
 bundle installed, the aggregate over our `Speaker` as the default output, the
 probe-first command line, the four-slot frame with the right channel in slot 2
