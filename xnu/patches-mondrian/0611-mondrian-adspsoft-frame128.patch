@@ -1,0 +1,44 @@
+xnu 0611: the adspsoft bring-up keeps the four-slot frame
+
+0610 made the soft TDM's default 128 bits, but a boot still ended at
+`softtdm: 64 bits/frame`: the `adspsoft` path calls
+`mondrian_audio_soft_slots(64)` right after `soft_start`, and both retry paths
+did the same, so the default was overwritten before the amplifier was started.
+
+Measured 2026-12-12: with 64 bits/frame the pair sits at SYSCTL 0x0011 while the
+pads carry data (`data1 edges 884`) and ISNDAT reads 0x0000; `tdm bits 128` on
+the same boot takes both amplifiers to 0x0311 and the speaker is audible
+(user-confirmed). These three calls now ask for the four-slot frame the profile
+(I2SCTRL2 = 0x3020) expects.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+index 91df508..9d8075e 100755
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -2604,7 +2604,7 @@ after_mem_setup:
+ 				/* The pair frame is the stock four-slot TDM (I2SCTRL2 = 0x3020). */
+ 				/* Four 32-bit slots, the frame the pair is
+ 			 * programmed for. */
+-			mondrian_audio_soft_slots(64);
++			mondrian_audio_soft_slots(128);
+ 				delay(100000);
+ 				mondrian_audio_soft_report("clock only");
+ 				rc2 = mondrian_audio_amp_start();
+@@ -2622,7 +2622,7 @@ after_mem_setup:
+ 				}
+ 				if (rc2 != 0) {
+ 					/* Try the wider frame instead. */
+-					mondrian_audio_soft_slots(64);
++					mondrian_audio_soft_slots(128);
+ 					delay(50000);
+ 					(void)mondrian_audio_amp_reprepare();
+ 					delay(20000);
+@@ -2736,7 +2736,7 @@ after_mem_setup:
+ 
+ 		adsp_log("adspsoft: CPU-clocked TDM (dsp up) -> %d", rc2);
+ 		if (rc2 == 0) {
+-			mondrian_audio_soft_slots(64);
++			mondrian_audio_soft_slots(128);
+ 			delay(100000);
+ 			rc2 = mondrian_audio_amp_start();
+ 			adsp_log("adspsoft: amp start -> %d", rc2);
