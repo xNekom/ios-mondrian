@@ -2,7 +2,8 @@
 
 **System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
 held, `'dOut'` and `'sOut'` on the system object both name it
-(`MONDRIAN AGG: default output 72`) and `AudioServicesPlaySystemSound(1104)`
+(`MONDRIAN AGG: default output 72`; the 2026-12-12 boots below show that same
+set not sticking) and `AudioServicesPlaySystemSound(1104)`
 returns without error, but no `audio node opened` or `PCM` line follows: the
 system-sound client (mediaserverd) never starts I/O on the aggregate. The
 aggregate exists only after SpringBoard spawns our client, so mediaserverd's
