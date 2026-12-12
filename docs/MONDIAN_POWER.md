@@ -533,8 +533,21 @@ stamp is already at 607, so making it the default means dropping
 deployment line already drops the first. Whether the LRA moves is the separate
 SWR/DSP question above, and that boot carried `adspnograph=1`.
 
-**Synthetic UI does not fire the generators (measured 2026-12-12).** On the
-DSP image with `mondrianhaptic=1` and `adspkeepgraph=1` (599 bytes) the bridge
+**The LRA is the PM8350B's SWR slave, not its pattern engine (measured
+2026-12-12).** The live tree has exactly two haptics devices: `qcom,hv-haptics@f000`
+on SPMI and `qcom,pm8350b-swr-haptics` under the RX macro's SWR master, and the
+bootloader leaves `HAP_CFG_SWR_ACCESS_REG` (`0x4E`) at `0xE0` — SWR pattern
+config, SWR pattern input and reset-N all on — so the block listens to SoundWire,
+not to the pattern engine the port drives. With `0x4E` forced to `0x00` and two
+0.7 s `vib 700 127` plus a click at 3600 mV (boost reports `vreg 0x80 status4
+0x01`), the motor still does not move (user-confirmed), and `ISNDAT`-style
+readback showed the block's autocal status fine (`0x09/0x0A = 0x04/0x6d`) with no
+fault (`0x0C = 0x00`). `0x4E` is restored to `0xE0`. So the LRA path is the
+AudioReach APM's SWR haptics port, which has to feed this slave over the RX SWR
+master — the same DSP graph the audio work now boots, with a haptics stream added
+— not an SPMI click.
+
+**Synthetic UI does not fire the generators (measured 2026-12-12).** On the DSP image with `mondrianhaptic=1` and `adspkeepgraph=1` (599 bytes) the bridge
 installs (`MONDRIAN HAPTIC: generators bridged in SpringBoard` and in
 Spotlight), but a long-press context menu and three Spotlight key taps produce
 no `actuator … frames` line; the standalone probe spawns
