@@ -920,7 +920,14 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 		case kAudioDevicePropertyDeviceCanBeDefaultDevice:
 		case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
-			WORD(d->output != 0);
+			/*
+			 * Only the Speaker. With every output device claiming this,
+			 * iOS picked the Actuator (a 1-channel haptic device) as the
+			 * default, and a system sound then plays into the haptic node
+			 * and never reaches the audio node (measured 2026-12-12:
+			 * `default 54 (Actuator) is live, kept`).
+			 */
+			WORD(d->object == OBJECT_SPEAKER);
 			break;
 		case kAudioDevicePropertyStreamConfiguration:
 			/*
