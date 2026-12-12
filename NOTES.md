@@ -219,10 +219,9 @@ module. `tools/minidump-logs.py` reads it (`docs/ANDROID_CAPTURE.md`).
 Everything on the register side is measured; these three need eyes, ears, hands or
 a meter, and each has a yes/no answer.
 
-1. **Speaker**: with the audio bridge client running (`mondrianaudio=1`), the
-   aggregate's IOProc plays a 1 kHz tone whenever no request is pending, so the
-   phone should sound it continuously. Answer: is it audible, and does it stop
-   when the client is killed (`MONDRIAN AUDIO CLIENT: pid N` in the ring)?
+1. **Speaker**: resolved 2026-12-12 — the tone and a single 60 ms bridge click are
+   audible (user-confirmed) once the soft TDM runs a 128-bit frame (`0610`,
+   `0611`). What is left is app sound through CoreAudio, not the hardware path.
 2. **LRA**: boot with `mondrianhaptic=1` (the DSP+haptic image,
    `tools/wsl/audio-image.sh` plus the token) and either touch the screen
    normally or arm the self-test (`wfile /private/var/vm/mondrian-hapself` then
