@@ -261,6 +261,28 @@ writable; a pad that reads 1 only while driven lacks the board's pull-ups (the
 sensor's I/O rail or a level shifter). Until one of those is known, no address
 or reset experiment can succeed.
 
+**Measured with `0606` in (2026-12-12): the pull-up works and the CCI lines are
+held low from outside.** Pad 126 released to pull-up reads 1, and pads 110-115
+drive high (`inout 0x3` while driven) but read 0 once released to the same
+pull-up; the bootloader had left them pulled down (`cfg 0x1`). Pads 208/209 are
+not writable at all (`cfg` keeps bit 11 and the pad never reads high). So the
+bus is not a protocol problem: something holds both lines down, which is what an
+unpowered camera module does through its ESD diodes. The live tree configures
+`bias-pull-up` and 4-8 mA on those pads, so the pull-up is the vendor's own.
+
+**Android cannot show the rails at camera-open on this unit.** `debugfs` is not
+built in (`mount -t debugfs` answers `No such device`), so `pinmux-pins`,
+`pinconf-pins` and `regulator_summary` do not exist; the only camera app is
+Google Camera without GMS and it never connects a client (`Active Camera
+Clients: []`), so the sensor is only ever powered by the boot probe at 7.4 s.
+The sysfs rail table at rest keeps `pm8350c_l2` and `pm8350c_l12` at 1.8 V with
+one user each and `pm8350_s12` at 1.35 V with three users; the four camera LDOs
+are off.
+
+`0607` measures what `0606` did not: CFG/IN_OUT of the three enable pins (2, 70,
+97), the MCLK pad sampled four times, the bus idle level after toggling each
+rail off and on, and the bus after voting `ldoc12`/`ldoc2` at 1.8 V.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is

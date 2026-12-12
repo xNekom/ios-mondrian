@@ -1,0 +1,124 @@
+xnu 0607: the rail enables, the clock, and the two 1.8 V rails Android keeps on
+
+Measured with 0606 in: pads 110-115 drive high, but read 0 once released to
+pull-up while pad 126 (reset) reads 1 the same way, so the pull-up itself works
+and something external holds the CCI lines down -- the signature of a camera
+module whose I/O is not powered. 0606 never reported the three enable pins.
+
+0607 logs CFG/IN_OUT of 2 (wide DVDD LDO), 70 (AVDD) and 97 (AVDD2/DOVDD),
+drives each of them 2 mA high and back, samples the MCLK pad four times (a
+19.2 MHz output cannot read the same level every time), and reads the bus idle
+level after toggling each rail off and on. It then votes the two 1.8 V PMIC LDOs
+an Android boot keeps enabled with one user -- pm8350c_l12 and pm8350c_l2 --
+which is what a shared camera I/O rail looks like, logging the bus after each.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 132dd11..bf0741d 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2518,6 +2518,65 @@ cam_pad_drive_test(unsigned pin)
+ 	    mondrian_tlmm_read(page, AUDIO_TLMM_CFG));
+ }
+ 
++/*
++ * Is the bus still held low while a rail is off, and does it come up when the
++ * rail is on? That separates "the enable pin is not what the tree says" from
++ * "the module's I/O is powered somewhere else". The 1.8 V votes cover the two
++ * PMIC LDOs an Android boot keeps enabled with one user (pm8350c_l12 and
++ * pm8350c_l2), which is what a shared camera I/O rail looks like.
++ */
++static void
++cam_bus_idle_log(const char *what)
++{
++	struct audio_pins p;
++	int sda, scl;
++
++	p.sda = cam_page(112);
++	p.scl = cam_page(113);
++	audio_pin_release(p.sda);
++	audio_pin_release(p.scl);
++	delay(1);
++	sda = audio_pin_level(p.sda);
++	scl = audio_pin_level(p.scl);
++	audio_log("camera: %s bus %d/%d", what, sda, scl);
++}
++
++static void
++cam_rail_toggle(const char *name, vm_offset_t page)
++{
++	cam_drive(page, 0);
++	delay(2);
++	cam_bus_idle_log(name);
++	cam_drive(page, 1);
++	delay(2);
++	cam_bus_idle_log(name);
++}
++
++static int
++cam_vrm_vote(const char *id, uint32_t mv)
++{
++	uint32_t base = mondrian_cmd_db_addr(id);
++	uint32_t addr, data;
++
++	if (base == 0) {
++		return ENOENT;
++	}
++	addr = base + 0x0;
++	data = mv;
++	(void)mondrian_rpmh_write_batch(&addr, &data, 1);
++	addr = base + 0x4;
++	data = 1;
++	(void)mondrian_rpmh_write_batch(&addr, &data, 1);
++	addr = base + 0x8;
++	data = 6;
++	if (mondrian_rpmh_write_batch(&addr, &data, 1) != 0) {
++		audio_log("camera: %s vote failed", id);
++		return EIO;
++	}
++	audio_log("camera: %s -> %u mV on", id, mv);
++	return 0;
++}
++
+ void
+ mondrian_camera_probe(void)
+ {
+@@ -2664,8 +2723,7 @@ mondrian_camera_probe(void)
+ 	p.scl = cam_page(113);
+ 
+ 	{
+-		static const unsigned pads[] = { 102, 126, 110, 111, 112, 113,
+-		    114, 115, 208, 209 };
++		static const unsigned pads[] = { 2, 70, 97, 102, 126 };
+ 		uint32_t k;
+ 
+ 		for (k = 0; k < sizeof(pads) / sizeof(pads[0]); k++) {
+@@ -2678,6 +2736,29 @@ mondrian_camera_probe(void)
+ 			}
+ 			cam_pad_drive_test(pads[k]);
+ 		}
++		/*
++		 * The drive test left the rail enables floating; put them back
++		 * high, then sample the MCLK pad: a 19.2 MHz clock read at
++		 * millisecond intervals must not give the same level every time.
++		 */
++		cam_drive(vdig, 1);
++		cam_drive(vana, 1);
++		cam_drive(c1, 1);
++		delay(2000);
++		for (k = 0; k < 4; k++) {
++			cam_pad_report("mclk sample", 102);
++			delay(1);
++		}
++		cam_bus_idle_log("before any toggle");
++		cam_rail_toggle("dvdd off", vdig);
++		cam_rail_toggle("avdd off", vana);
++		cam_rail_toggle("avdd2 off", c1);
++		if (cam_vrm_vote("ldoc12", 1800) == 0) {
++			cam_bus_idle_log("ldoc12 on");
++		}
++		if (cam_vrm_vote("ldoc2", 1800) == 0) {
++			cam_bus_idle_log("ldoc2 on");
++		}
+ 	}
+ 	cam_bus_scan("m1", 112, 113, rst, 1);
+ 	cam_bus_scan("m0", 110, 111, rst, 1);
