@@ -1,0 +1,105 @@
+xnu 0606: the CCI lines do not go high -- measure the pads, not the address
+
+Measured with 0605 in, every pair and both reset levels: the idle level of both
+lines is 0 (`m1 rst0 idle sda 0 scl 0`, and the same for m0, c1m0 and c1m1)
+while the pull-up was programmed. A bus whose two lines sit low cannot ACK any
+address, so the address scan proved nothing.
+
+0606 stops scanning and measures the pads instead: it logs CFG and IN_OUT of
+102 (the proven MCLK output), 126 (reset) and every CCI pin as the bootloader
+left them, then drives each pin high at 2 mA, reads it back and releases it to
+pull-up. If a driven-high pad still reads 0, the pad has no I/O supply or is not
+writable and no protocol work can help; if it reads 1 only while driven, the
+external pull-ups are missing (the sensor's I/O rail or a level shifter). The
+address scan then runs once more on m1/m0 with the reset released, as a control.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index 4319e66..132dd11 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2470,6 +2470,54 @@ cam_bus_scan(const char *bus, unsigned sda_pin, unsigned scl_pin,
+ 	}
+ }
+ 
++/*
++ * Neither line of any CCI pair reads high after the pull-up is programmed, so
++ * the next question is electrical, not protocol: can these pads drive high at
++ * all, and what did the bootloader leave in CFG? Driving a 2 mA output high
++ * into a short is harmless; if the input still reads 0 the pad has no I/O
++ * supply (or is not writable), and no address scan can succeed. The MCLK pad
++ * 102 is the control: its output is proven and its input level shows whether a
++ * read of this block answers at all.
++ */
++static void
++cam_pad_report(const char *when, unsigned pin)
++{
++	vm_offset_t page = cam_page(pin);
++
++	if (page == 0) {
++		return;
++	}
++	audio_log("camera: pad %u %s cfg 0x%x inout 0x%x", pin, when,
++	    mondrian_tlmm_read(page, AUDIO_TLMM_CFG),
++	    mondrian_tlmm_read(page, AUDIO_TLMM_IN_OUT));
++}
++
++static void
++cam_pad_drive_test(unsigned pin)
++{
++	vm_offset_t page = cam_page(pin);
++
++	if (page == 0) {
++		return;
++	}
++	mondrian_tlmm_write(page, AUDIO_TLMM_IN_OUT, 2);
++	mondrian_tlmm_write(page, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(AUDIO_TLMM_FUNC_GPIO, AUDIO_TLMM_PULL_NONE,
++	    AUDIO_TLMM_DRIVE_2MA, 1));
++	delay(1);
++	audio_log("camera: pad %u driven high inout 0x%x cfg 0x%x", pin,
++	    mondrian_tlmm_read(page, AUDIO_TLMM_IN_OUT),
++	    mondrian_tlmm_read(page, AUDIO_TLMM_CFG));
++	mondrian_tlmm_write(page, AUDIO_TLMM_CFG,
++	    mondrian_tlmm_cfg(AUDIO_TLMM_FUNC_GPIO, AUDIO_TLMM_PULL_UP,
++	    AUDIO_TLMM_DRIVE_2MA, 0));
++	mondrian_tlmm_write(page, AUDIO_TLMM_IN_OUT, 2);
++	delay(1);
++	audio_log("camera: pad %u released inout 0x%x cfg 0x%x", pin,
++	    mondrian_tlmm_read(page, AUDIO_TLMM_IN_OUT),
++	    mondrian_tlmm_read(page, AUDIO_TLMM_CFG));
++}
++
+ void
+ mondrian_camera_probe(void)
+ {
+@@ -2615,14 +2663,24 @@ mondrian_camera_probe(void)
+ 	p.sda = cam_page(112);
+ 	p.scl = cam_page(113);
+ 
+-	cam_bus_scan("m1", 112, 113, rst, 0);
+-	cam_bus_scan("m0", 110, 111, rst, 0);
+-	cam_bus_scan("c1m0", 114, 115, rst, 0);
+-	cam_bus_scan("c1m1", 208, 209, rst, 0);
++	{
++		static const unsigned pads[] = { 102, 126, 110, 111, 112, 113,
++		    114, 115, 208, 209 };
++		uint32_t k;
++
++		for (k = 0; k < sizeof(pads) / sizeof(pads[0]); k++) {
++			cam_pad_report("as left by the bootloader", pads[k]);
++		}
++		for (k = 0; k < sizeof(pads) / sizeof(pads[0]); k++) {
++			if (pads[k] == 102) {
++				/* Its mux is the proven clock: report only. */
++				continue;
++			}
++			cam_pad_drive_test(pads[k]);
++		}
++	}
+ 	cam_bus_scan("m1", 112, 113, rst, 1);
+ 	cam_bus_scan("m0", 110, 111, rst, 1);
+-	cam_bus_scan("c1m0", 114, 115, rst, 1);
+-	cam_bus_scan("c1m1", 208, 209, rst, 1);
+ 	id = 0;
+ 	rc = cam_sccb_read(&p, 0x10, CAM_CHIP_ID_REG, &id);
+ 	audio_log("camera: last bus 0x10 id 0x%04x rc %d", id, rc);

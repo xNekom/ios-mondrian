@@ -251,6 +251,16 @@ reset held low and again released high, logging the idle level of both lines and
 the reply of every plausible address (0x10/0x20/0x36/0x3d/0x6c, EEPROM 0x50,
 actuator 0x0c). One boot answers polarity, bus and address.
 
+**Measured with `0605` in (2026-12-12): both lines of every pair sit low**
+(`m1 rst0 idle sda 0 scl 0`, same for m0, c1m0 and c1m1) with the pull-up
+programmed, so every address NACKs and the scan answered nothing. A bus with
+both lines low is an electrical fault, not protocol. `0606` logs CFG/IN_OUT of
+the CCI pins as the bootloader left them, drives each high at 2 mA, reads back
+and releases: a pad that stays 0 while driven has no I/O supply or is not
+writable; a pad that reads 1 only while driven lacks the board's pull-ups (the
+sensor's I/O rail or a level shifter). Until one of those is known, no address
+or reset experiment can succeed.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is
