@@ -34,6 +34,17 @@ A `com.mondrian.audio` job in `/Library/LaunchDaemons` and in
 earlier aggregate needs that binary plist patched on the device — a risky edit
 for an unproven gain.
 
+**The plug-in sees a client, but the system sound starts no I/O (measured
+2026-12-12).** With `device_client` logging in the HAL and the aggregate created
+(`agg=72`, `default` and `sOut` on it), the ring reads one attach,
+`client 77 pid 0 on 2` (object 2 is the Speaker), and nothing else: a volume-key
+press and `AudioServicesPlaySystemSound(1104)` from a spawned process still
+produce no `start io` for any object. So HALS does reach the plug-in; the
+system-sound path simply never starts the device's I/O. The reported pid is 0,
+so this trace cannot attribute the attach to a process, and whether iOS emitted
+the volume beep at all is unverified; the next probe needs the client's pid from
+a field the plug-in can read (`mIsNative`/bundle id) or a HALS-side log.
+
 **The speaker produces sound from iOS (measured 2026-12-11).** With the HAL
 bundle installed, the aggregate over our `Speaker` as the default output, the
 probe-first command line, the four-slot frame with the right channel in slot 2

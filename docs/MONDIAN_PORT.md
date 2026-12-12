@@ -396,6 +396,12 @@ fastboot flash misc out/bcb-wipe-4m.bin
 fastboot --set-active=b; fastboot reboot
 ```
 
+**Both slots verified again (measured 2026-12-12).** `boot_a` is the shim (the
+ring comes up as `1209:0001 iOS on SM8475 (USB Ethernet)`) and `boot_b` is the
+OTA's own `boot.img` from `out/ota/` (`sys.boot_completed=1` under adb). The
+shim must never be written to `boot_b`: that is Android's kernel, and the only
+copy is the extracted OTA image.
+
 ### 1. The iOS root
 
 Reads and writes work end to end (UFS → GPT → `userdata` → HFS). With the iOS
