@@ -76,6 +76,25 @@ the live configuration (the `qca6750` directory is the other variant), with
 masks (`gSetTxChainmask1x1`, `gSetRxChainmask1x1`) and the 2.4/5 GHz roaming
 parameters; the chip's firmware is not in `/vendor/etc`.
 
+**The firmware is on the phone, in `firmware_mnt` (measured 2026-12-12).**
+`/vendor/firmware_mnt/image/qca6490/` holds 222 files: `amss20.bin` (5,296,128 B,
+the image Android's `cnss_pci` actually loads — dmesg `Direct firmware load for
+qca6490/amss20.bin`), `amss.bin` (5,470,128 B, the hw2.0 variant), `m3.bin`,
+`bdwlan.e01…`, `bd_*.elf`, `regdb.bin` and `regdb_xiaomi.bin`. `adb pull` reads
+them; keep them in `out/`, never in git.
+
+**A working XNU stack exists on the sibling POCO F5 (marble) and is imported.**
+`jebbranch/ios-port-marble` embeds the whole ath11k/MHI backend in the kernel —
+270 files, 779 kB, `vendor/foxlinne-wifi/Ath12kWifi` — with the board glue
+(`MarbleWifi*.cpp`, `sweet_wifi_*.c`) and five integration patches (`0299`-`0303`),
+now under `research/donors/wifi/marble/` (`tools/import-marble-ath12kwifi.py`
+re-fetches the subtree). Their PBL fetches because the **MHI host driver** does
+the BHI transfer, not a hand-rolled sequence: the runtime only observes it
+(`bhi-transfer`, `bhi-state`). Their build compiles the bundle to a relocatable
+arm64 Mach-O object and links it into XNU with `SWEET_WIFI_EMBEDDED=1` in
+`makedefs/MakeInc.def`. That, not another W6 register experiment, is the route
+to `en0` here.
+
 ## Thermal: not readable
 
 `thermal-*.conf` are encrypted binaries (random first bytes) and
