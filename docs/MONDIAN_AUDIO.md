@@ -60,6 +60,14 @@ plug-in ring → node → soft ring → TDM → pair) is complete; audibility is
 this bench cannot read, and the remaining work is the
 `AudioServicesPlaySystemSound` interpose that generates the requests.
 
+**On the DSP image the node's own peak proves the samples arrive (measured
+2026-12-12).** With `adspkeepgraph=1` the graph is up (`apm start graph
+opcode=0x1001002 status=0`) and the same tone request makes the node log
+`audio node: PCM 256 frames peak 32768` — the DSP ring carries the client's
+samples, not silence. So the `peak 0` above is exactly the bypassed branch, and
+both routes (CPU soft TDM and DSP graph) receive the audio; what is left for
+either is a listener.
+
 **The interpose: entry patching fails, a dlopen'd tuple loads (measured
 2026-12-12).** Rewriting `AudioServicesPlaySystemSound`'s entry in place
 (`ldr x16, #8; br x16; .quad target`) answered `MONDRIAN SND: patch protect 2`
