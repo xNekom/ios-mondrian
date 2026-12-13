@@ -350,15 +350,14 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    The real `ath11k` module is linked into the kernel and runs
    (`docs/MONDIAN_WIRELESS.md`, measured 2026-12-13): the probe completes, MHI
    loads `amss20.bin` over BHI/BHIe, the device reports `EE MISSION MODE`,
-   MHI reaches M0, the `IPCR` channels exist and QRTR exchanges packets. The
-   QMI chain is traced to the callback: `NEW_SERVER` is parsed (cmd 4),
-   `ath11k_qmi_ops_new_server` runs and connects to `7:1`, and the firmware's
-   three data packets are read. What does not run is
-   `ath11k_qmi_driver_event_work`, so `ath11k_qmi_driver_event_post`'s
-   `queue_work()` on `qmi->event_wq` is the remaining gap; until it runs the
-   WLFW host-cap, `m3.bin` and board-data exchange never starts and the
-   firmware falls to RDDM. The next work is that event workqueue, then the
-   board data and `m3.bin`. The vendor configuration the port must satisfy is
+   MHI reaches M0, the `IPCR` channels exist and QRTR/QMI complete (host-cap,
+   memory segments, BDF and `m3.bin` upload, `FW_INIT_DONE`), `core_start`
+   finishes HTC/WMI and the radio reaches stage 4 (idle). A scan driven by
+   the board's own control client (`mondrianwifiscan=1`) returns 32 nearby
+   BSS entries with SSID, frequency, RSSI and MAC. What remains is the join
+   (auth/assoc/WPA2 through a supplicant or the board client), an `ifnet`
+   for DHCP and traffic, and the iOS `wifid` surface. The vendor
+   configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
     (`docs/REFERENCE_PORTS.md` for the donors, `NOTES.md` for the modem FAT

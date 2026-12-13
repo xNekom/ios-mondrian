@@ -1549,6 +1549,34 @@ Four board facts cost a boot each and are the shape of the integration:
   uses it when the register disagrees (`mhi: mission by event`). With that,
   the IPCR channels appear and QRTR probes and exchanges packets.
 
+- **Megabyte DMA allocations must be 1 MiB aligned, and the arena is 128 MiB.**
+  The firmware crashed (RDDM, no `RESPOND_MEM` reply) when the two memory
+  segments came back at `0xa1b2a000`/`0xa210a000`; aligned to 1 MiB
+  (`0xa1c00000`/`0xa2200000`) it acked and sent `FW_MEM_READY`. `core_start`
+  then exhausted the 32 MiB bump arena (`dma arena exhausted ... used=0x2000000`:
+  `dma_free` is a no-op in this board, so nothing is ever reclaimed). The
+  arena is taken at 128 MiB first (64/32 MiB fallbacks, 64 SMMU windows); a
+  real free list is still owed.
+- **The REO dst-ring head pointer reads 5 for a 16-unit entry.** The shared
+  word at `rdp[ring]` read 5 (later 21) while `tp` steps by `entry_size` (16),
+  so `tp` never equals `cached_hp` and the first NAPI poll loops forever; the
+  device HP register reads 0 and the descriptors are zero. Masking `hp` to the
+  entry boundary in `ath11k_hal_srng_access_begin`
+  (`tools/wifi/fix-reo-hp.py`, applied by the bundle build) unblocks
+  `core_start`; why the word carries the small bias is still open.
+- **A wildcard scan needs `ssids == NULL` when `n_ssids == 0`.** The donor
+  shim set the pointer unconditionally and cfg80211 rejected the request
+  (`warning at rdev-ops.h:463`, `cfg80211_scan=-22`);
+  `tools/wifi/fix-scan-ssids.py` fixes it in the build.
+- **The station facade needs a connected control client.** `nw_wifi_scan`
+  only publishes an event to the supplicant session; with none connected it
+  returns `NOT_READY` forever and no scan starts. The board therefore acts as
+  its own client (`nw_wifi_control_attach` + a crafted `NW_CONTROL_SCAN`
+  request through `nw_wifi_control_receive`). Two details cost a boot each:
+  the reader callback is 3-argument `(context, destination, length)`, not the
+  4-argument packet reader, and the generation to send is 2 (the initial 1 is
+  incremented by `opened()` on the first attach).
+
 The module's own model is the mirror image of the sheng reference
 (`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
 and `nw_wifi_irq_mode(0)` makes the shim raise every registered line once a
@@ -1557,19 +1585,20 @@ instrumentation used on the way (`ath11k: step ...`, `mhi: ...`, `qrtr: ...`,
 `qmi: event ...`) is a local edit of the donor tree, not part of this
 repository.
 
-**The QMI callback runs; its event work never does (measured 2026-12-13).**
-Logging the socket path settles where the chain stops. The router matches the
-WLFW lookup (`svc=0x45 inst=0x101`) and delivers `NEW_SERVER` to port `0x4000`;
-`qmi_data_ready` fires, `kernel_recvmsg` returns the 20-byte control packet,
-`qmi_recv_ctrl_pkt` reads `cmd 4` (NEW_SERVER), and ath11k's
-`ath11k_qmi_ops_new_server` runs (`qmi: new server cb node 7 port 1`) and
-connects. The firmware's three `QRTR_TYPE_DATA` packets are read as well (25,
-14 and 29 bytes). What never runs is `ath11k_qmi_driver_event_work`
-(`qmi: event`), so `ath11k_qmi_driver_event_post`'s `queue_work()` on
-`qmi->event_wq` is the remaining gap: the shim's workqueue does not execute
-that item, and without it the WLFW host-cap/m3/BDF exchange never starts and
-the firmware falls to RDDM. The worker stops after two consecutive
-`EXECENV=3` reads so the crash loop no longer floods the ring.
+**The module reaches stage 4 and scans (measured 2026-12-13).** With
+`mondrianwifistack=1 mondrianwifiscan=1` the chain now runs end to end: full
+probe, MHI loads `amss20.bin` over BHI/BHIe, `EE MISSION MODE`, IPCR, QRTR,
+QMI `SERVER_ARRIVE` processed by the event work (an earlier note here said it
+never runs; that was an instrumentation artifact — a log placed before the
+first `case` of a switch is unreachable), host-cap, `REQUEST_MEM` with two
+segments (6,160,384 B type 1 and 3,801,088 B type 4), `FW_MEM_READY`, BDF
+upload from the vendor `bdwlang.elf` served as `board.bin` plus the vendor
+`regdb.bin`, `m3.bin`, `FW_INIT_DONE`, `core_start` (HTC/WMI), stage 4 (radio
+idle), and a scan that returns 32 nearby BSS entries with SSID, frequency,
+RSSI and MAC (`scan: cfg80211_scan=0`, `scan bss count=32`). What remains is
+the join (auth/assoc/WPA2 through a supplicant or the board client), an
+`ifnet` for DHCP and traffic, and the iOS `wifid` surface. The worker stops
+after two consecutive `EXECENV=3` reads so a crash loop cannot flood the ring.
 
 ## What is next
 
