@@ -1620,12 +1620,20 @@ RSSI and MAC (`scan: cfg80211_scan=0`, `scan bss count=32`). With
 `wlan0: authenticated`, `ASSOCIATE` reply 0, `RX AssocResp ... status=0
 aid=6`, `associated`, the `ASSOC_RESULT` event captured by the board
 transport with status 0, and the AP's EAPOL-Key msg1 (99 bytes,
-retransmitted) delivered to the board client. With no supplicant answering
-it, the AP then deauthenticates with reason 15
-(`4WAY_HANDSHAKE_TIMEOUT`), as expected. What remains is the WPA2
-supplicant itself (msg2/msg3/msg4, which needs the network PSK), the
-`SET_KEY`/`SET_PORT` completion, an `ifnet` for DHCP and traffic, and the
-iOS `wifid` surface. The worker stops after two consecutive `EXECENV=3`
+retransmitted) delivered to the board client. The board supplicant is
+implemented and its msg2 TX path measured (2026-12-13, with a dummy PSK
+file at `/private/var/vm/mondrian-wifi-psk` for path verification only):
+`wpa psk loaded len=18`, msg2 sent once per msg1 retransmit (121 bytes,
+`ctrl reply eapol status=0`), then deauth reason 2 instead of the previous
+boot's reason 15 (`4WAY_HANDSHAKE_TIMEOUT`) with no msg2 at all — the MIC
+is wrong only because the PSK is dummy. The crypto (SHA1/HMAC/PBKDF2/PRF,
+AES-128, RFC 3394 unwrap) is self-contained in the board file between the
+`WPA2CRYPTO` markers and host-tested against RFC vectors and hashlib
+PMK/PTK; the STA MAC for the PTK comes from `nw_wifi_status_get`. What
+remains is proving msg3 acceptance with the real PSK, the
+`SET_KEY`/`SET_PORT` completion it unlocks, an `ifnet` for DHCP and
+traffic, and the iOS `wifid` surface. The worker stops after two
+consecutive `EXECENV=3`
 reads so a crash loop cannot flood the ring.
 
 ## What is next

@@ -122,9 +122,11 @@ Current blockers, in order:
    `amss20.bin`, completes QMI/`FW_INIT_DONE`/`core_start`, scans (32 BSS
    measured) and, driven by the board's own control client, authenticates
    and associates to a WPA2 AP (`RX AssocResp status=0 aid=6`, EAPOL msg1
-   captured; measured 2026-12-13, `docs/MONDIAN_WIRELESS.md`). Open: the
-   WPA2 4-way supplicant (needs the network PSK), `SET_KEY`/`SET_PORT`, the
-   `ifnet` for DHCP/traffic, and camera remains absent.
+   captured; measured 2026-12-13, `docs/MONDIAN_WIRELESS.md`). The board
+   WPA2 supplicant is implemented (msg2 TX measured with a dummy PSK file;
+   `docs/MONDIAN_WIRELESS.md`). Open: proving the 4-way with the real PSK
+   (`/private/var/vm/mondrian-wifi-psk`), `SET_KEY`/`SET_PORT` completion,
+   the `ifnet` for DHCP/traffic, and camera remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:
