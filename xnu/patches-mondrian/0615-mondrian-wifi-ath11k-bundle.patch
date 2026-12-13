@@ -167,7 +167,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,1833 @@
+@@ -0,0 +1,1860 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -1739,6 +1739,16 @@ new file mode 100644
 +						if (plen > sizeof(pskbuf) - 1)
 +							plen = sizeof(pskbuf) - 1;
 +						pskbuf[plen] = '\0';
++						{
++							size_t cut = 0;
++
++							while (cut < plen &&
++							    pskbuf[cut] != '\n' &&
++							    pskbuf[cut] != '\r' &&
++							    pskbuf[cut] != '\0')
++								cut++;
++							plen = cut;
++						}
 +						while (plen > 0 &&
 +						    (pskbuf[plen - 1] == '\n' ||
 +						    pskbuf[plen - 1] == '\r' ||
@@ -1887,7 +1897,7 @@ new file mode 100644
 +									uint8_t gtk[16];
 +									unsigned gtk_idx = 0;
 +
-+									while (off + 22 <= outlen) {
++									while (off + 22 <= outlen && !found) {
 +										if (plain[off] == 0 &&
 +										    plain[off + 1] == 0 &&
 +										    plain[off + 2] == 0x0f &&
@@ -1900,8 +1910,25 @@ new file mode 100644
 +											found = 1;
 +											break;
 +										}
++										if (plain[off] == 0 &&
++										    plain[off + 1] == 0x0f &&
++										    plain[off + 2] == 0xac &&
++										    plain[off + 3] == 1) {
++											gtk_idx =
++											    plain[off + 4] & 3;
++											memcpy(gtk,
++											    plain + off + 5, 16);
++											found = 1;
++											break;
++										}
 +										off++;
 +									}
++									if (outlen >= 6)
++										BUNDLE_LOG("wpa kde head "
++										    "%02x %02x %02x %02x %02x %02x "
++										    "outlen=%zu", plain[0], plain[1],
++										    plain[2], plain[3], plain[4],
++										    plain[5], outlen);
 +									BUNDLE_LOG("wpa gtk "
 +									    "found=%d idx=%u",
 +									    found, gtk_idx);
