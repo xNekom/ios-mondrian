@@ -115,10 +115,16 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   slot is flashed (`tools/wsl/to-fastboot.sh` + `fastboot flash boot_a`).
 
 Current blockers, in order:
-1. **Wi-Fi link, SMMU, MHI and BHI proven; the firmware is next.** W1 reaches
-   Gen2 x1 and QCA6490 ID; W2 programs bank 74/SID `0x1c01`; W3 assigns BAR0
-   and proves bus master; W4/W5 read MHI and BHI 1.2. The BHI image load is
-   the open question; QMI/ath11k and camera remain absent.
+1. **Wi-Fi: ath11k runs to stage 4, scans, authenticates and associates;
+   the WPA2 supplicant and `en0` are next.** W1 reaches Gen2 x1 and QCA6490
+   ID; W2 programs bank 74/SID `0x1c01`; W3 assigns BAR0 and proves bus
+   master; W4/W5 read MHI and BHI 1.2. On top of that the real module loads
+   `amss20.bin`, completes QMI/`FW_INIT_DONE`/`core_start`, scans (32 BSS
+   measured) and, driven by the board's own control client, authenticates
+   and associates to a WPA2 AP (`RX AssocResp status=0 aid=6`, EAPOL msg1
+   captured; measured 2026-12-13, `docs/MONDIAN_WIRELESS.md`). Open: the
+   WPA2 4-way supplicant (needs the network PSK), `SET_KEY`/`SET_PORT`, the
+   `ifnet` for DHCP/traffic, and camera remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:

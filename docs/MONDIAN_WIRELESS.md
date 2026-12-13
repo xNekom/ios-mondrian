@@ -1560,10 +1560,17 @@ Four board facts cost a boot each and are the shape of the integration:
 - **The REO dst-ring head pointer reads 5 for a 16-unit entry.** The shared
   word at `rdp[ring]` read 5 (later 21) while `tp` steps by `entry_size` (16),
   so `tp` never equals `cached_hp` and the first NAPI poll loops forever; the
-  device HP register reads 0 and the descriptors are zero. Masking `hp` to the
-  entry boundary in `ath11k_hal_srng_access_begin`
-  (`tools/wifi/fix-reo-hp.py`, applied by the bundle build) unblocks
-  `core_start`; why the word carries the small bias is still open.
+  device HP register reads 0 and the descriptors are zero. Subtracting
+  `hp % entry_size` in `ath11k_hal_srng_access_begin`
+  (`tools/wifi/fix-reo-hp.py`, applied by the bundle build) drops the bias
+  and unblocks `core_start`; why the word carries the small bias is still
+  open. It must be a slide, not the mask originally used: entry sizes are
+  not all powers of two (the hp-init log shows esz 9 and 26), and masking
+  broke congruence with `tp` on the esz-9 REO status ring, wedging the
+  worker inside `ath11k_dp_process_reo_status` on the first authenticated
+  peer — with the unknown-status warn uncapped that churned 28k lines
+  through the ring and erased the evidence. The same fixup reduces `hp`
+  modulo `ring_size`, wraps `tp` on `>=`, and rate-limits that warn.
 - **A wildcard scan needs `ssids == NULL` when `n_ssids == 0`.** The donor
   shim set the pointer unconditionally and cfg80211 rejected the request
   (`warning at rdev-ops.h:463`, `cfg80211_scan=-22`);
@@ -1576,6 +1583,18 @@ Four board facts cost a boot each and are the shape of the integration:
   the reader callback is 3-argument `(context, destination, length)`, not the
   4-argument packet reader, and the generation to send is 2 (the initial 1 is
   incremented by `opened()` on the first attach).
+- **`nw_wifi_control_receive` returns the enqueue status, not the handler
+  result.** Handler results arrive as kind-2 replies on the transport
+  (status at header offset 20). The board client captures the
+  AUTHENTICATE/ASSOCIATE replies and retries `ASSOCIATE` while the reply is
+  BUSY/NOT_READY: sent on the AUTH_FRAME event alone, the first assoc raced
+  `auth_data->done` and was rejected invisibly (`send=0` meant only
+  "enqueued").
+- **RSN suite selectors on the wire are big-endian.** The cipher/AKM in an
+  RSN element are OUI-first (`00 0f ac 04`); read little-endian they become
+  `0x04ac0f00` and the shim's `cipher_supported` correctly rejects CCMP
+  with `NW_CONTROL_UNSUPPORTED` — measured by logging the suite list the
+  rejection claimed was unsupported (`cs1` was `fac04` all along).
 
 The module's own model is the mirror image of the sheng reference
 (`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
@@ -1595,10 +1614,19 @@ segments (6,160,384 B type 1 and 3,801,088 B type 4), `FW_MEM_READY`, BDF
 upload from the vendor `bdwlang.elf` served as `board.bin` plus the vendor
 `regdb.bin`, `m3.bin`, `FW_INIT_DONE`, `core_start` (HTC/WMI), stage 4 (radio
 idle), and a scan that returns 32 nearby BSS entries with SSID, frequency,
-RSSI and MAC (`scan: cfg80211_scan=0`, `scan bss count=32`). What remains is
-the join (auth/assoc/WPA2 through a supplicant or the board client), an
-`ifnet` for DHCP and traffic, and the iOS `wifid` surface. The worker stops
-after two consecutive `EXECENV=3` reads so a crash loop cannot flood the ring.
+RSSI and MAC (`scan: cfg80211_scan=0`, `scan bss count=32`). With
+`mondrianwifijoin=1` the board client then joins the strongest BSS
+(measured 2026-12-13 on a WPA2-PSK AP at 5180 MHz): `AUTHENTICATE` reply 0,
+`wlan0: authenticated`, `ASSOCIATE` reply 0, `RX AssocResp ... status=0
+aid=6`, `associated`, the `ASSOC_RESULT` event captured by the board
+transport with status 0, and the AP's EAPOL-Key msg1 (99 bytes,
+retransmitted) delivered to the board client. With no supplicant answering
+it, the AP then deauthenticates with reason 15
+(`4WAY_HANDSHAKE_TIMEOUT`), as expected. What remains is the WPA2
+supplicant itself (msg2/msg3/msg4, which needs the network PSK), the
+`SET_KEY`/`SET_PORT` completion, an `ifnet` for DHCP and traffic, and the
+iOS `wifid` surface. The worker stops after two consecutive `EXECENV=3`
+reads so a crash loop cannot flood the ring.
 
 ## What is next
 
