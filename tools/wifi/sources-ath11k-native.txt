@@ -1,0 +1,34 @@
+# Native glue for the ath11k flavor, relative to the Ath12kWifi tree.
+#
+# tools/sources-ath11k.txt lists the driver-side tree (ath11k, mac80211,
+# cfg80211, MHI, QMI). These rows are its board/runtime half: the shim
+# implementation, the generated cfg80211 encoders and the nw_* endpoint.
+# The ath12k pair (src/nw_wifi.c, src/nw_debug.c) is replaced by the ath11k
+# ones (src/nw_wifi_ath11k.c, src/nw_debug_ath11k.c).
+shim/src/lx_rt.c
+generated:cfg80211-native-protocol.c
+generated:cfg80211-native-events.c
+deps/linux/lib/rbtree.c
+deps/linux/lib/crypto/arc4.c
+src/nw_crypto_mac80211.c
+src/nw_control_wire.c
+src/nw_control.c
+src/nw_cfg80211_os.c
+src/nw_cfg80211_native.c
+src/nw_cfg80211_control.c
+src/nw_cfg80211_encoding.c
+src/nw_crc32.c
+src/nw_debug_ath11k.c
+src/nw_device.c
+src/nw_drop_reasons.c
+src/nw_events.c
+src/nw_mainline.c
+src/nw_fils.c
+src/nw_wifi_ath11k.c
+src/nw_net.c
+src/nw_netdev.c
+src/nw_pci.c
+src/nw_qrtr.c
+src/nw_qrtr_mhi.c
+src/nw_rfkill.c
+src/nw_wifi_ath11k.c

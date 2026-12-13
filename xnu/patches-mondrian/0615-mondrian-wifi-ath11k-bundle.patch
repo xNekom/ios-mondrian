@@ -1,0 +1,879 @@
+diff --git a/bsd/dev/mondrian_wifi_abi.h b/bsd/dev/mondrian_wifi_abi.h
+new file mode 100644
+--- /dev/null
++++ a/bsd/dev/mondrian_wifi_abi.h
+@@ -0,0 +1,79 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/*
++ * The boundary between this board and the Ath12kWifi module, copied from
++ * Ath12kWifi include/nw_abi.h (UniXNU/Ath12kWifi, BSD-2-Clause-Patent) with
++ * the hosted <stdint.h>/<stddef.h> includes dropped: the kernel layer already
++ * defines these types. Keep this file byte-compatible with the module's
++ * structures; it is the ABI, not an interface to redesign here.
++ */
++#ifndef MONDRIAN_WIFI_ABI_H
++#define MONDRIAN_WIFI_ABI_H
++
++struct lx_platform {
++	uint64_t (*now_ms)(void);
++	void (*sleep_ms)(unsigned int ms);
++	void (*poll)(void);
++	void (*log)(int level, const char *line);
++	void (*halt)(void);
++	void *(*alloc)(size_t n);
++	void (*free)(void *p);
++	void *(*dma_alloc)(size_t n, uint64_t *bus);
++	void (*dma_free)(size_t n, void *p, uint64_t bus);
++	uint64_t (*dma_map)(void *p, size_t n, int dir);
++	void (*dma_sync)(uint64_t bus, size_t n, int dir);
++	int (*fw_get)(const char *name, const uint8_t **data, size_t *size);
++	uint64_t (*now_ns)(void);
++	uint64_t (*boottime_ns)(void);
++	void (*busy_delay_us)(unsigned int us);
++	void (*preempt_disable)(void);
++	void (*preempt_enable)(void);
++};
++
++struct nw_board {
++	void *bar;
++	size_t bar_len;
++	uint16_t device_id, msi_cap;
++	int irq_base;
++	int (*cfg_read)(int off, int size, uint32_t *v);
++	int (*cfg_write)(int off, int size, uint32_t v);
++	int (*msi_target)(uint32_t *lo, uint32_t *hi, uint32_t *data);
++	void *(*map_phys)(uint64_t pa, size_t n);
++	unsigned diagnostics;
++};
++
++struct nw_wifi_stats {
++	uint32_t stage, scans, frames, beacons, bss_seen;
++	int last_err;
++};
++
++/*
++ * The native control endpoint. cfg80211's init binds a dispatch table to it,
++ * so a transport has to exist before nw_wifi_start even when no userspace
++ * socket client is connected yet; send() accepts and drops.
++ */
++enum {
++	NW_CONTROL_SEND_OK = 0,
++	NW_CONTROL_SEND_AGAIN,
++	NW_CONTROL_SEND_CLOSED,
++};
++struct nw_control_transport {
++	void *context;
++	int (*send)(void *context, uint64_t session, const void *bytes,
++	    size_t length);
++	void (*wake)(void *context);
++};
++int nw_wifi_control_transport_set(const struct nw_control_transport *transport);
++
++void nw_wifi_set_events(const struct nw_wifi_events *ev);
++int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b);
++void nw_wifi_set_platform(const struct lx_platform *p);
++int nw_wifi_step(void);
++void nw_wifi_irq_mode(int delivered);
++void nw_wifi_irq_pending(uint32_t vectors);
++void nw_wifi_poll(void);
++unsigned nw_wifi_wait_ms(unsigned maximum);
++void nw_wifi_stop(void);
++extern struct nw_wifi_stats nw_wifi_stats;
++extern volatile uint64_t nw_wifi_where[4];
++
++#endif /* MONDRIAN_WIFI_ABI_H */
+diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
+new file mode 100644
+--- /dev/null
++++ a/bsd/dev/mondrian_wifi_bundle.c
+@@ -0,0 +1,554 @@
++/* SPDX-License-Identifier: APSL-2.0 */
++/*
++ * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
++ *
++ * The module is a prebuilt archive (tools/wifi) linked with -force_load. It
++ * asks this file for everything below Linux: clocks, allocation, the DMA
++ * window, firmware bytes and PCI config space. The PCIe link, PARF/PHY
++ * bring-up and SMMU context are already established by mondrian_wifi.c and
++ * mondrian_wifi_smmu.c (W1-W5), so this file only has to hand the module a
++ * BAR, a bus-address arena and the firmware files, then drive nw_wifi_step
++ * from the wireless worker.
++ *
++ * The module's interrupt model tolerates polling: nw_wifi_irq_mode(0) makes
++ * the shim raise every registered line once a millisecond from inside the
++ * step loop, so no GIC attach is needed to prove firmware startup. MSI is
++ * still pointed at the arena's first page, which is where the root complex's
++ * receiver (if enabled) would route it and where a plain DMA write lands if
++ * it is not.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <stdarg.h>
++#include <string.h>
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <pexpert/pexpert.h>
++#include <vm/vm_kern.h>
++#include <vm/pmap.h>
++#include <arm/caches_internal.h>
++#include "mondrian_mmio.h"
++#include "mondrian_gpu_api.h"
++#include "mondrian_wifi_abi.h"
++
++#if defined(MONDRIAN)
++
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
++extern int mondrian_root_read(const char *path, void *data, unsigned len,
++    off_t off);
++extern int mondrian_wifi_smmu_arena(vm_offset_t va, vm_size_t bytes,
++    uint64_t iova);
++/* W1/W4 already mapped these; mapping a page twice hangs the worker. */
++extern vm_offset_t mondrian_wifi_bar_window(void);
++extern vm_offset_t mondrian_wifi_cfg_window(void);
++extern vm_offset_t mondrian_wifi_arena_window(vm_size_t *bytes);
++extern void mondrian_log_flush_now(void);
++
++#define BUNDLE_LOG(fmt, ...) printf("MONDRIAN WIFI: " fmt "\n", ##__VA_ARGS__)
++
++/* The arena the endpoint reaches: IOVA and size are the bus window. */
++#define BUNDLE_IOVA		0xa1000000ULL
++#define BUNDLE_ARENA_MAX	(32UL * 1024 * 1024)
++#define BUNDLE_ARENA_MIN	(8UL * 1024 * 1024)
++#define BUNDLE_FW_SCRATCH	(8UL * 1024 * 1024)
++
++static vm_offset_t bundle_arena;
++static vm_size_t bundle_arena_bytes;
++static uint32_t bundle_arena_used;
++static vm_offset_t bundle_cfg;
++static vm_offset_t bundle_bar;
++static uint16_t bundle_msi_cap, bundle_pcie_cap;
++static uint16_t bundle_device_id;
++
++static uint64_t
++bundle_ns(void)
++{
++	uint64_t ns = 0;
++
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return ns;
++}
++
++static uint64_t
++bundle_now_ms(void)
++{
++	return bundle_ns() / 1000000ULL;
++}
++
++static void
++bundle_sleep_ms(unsigned int ms)
++{
++	if (ms) {
++		delay(ms * 1000);
++	}
++}
++
++static void
++bundle_poll(void)
++{
++}
++
++static void
++bundle_log(int level, const char *line)
++{
++
++	printf("MONDRIAN WIFI %d: %s\n", level, line);
++}
++
++static void
++bundle_halt(void)
++{
++
++	BUNDLE_LOG("module halted");
++}
++
++static void *
++bundle_alloc(size_t n)
++{
++	vm_offset_t va = 0;
++	uint64_t *header;
++	kern_return_t kr;
++
++	if (n == 0) {
++		return NULL;
++	}
++	kr = kmem_alloc(kernel_map, &va, n + 64, KMA_DATA | KMA_ZERO,
++	    VM_KERN_MEMORY_IOKIT);
++	if (kr != KERN_SUCCESS) {
++		BUNDLE_LOG("alloc %lu failed kr=0x%x", (unsigned long)n, kr);
++		return NULL;
++	}
++	header = (uint64_t *)va;
++	header[0] = (uint64_t)n;
++	return (void *)(va + 64);
++}
++
++static void
++bundle_free(void *p)
++{
++	vm_offset_t va;
++
++	if (p == NULL) {
++		return;
++	}
++	va = (vm_offset_t)p - 64;
++	kmem_free(kernel_map, va, (vm_size_t)(((uint64_t *)va)[0] + 64));
++}
++
++static void *
++bundle_dma_alloc(size_t n, uint64_t *bus)
++{
++	uint32_t need;
++
++	if (bundle_arena == 0 || bus == NULL || n == 0) {
++		return NULL;
++	}
++	need = (uint32_t)((n + 0xfff) & ~(size_t)0xfff);
++	if (bundle_arena_used + need > bundle_arena_bytes) {
++		BUNDLE_LOG("dma arena exhausted n=0x%lx used=0x%x of 0x%lx",
++		    (unsigned long)n, bundle_arena_used,
++		    (unsigned long)bundle_arena_bytes);
++		return NULL;
++	}
++	*bus = BUNDLE_IOVA + bundle_arena_used;
++	bundle_arena_used += need;
++	return (void *)(bundle_arena + (*bus - BUNDLE_IOVA));
++}
++
++static void
++bundle_dma_free(__unused size_t n, __unused void *p, __unused uint64_t bus)
++{
++	/* the arena is one allocation released with the driver */
++}
++
++static uint64_t
++bundle_dma_map(void *p, size_t n, __unused int dir)
++{
++	uintptr_t va = (uintptr_t)p;
++
++	if (bundle_arena == 0 || n == 0 || va < bundle_arena ||
++	    va + n > bundle_arena + bundle_arena_bytes) {
++		return 0;
++	}
++	return BUNDLE_IOVA + (va - bundle_arena);
++}
++
++static void
++bundle_dma_sync(uint64_t bus, size_t n, __unused int dir)
++{
++	uintptr_t va;
++	size_t done;
++
++	if (bundle_arena == 0 || n == 0 || bus < BUNDLE_IOVA ||
++	    bus + n > BUNDLE_IOVA + bundle_arena_bytes) {
++		return;
++	}
++	va = bundle_arena + (bus - BUNDLE_IOVA);
++	for (done = 0; done < n; done += 0x1000) {
++		ppnum_t pn = pmap_find_phys(kernel_pmap,
++		    (addr64_t)(va + done));
++		if (pn != 0) {
++			mondrian_dcache_flush_pa(ptoa_64(pn), 0x1000);
++		}
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++/*
++ * Firmware bytes by the name ath11k asks for. The phone keeps the WLAN
++ * images under /vendor/firmware_mnt/image/qca6490 on the Android side; the
++ * iOS root carries copies under /private/var/vm. Each file gets its own
++ * kernel allocation because the driver keeps the pointer.
++ */
++static const char *const bundle_fw_dirs[] = {
++	"/private/var/vm",
++	"/private/var/vm/qca6490",
++	"/private/var/vm/ath11k",
++};
++
++static const char *
++bundle_fw_base(const char *name)
++{
++	const char *base = strrchr(name, '/');
++
++	return base ? base + 1 : name;
++}
++
++static int
++bundle_fw_get(const char *name, const uint8_t **data, size_t *size)
++{
++	static uint8_t *scratch;
++	const char *base;
++	char path[128];
++	unsigned i;
++	int got = -1;
++
++	if (data == NULL || size == NULL) {
++		return -1;
++	}
++	base = bundle_fw_base(name);
++	if (scratch == NULL) {
++		scratch = (uint8_t *)bundle_alloc(BUNDLE_FW_SCRATCH);
++		if (scratch == NULL) {
++			return -1;
++		}
++	}
++	for (i = 0; i < sizeof(bundle_fw_dirs) / sizeof(bundle_fw_dirs[0]);
++	    i++) {
++		snprintf(path, sizeof(path), "%s/%s", bundle_fw_dirs[i], base);
++		got = mondrian_root_read(path, scratch, BUNDLE_FW_SCRATCH, 0);
++		if (got > 0) {
++			break;
++		}
++	}
++	if (got <= 0 && strcmp(base, "amss.bin") == 0) {
++		/* The stock image for this hardware revision. */
++		snprintf(path, sizeof(path), "/private/var/vm/amss20.bin");
++		got = mondrian_root_read(path, scratch, BUNDLE_FW_SCRATCH, 0);
++	}
++	if (got <= 0) {
++		BUNDLE_LOG("fw %s read=%d", base, got);
++		return -1;
++	}
++	{
++		uint8_t *copy = (uint8_t *)bundle_alloc((size_t)got);
++
++		if (copy == NULL) {
++			return -1;
++		}
++		memcpy(copy, scratch, (size_t)got);
++		*data = copy;
++		*size = (size_t)got;
++	}
++	BUNDLE_LOG("fw %s %d bytes from %s", base, got, path);
++	return 0;
++}
++
++static uint64_t
++bundle_boottime_ns(void)
++{
++	return bundle_ns();
++}
++
++static void
++bundle_busy_delay(unsigned int us)
++{
++	delay(us);
++}
++
++static void
++bundle_preempt_disable(void)
++{
++}
++
++static void
++bundle_preempt_enable(void)
++{
++}
++
++static const struct lx_platform bundle_platform = {
++	.now_ms = bundle_now_ms,
++	.sleep_ms = bundle_sleep_ms,
++	.poll = bundle_poll,
++	.log = bundle_log,
++	.halt = bundle_halt,
++	.alloc = bundle_alloc,
++	.free = bundle_free,
++	.dma_alloc = bundle_dma_alloc,
++	.dma_free = bundle_dma_free,
++	.dma_map = bundle_dma_map,
++	.dma_sync = bundle_dma_sync,
++	.fw_get = bundle_fw_get,
++	.now_ns = bundle_ns,
++	.boottime_ns = bundle_boottime_ns,
++	.busy_delay_us = bundle_busy_delay,
++	.preempt_disable = bundle_preempt_disable,
++	.preempt_enable = bundle_preempt_enable,
++};
++
++static int
++bundle_cfg_read(int off, int size, uint32_t *v)
++{
++	uint32_t o = (uint32_t)off;
++	uint32_t w;
++
++	if (bundle_cfg == 0 || v == NULL || (size != 1 && size != 2 &&
++	    size != 4)) {
++		return -1;
++	}
++	if (o & 0x80000000u) {
++		o = bundle_pcie_cap + (o & 0x7fffffffu);
++	}
++	w = *(volatile uint32_t *)(bundle_cfg + (o & ~3u));
++	*v = size == 4 ? w :
++	    size == 2 ? (w >> ((o & 2) * 8)) & 0xffffu :
++	    (w >> ((o & 3) * 8)) & 0xffu;
++	return 0;
++}
++
++static int
++bundle_cfg_write(int off, int size, uint32_t v)
++{
++	uint32_t o = (uint32_t)off;
++
++	if (bundle_cfg == 0 || (size != 1 && size != 2 && size != 4)) {
++		return -1;
++	}
++	if (o & 0x80000000u) {
++		o = bundle_pcie_cap + (o & 0x7fffffffu);
++	}
++	if (size == 4) {
++		*(volatile uint32_t *)(bundle_cfg + o) = v;
++	} else {
++		unsigned shift = (size == 2 ? (o & 2) : (o & 3)) * 8;
++		uint32_t mask = (size == 2 ? 0xffffu : 0xffu) << shift;
++		volatile uint32_t *cell = (volatile uint32_t *)
++		    (bundle_cfg + (o & ~3u));
++
++		*cell = (*cell & ~mask) | ((v << shift) & mask);
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	return 0;
++}
++
++static int
++bundle_msi_target(uint32_t *lo, uint32_t *hi, uint32_t *data)
++{
++
++	if (bundle_arena == 0) {
++		return -1;
++	}
++	*lo = (uint32_t)BUNDLE_IOVA;
++	*hi = (uint32_t)(BUNDLE_IOVA >> 32);
++	*data = 0;
++	return 0;
++}
++
++static void *
++bundle_map_phys(uint64_t pa, size_t n)
++{
++
++	return (void *)ml_io_map((vm_offset_t)pa, (vm_size_t)n);
++}
++
++/*
++ * The native control endpoint's transport. No userspace socket client exists
++ * yet, so an outgoing event is accepted and dropped; what cfg80211's init
++ * needs is the bind itself.
++ */
++static int
++bundle_control_send(__unused void *context, __unused uint64_t session,
++    __unused const void *bytes, __unused size_t length)
++{
++
++	return NW_CONTROL_SEND_OK;
++}
++
++static void
++bundle_control_wake(__unused void *context)
++{
++}
++static const struct nw_control_transport bundle_control = {
++	.send = bundle_control_send,
++	.wake = bundle_control_wake,
++};
++
++/* Diagnostic: the board's own read of the endpoint's register window. */
++unsigned int
++mondrian_wifi_bar_read32(unsigned int offset)
++{
++
++	if (bundle_bar == 0) {
++		return 0xffffffffu;
++	}
++	return *(volatile uint32_t *)(bundle_bar + (offset & 0xfffffu));
++}
++
++static const struct nw_board bundle_board = {
++	.device_id = 0,		/* filled at run time */
++	.irq_base = 1000,
++	.cfg_read = bundle_cfg_read,
++	.cfg_write = bundle_cfg_write,
++	.msi_target = bundle_msi_target,
++	.map_phys = bundle_map_phys,
++	.diagnostics = 0,
++};
++
++static uint16_t
++bundle_find_cap(uint8_t id){
++	uint8_t cap = (uint8_t)(*(volatile uint8_t *)(bundle_cfg + 0x34) &
++	    ~3u);
++	int i;
++
++	for (i = 0; i < 48 && cap >= 0x40; i++) {
++		uint8_t next;
++
++		if (*(volatile uint8_t *)(bundle_cfg + cap) == id) {
++			return cap;
++		}
++		next = *(volatile uint8_t *)(bundle_cfg + cap + 1);
++		if (next == cap) {
++			break;
++		}
++		cap = (uint8_t)(next & ~3u);
++	}
++	return 0;
++}
++
++static int
++bundle_prepare(void)
++{
++	uint32_t id = 0;
++
++	BUNDLE_LOG("board prepare");
++	bundle_cfg = mondrian_wifi_cfg_window();
++	bundle_bar = mondrian_wifi_bar_window();
++	if (bundle_cfg == 0 || bundle_bar == 0) {
++		BUNDLE_LOG("cfg/bar window missing (cfg=%lx bar=%lx)",
++		    (unsigned long)bundle_cfg, (unsigned long)bundle_bar);
++		return -1;
++	}
++	bundle_pcie_cap = bundle_find_cap(0x10);
++	bundle_msi_cap = bundle_find_cap(0x05);
++	(void)bundle_cfg_read(0x00, 4, &id);
++	bundle_device_id = (uint16_t)(id >> 16);
++	BUNDLE_LOG("endpoint %04x:%04x pmcap=%x msi=%x pcie=%x",
++	    id & 0xffff, bundle_device_id, bundle_find_cap(0x01),
++	    bundle_msi_cap, bundle_pcie_cap);
++
++	bundle_arena = mondrian_wifi_arena_window(&bundle_arena_bytes);
++	if (bundle_arena == 0 || bundle_arena_bytes == 0) {
++		BUNDLE_LOG("no DMA arena");
++		return -1;
++	}
++	BUNDLE_LOG("endpoint %04x:%04x pmcap=%x msi=%x pcie=%x arena=0x%lx",
++	    id & 0xffff, bundle_device_id, bundle_find_cap(0x01),
++	    bundle_msi_cap, bundle_pcie_cap, (unsigned long)bundle_arena_bytes);
++	if (mondrian_wifi_smmu_arena(bundle_arena, bundle_arena_bytes,
++	    BUNDLE_IOVA) != 0) {
++		BUNDLE_LOG("SMMU arena mapping failed");
++		return -1;
++	}
++	BUNDLE_LOG("arena %lu bytes at iova 0x%llx",
++	    (unsigned long)bundle_arena_bytes, BUNDLE_IOVA);
++
++	/* Memory space and bus master: the endpoint must read its firmware. */
++	(void)bundle_cfg_write(0x04, 4, 0x00000006u);
++	return 0;
++}
++
++static void
++bundle_status(unsigned long n)
++{
++	uint32_t bhioff = 0, execenv = 0, status = 0, errcode = 0;
++	uint32_t mhistatus = 0;
++
++	(void)mondrian_mmio_try_rd32(bundle_bar + 0x28, &bhioff);
++	(void)mondrian_mmio_try_rd32(bundle_bar + (bhioff & 0xffff) + 0x28,
++	    &execenv);
++	(void)mondrian_mmio_try_rd32(bundle_bar + (bhioff & 0xffff) + 0x2c,
++	    &status);
++	(void)mondrian_mmio_try_rd32(bundle_bar + (bhioff & 0xffff) + 0x30,
++	    &errcode);
++	(void)mondrian_mmio_try_rd32(bundle_bar + 0x48, &mhistatus);
++	BUNDLE_LOG("step %lu stage %u err %d bhi %x/%x/%x mhi %x "
++	    "where %llu/%llx/%llu", n, nw_wifi_stats.stage,
++	    nw_wifi_stats.last_err, execenv, status, errcode, mhistatus,
++	    (unsigned long long)nw_wifi_where[0],
++	    (unsigned long long)nw_wifi_where[1],
++	    (unsigned long long)nw_wifi_where[3]);
++}
++
++void
++mondrian_wifi_bundle_run(void)
++{
++	static struct nw_board board;
++	unsigned long n;
++	int r;
++
++	if (bundle_prepare() != 0) {
++		return;
++	}
++	board = bundle_board;
++	board.bar = (void *)bundle_bar;
++	board.bar_len = 0x100000;
++	board.device_id = bundle_device_id;
++	board.msi_cap = bundle_msi_cap;
++	r = nw_wifi_control_transport_set(&bundle_control);
++	BUNDLE_LOG("control transport=%d", r);
++	BUNDLE_LOG("starting the ath11k module");
++	r = nw_wifi_start(&bundle_platform, &board);
++	BUNDLE_LOG("nw_wifi_start=%d stage=%u err=%d", r, nw_wifi_stats.stage,
++	    nw_wifi_stats.last_err);
++	if (r != 0) {
++		return;
++	}
++	/*
++	 * Polling delivery: the shim raises every registered line once a
++	 * millisecond inside lx_pump, which is enough for MHI and QMI. The MSI
++	 * address still points at the arena's first page for the interrupt
++	 * mode that comes later.
++	 */
++	nw_wifi_irq_mode(0);
++	for (n = 0;; n++) {
++		int busy = nw_wifi_step();
++
++		if (n % 500 == 0) {
++			bundle_status(n);
++		}
++		if (!busy) {
++			bundle_sleep_ms(1);
++		}
++	}
++}
++
++#else /* !MONDRIAN */
++
++void
++mondrian_wifi_bundle_run(void)
++{
++}
++
++#endif
+diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
+--- a/bsd/dev/mondrian_wifi.c
++++ b/bsd/dev/mondrian_wifi.c
+@@ -78,6 +78,7 @@
+ #include "mondrian_gpu_api.h"
+ 
+ void mondrian_wifi_start(void);
++void mondrian_wifi_bundle_run(void);
+ 
+ #if defined(MONDRIAN)
+ 
+@@ -122,7 +123,14 @@
+ #define WIFI_BAR_BASE		0x60200000UL
+ #define WIFI_BAR_END		0x63ffffffUL
+ #define WIFI_BAR_SIZE		0x04000000UL
+-#define WIFI_BAR_MAP		0x00004000UL /* MHI/BHI plus the AHB window reg */
++/*
++ * The driver's register window lives at BAR0+0x80000 (ATH11K_PCI_WINDOW_START)
++ * and its window selector at 0x310c, so the BAR mapping has to reach 1 MiB.
++ * With 0x4000 the first windowed read (TCSR_SOC_HW_SUB_VER through the
++ * window) touched an unmapped address and the probe never returned
++ * (measured 2026-12-13).
++ */
++#define WIFI_BAR_MAP		0x00100000UL
+ 
+ /* /soc/qcom,gdsc@17b004 and its qcom,collapse-vote phandle. */
+ #define WIFI_GCC_PA		0x01000000UL
+@@ -2368,6 +2376,56 @@
+     return mondrian_wifi_load_amss();
+ }
+ 
++vm_offset_t
++mondrian_wifi_bar_window(void)
++{
++
++	return wifi_bar;
++}
++
++vm_offset_t
++mondrian_wifi_cfg_window(void)
++{
++
++	return wifi_cfg;
++}
++
++/*
++ * W18: the module's DMA arena is taken here, while the VM still has large
++ * free runs. A 32 MiB kmem_alloc from the worker, which starts after the
++ * USB gadget, blocks in the page wait (measured 2026-12-13: the worker
++ * stopped between `W18 running` and the module's first line, and the rest
++ * of the boot continued). The worker maps these pages into the SMMU once
++ * the link is up and carves every MHI ring and buffer out of them.
++ */
++vm_offset_t
++mondrian_wifi_arena_window(vm_size_t *bytes)
++{
++	static vm_offset_t arena;
++	static vm_size_t arena_bytes;
++	vm_size_t size;
++
++	if (arena == 0 && arena_bytes == 0) {
++		for (size = 32UL * 1024 * 1024; size >= 8UL * 1024 * 1024;
++		    size >>= 1) {
++			if (kmem_alloc(kernel_map, &arena, size,
++			    KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) ==
++			    KERN_SUCCESS) {
++				arena_bytes = size;
++				break;
++			}
++			arena = 0;
++		}
++		wifi_log("W18 arena va=0x%lx bytes=0x%lx",
++		    (unsigned long)arena, (unsigned long)arena_bytes);
++		mondrian_log_flush_now();
++	}
++	if (bytes != NULL) {
++		*bytes = arena_bytes;
++	}
++	return arena;
++}
++
+ int
+ mondrian_wifi_stat(void)
+ {
+@@ -2642,6 +2700,7 @@
+ 	(void)wifi_map_once(&wifi_iatu, WIFI_IATU_PA, WIFI_IATU_SIZE);
+ 	(void)wifi_map_once(&wifi_cfg, WIFI_CFG_PA, WIFI_CFG_SIZE);
+ 	mondrian_wifi_smmu_premap();
++	(void)mondrian_wifi_arena_window(NULL);
+ 	WIFI_STAGE(1);
+ 	wifi_log("W4 premap bar va=0x%lx cfg=0x%lx dbi=0x%lx iatu=0x%lx"
+ 	    " parf=0x%lx phy=0x%lx",
+@@ -2665,6 +2724,23 @@
+ 
+ 	WIFI_STAGE(2);
+ 	ok = wifi_cold_link() == 0;
++#if MONDRIAN_WIFI_BUNDLE
++	{
++		int stack = 0;
++
++		/*
++		 * W18: hand the live link to the real driver. The module owns
++		 * BHI/MHI/QMI from here; the hand-rolled W6 loader stays the
++		 * default until a boot proves the archive link.
++		 */
++		if (ok && PE_parse_boot_argn("mondrianwifistack", &stack,
++		    sizeof(stack)) && stack != 0) {
++			wifi_log("W18 running the ath11k module");
++			mondrian_wifi_bundle_run();
++			wifi_log("W18 module returned");
++		}
++	}
++#endif
+ 	int autoload = 0;
+ 	int delay_ms = 20000;
+ 
+diff --git a/bsd/dev/mondrian_wifi_smmu.c b/bsd/dev/mondrian_wifi_smmu.c
+--- a/bsd/dev/mondrian_wifi_smmu.c
++++ b/bsd/dev/mondrian_wifi_smmu.c
+@@ -1028,6 +1028,72 @@
+     return result;
+ }
+ 
++/*
++ * W18: the ath11k module's DMA window. One wired kernel range, mapped page by
++ * page at a fixed IOVA and served to the driver as a bump arena. The walk is
++ * the same one W6 uses for the firmware image; the difference is that it is
++ * sized for the rings and buffers MHI allocates (up to 32 MiB) and that its
++ * tables are rebuilt for the whole window in one pass.
++ */
++int
++mondrian_wifi_smmu_arena(vm_offset_t va, vm_size_t bytes, uint64_t iova)
++{
++    struct w2_mem tables;
++    uint64_t *root, *l2;
++    unsigned windows, w, i1;
++    vm_size_t page;
++
++    if (w2.smmu == 0 || w2.cb == 0 || w2.bank == 0 || va == 0 ||
++        bytes == 0 || (iova & 0x1fffffULL) != 0 ||
++        (bytes & 0x1fffff) != 0) {
++        return -1;
++    }
++    windows = (unsigned)(bytes >> 21);
++    if (windows == 0 || windows > 32) {
++        return -1;
++    }
++    i1 = (unsigned)((iova >> 30) & 3u);
++    if (((iova + bytes - 1) >> 30 & 3u) != i1) {
++        return -1;
++    }
++    if (w2_alloc_mem(&tables, 0x1000 * (2 + windows))) {
++        return -1;
++    }
++    root = (uint64_t *)tables.va;
++    l2 = root + 512;
++    bzero((void *)tables.va, tables.bytes);
++    root[i1] = (tables.pa + 0x1000) | 3u;
++    for (w = 0; w < windows; w++) {
++        uint64_t base = iova + (uint64_t)w * 0x200000ULL;
++        unsigned i2 = (unsigned)((base >> 21) & 0x1ffu);
++        uint64_t *l3 = (uint64_t *)(tables.va + 0x2000 +
++            (vm_size_t)w * 0x1000);
++
++        l2[i2] = (tables.pa + 0x2000 + (uint64_t)w * 0x1000) | 3u;
++        for (page = 0; page < 0x200000; page += 0x1000) {
++            ppnum_t pn = pmap_find_phys(kernel_pmap,
++                (addr64_t)(va + (vm_size_t)w * 0x200000 + page));
++
++            if (pn == 0) {
++                w2_log("arena page missing va=0x%lx",
++                    (unsigned long)(va + (vm_size_t)w * 0x200000 + page));
++                return -1;
++            }
++            l3[page >> 12] = ptoa_64(pn) | W2_PTE_ATTR;
++        }
++    }
++    w2_flush_pa(tables.pa, tables.bytes);
++    w2.tables = tables;
++    w2.context_programmed = 0;
++    if (w2_program_context() || w2_attach_sid() || w2_attach_sid2()) {
++        return -1;
++    }
++    w2_log("W18 arena va=0x%lx bytes=0x%lx iova=0x%llx windows=%u",
++        (unsigned long)va, (unsigned long)bytes,
++        (unsigned long long)iova, windows);
++    return 0;
++}
++
+ #else /* !MONDRIAN */
+ 
+ int
+diff --git a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -111,6 +111,7 @@
+ bsd/dev/mondrian_touch.c		standard
+ bsd/dev/mondrian_wifi.c		standard
+ bsd/dev/mondrian_wifi_smmu.c		standard
++bsd/dev/mondrian_wifi_bundle.c		standard
+ bsd/dev/mondrian_audio_probe.c		standard
+ bsd/dev/mondrian_adsp.c		standard
+ bsd/dev/mondrian_audio_smmu.c		standard
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -643,6 +643,15 @@
+ 	-Wl,-function_starts \
+ 	-Wl,-headerpad,152
+ 
++# The ath11k module (tools/wifi/build-wifi-ath11k.sh) is an archive linked
++# whole, so its objects resolve without per-file -u flags. Built outside the
++# tree because it is not this repository's source; a build without it keeps
++# the W1-W6 driver and does not define MONDRIAN_WIFI_BUNDLE.
++MONDRIAN_WIFI_BUNDLE := $(wildcard $(SRCROOT)/../libwifi.a)
++ifneq ($(MONDRIAN_WIFI_BUNDLE),)
++DEFINES += -DMONDRIAN_WIFI_BUNDLE=1
++LDFLAGS_KERNEL_GEN += -Wl,-force_load,$(MONDRIAN_WIFI_BUNDLE)
++endif
+ # LDFLAGS_KERNEL_SDK	= -L$(SDKROOT)/usr/local/lib/kernel -lfirehose_kernel
+ LDFLAGS_KERNEL_SDK	= -L$(SDKROOT)/usr/local/lib/kernel -L$(SDKROOT)/usr/local/lib/kernel/platform
+ 
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -62,7 +62,9 @@
+ 
+ extern vm_offset_t virtual_space_start;     /* Next available kernel VA */
+ 
+-#define IO_MAP_SIZE            (8ul << 20)
++/* Wi-Fi maps 1 MiB of BAR0 (the driver's window is at 0x80000); the GPU,
++ * touch, audio and USB windows share this submap. */
++#define IO_MAP_SIZE            (16ul << 20)
+ 
+ __startup_data static struct mach_vm_range io_range;
+ static SECURITY_READ_ONLY_LATE(vm_map_t) io_submap;

@@ -233,6 +233,20 @@ mkdir -p "$FAKEROOT/usr/local/include/kernel/os"
 # ---------------------------------------------------------------- 4. xnu headers
 # installhdrs builds the SETUP host tools (ELF, compiled by host-clang), runs
 # mig and iig, and writes Kernel.framework + usr/local/include into DSTROOT.
+# The ath11k module (Ath12kWifi) is an archive linked whole into the kernel
+# (0615). Its sources are not this repository's: build it from the donor tree
+# when that exists, and leave the W1-W6 driver alone when it does not.
+if [ "$BOARD" = mondrian ] && [ -d "$HOME/ath12kwifi" ]; then
+	say "building the ath11k bundle"
+	if bash tools/wifi/build-wifi-ath11k.sh "$HOME/ath12kwifi" "$HOME/ath11k-obj" &&
+	    bash tools/wifi/audit-wifi-bundle.sh "$HOME/ath11k-obj" "$HOME/libwifi.a"; then
+		cp -f "$HOME/libwifi.a" "$WORK/libwifi.a"
+		say "ath11k bundle: $(wc -c <"$WORK/libwifi.a") bytes"
+	else
+		rm -f "$WORK/libwifi.a"
+		say "warning: the ath11k bundle did not build; the W1-W6 driver still builds"
+	fi
+fi
 mk() {
 	( cd "$XNU" && make "$@" \
 		SDKROOT=macosx TARGET_CONFIGS="$KERNEL_CONFIG ARM64 $MACHINE" \
