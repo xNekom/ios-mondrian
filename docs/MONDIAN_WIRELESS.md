@@ -1557,19 +1557,19 @@ instrumentation used on the way (`ath11k: step ...`, `mhi: ...`, `qrtr: ...`,
 `qmi: event ...`) is a local edit of the donor tree, not part of this
 repository.
 
-**The name service works; the QMI client never processes the notification
-(measured 2026-12-13).** Logging the router's decisions settles the previous
-guess: the host looks up `svc=0x45 inst=0x101` on port `0x4000`, the firmware
-announces exactly that (`node=7 port=1`), the router delivers `NEW_SERVER`
-(cmd 4) to port `0x4000`, and the firmware then sends three `QRTR_TYPE_DATA`
-packets (25, 14 and 29 bytes, type 1 in this kernel's `qrtr.h`) that the router
-also delivers to that port. What never happens is ath11k's
-`ath11k_qmi_driver_event_work` (`qmi: event`), i.e. the qmi library's
-`new_server`/`recv_msg` callbacks never run even though the socket receives the
-packets — so the gap is in the shim's socket read path (`sk_data_ready` /
-`kernel_recvmsg`) or in the event queue, not in QRTR routing. The worker stops
-after two consecutive `EXECENV=3` reads so the crash loop no longer floods the
-ring and the dump survives.
+**The QMI callback runs; its event work never does (measured 2026-12-13).**
+Logging the socket path settles where the chain stops. The router matches the
+WLFW lookup (`svc=0x45 inst=0x101`) and delivers `NEW_SERVER` to port `0x4000`;
+`qmi_data_ready` fires, `kernel_recvmsg` returns the 20-byte control packet,
+`qmi_recv_ctrl_pkt` reads `cmd 4` (NEW_SERVER), and ath11k's
+`ath11k_qmi_ops_new_server` runs (`qmi: new server cb node 7 port 1`) and
+connects. The firmware's three `QRTR_TYPE_DATA` packets are read as well (25,
+14 and 29 bytes). What never runs is `ath11k_qmi_driver_event_work`
+(`qmi: event`), so `ath11k_qmi_driver_event_post`'s `queue_work()` on
+`qmi->event_wq` is the remaining gap: the shim's workqueue does not execute
+that item, and without it the WLFW host-cap/m3/BDF exchange never starts and
+the firmware falls to RDDM. The worker stops after two consecutive
+`EXECENV=3` reads so the crash loop no longer floods the ring.
 
 ## What is next
 
