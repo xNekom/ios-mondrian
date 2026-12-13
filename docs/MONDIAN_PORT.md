@@ -362,8 +362,8 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    implemented and its msg2 TX measured with a dummy PSK file (AP deauth
    reason 2); msg3 acceptance needs the real PSK at
    `/private/var/vm/mondrian-wifi-psk`. What remains after that is the
-   `SET_KEY`/`SET_PORT` completion, an `ifnet` for DHCP and traffic, and
-   the iOS `wifid` surface. The vendor
+   `SET_KEY`/`SET_PORT` completion (en0 is published and waits on link-up
+   for DHCP), and the iOS `wifid` surface. The vendor
    configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive

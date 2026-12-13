@@ -125,8 +125,8 @@ Current blockers, in order:
    captured; measured 2026-12-13, `docs/MONDIAN_WIRELESS.md`). The board
    WPA2 supplicant is implemented (msg2 TX measured with a dummy PSK file;
    `docs/MONDIAN_WIRELESS.md`). Open: proving the 4-way with the real PSK
-   (`/private/var/vm/mondrian-wifi-psk`), `SET_KEY`/`SET_PORT` completion,
-   the `ifnet` for DHCP/traffic, and camera remains absent.
+   (`/private/var/vm/mondrian-wifi-psk`), `SET_KEY`/`SET_PORT` completion
+   and DHCP over the published `en0`, and camera remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:

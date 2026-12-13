@@ -1630,9 +1630,17 @@ is wrong only because the PSK is dummy. The crypto (SHA1/HMAC/PBKDF2/PRF,
 AES-128, RFC 3394 unwrap) is self-contained in the board file between the
 `WPA2CRYPTO` markers and host-tested against RFC vectors and hashlib
 PMK/PTK; the STA MAC for the PTK comes from `nw_wifi_status_get`. What
-remains is proving msg3 acceptance with the real PSK, the
-`SET_KEY`/`SET_PORT` completion it unlocks, an `ifnet` for DHCP and
-traffic, and the iOS `wifid` surface. The worker stops after two
+remains is proving msg3 acceptance with the real PSK and the
+`SET_KEY`/`SET_PORT` completion it unlocks, which raises the station to
+`NW_STA_UP` and with it en0's running state for DHCP. The ifnet itself is
+published (measured 2026-12-13: DLIL logs `ifnet_attach: ... interface
+en0 ... Proceeding` and the board logs `wifi en0 attached`): the board
+registers the donor events before `nw_wifi_start` (RX Ethernet frames
+copied into mbufs, TX zero-copy via `nw_wifi_tx_packet` with an mbuf
+reader/release pair, `connect_done`/`link_lost` driving `IFF_RUNNING` and
+the DL link events), and attaches an Ethernet ifnet named `en` with
+`IFNET_INIT_NX_NOAUTO`, the WIFI subfamily and a BPF tap. The iOS `wifid`
+surface remains a separate, later step. The worker stops after two
 consecutive `EXECENV=3`
 reads so a crash loop cannot flood the ring.
 
