@@ -542,10 +542,21 @@ not to the pattern engine the port drives. With `0x4E` forced to `0x00` and two
 0.7 s `vib 700 127` plus a click at 3600 mV (boost reports `vreg 0x80 status4
 0x01`), the motor still does not move (user-confirmed), and `ISNDAT`-style
 readback showed the block's autocal status fine (`0x09/0x0A = 0x04/0x6d`) with no
-fault (`0x0C = 0x00`). `0x4E` is restored to `0xE0`. So the LRA path is the
-AudioReach APM's SWR haptics port, which has to feed this slave over the RX SWR
-master — the same DSP graph the audio work now boots, with a haptics stream added
-— not an SPMI click.
+fault (`0x0C = 0x00`). `0x4E` is restored to `0xE0`. The master is
+`rx_swr_master` under `rx-macro@3200000` in LPASS (`swrm-io-base` `0x3210000`,
+master id 2, two slaves), so no AP register read can witness it — reading
+LPASS blocks from the AP hangs the SoC. The slave node is
+`swr_haptics@f0170220` with `reg = <0x01 0xf0170220>` (the Android log's
+`1f0170220` is that devnum cell plus the id) and
+`qcom,rx_swr_ch_map = <0x00 0x01 0x01 0x00 0x21>`. The vendor driver
+(`swr_haptics_dlkm.ko`, static analysis 2026-12-13) is an ASoC component
+(`HAPTICS_AIF Playback`, `SWR DAC_Port` widget via `swr_connect_port`) whose
+Android backend is `CODEC_DMA-LPAIF_RXTX-RX-6`, one channel, enabled by the
+mixer control `SWR DAC_Port Switch`. So the LRA path is the AudioReach APM's
+SWR haptics port — a haptics stream added to the same DSP graph the audio
+work now boots (CODEC_DMA source into the SWR DAC sink), not an SPMI click.
+The numeric AFE port/module IDs are not named in this tree yet; they come
+from the vendor kernel headers, not from guessing an encoding.
 
 **The internal path is dead on this board (measured 2026-12-12).** With the
 module enabled (`0x46=0x80`), VMAX 3600 mV (`0x48=0x48`), PATTERN1 programmed
