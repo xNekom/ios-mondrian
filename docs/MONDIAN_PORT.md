@@ -27,7 +27,7 @@ needs, and where the numbers come from. The boot history and the traps are in
 | Buttons | PM6150 PON / SPMI | **PM8008** (PMR735A + PM8350B); volume up on PM8350 GPIO6 |
 | Display | 1080x2400 LCD, DSC video mode, splash at 0x9c000000 | **1440x3200 AMOLED, DSI D-PHY, command mode** (one `CTL_START` a frame); splash at 0xb8000000 |
 | Memory | 0x80000000+2 GiB, 0x100000000+0xfcc00000 | `0x80000000+0x6a000000`, `0xf4600000+0xba00000` |
-| PMIC rails | PM6150 LDO11 (touch), fuel gauge | PM8008 rails, VADC fuel gauge (`0304`) |
+| PMIC rails | PM6150 LDO11 (touch), fuel gauge | PM8350B/PMR735A/PMK8350 rails (the board table's `keys='pm8008'` layout), VADC fuel gauge (`0304`) |
 
 ## What is already in this fork
 
@@ -208,15 +208,21 @@ Written — the allow-list; everything else is off:
 
 | Partition | Role | Extra rule |
 | --- | --- | --- |
-| `boot_b` | the shim slot | the routine target of the port |
-| `boot_a` | stock Android, the escape hatch | the deploy tooling refuses it (`BOOT_A=1` is the deliberate override); a verified backup precedes any write |
+| `boot_a` | the shim slot (iOS) | the routine target since the dual boot; `fastboot --set-active=a` boots it |
+| `boot_b` | Android's kernel (the OTA `boot.img`) | never write the shim here: it deletes the only Android kernel; the extracted OTA image is the copy |
 | `vendor_boot` | the shim reads its live device tree from it | dump verified by SHA256 first |
 | `misc` | the A/B boot-control block; nothing here switches slots | wrong content only selects the wrong slot; `fastboot --set-active` fixes it without flashing |
-| `init_boot`, `recovery` | untouched so far (this device has no `init_boot`) | the same safeguards whenever a write is needed |
-| `userdata` | the iOS root | erasing Android user data here is acceptable and recoverable; `tools/flash-root.sh` writes it and asks first |
+| `recovery_b` | the kernel-less OrangeFox ramdisk | booted with `boot_b`'s kernel when a recovery is needed (`docs/MONDIAN_PORT.md`, "Exporting the full console ring") |
+| `darwin` | the iOS root (65,536 MiB) | written by `tools/flash-root.sh`, which asks first; the touch blob lives in its tail |
+| `userdata` | Android's data (f2fs, 159.6 GiB) | erasing it is acceptable on this test unit and recoverable; it is no longer the iOS root |
+| `init_boot` | absent on this device | the same safeguards whenever a write is needed |
 
-On 2026-10-28 a temporary Android split was used to capture the vendor data;
-it is gone and `userdata` is a single partition again. No dual boot is planned.
+The dual boot was adopted on 2026-12-10: `userdata` was shrunk from 228,969 MiB
+to 163,433 MiB and a `darwin` partition of 65,536 MiB was added at the end of
+LUN 0 (GPT entry 37; the backup GPT rewritten at LBA 61,731,835). iOS is
+`darwin` plus the shim in `boot_a`; Android keeps `boot_b`, `super`'s `_b`
+partitions and its own `userdata`. `--set-active=a` boots iOS and
+`--set-active=b` boots Android; the details are in "Dual boot" below.
 
 Repeated volatile `fastboot boot` runs — including failures and panics — touch
 no partition, and `fastboot --set-active` only marks state.
@@ -377,7 +383,8 @@ That decides the layout:
 - **Android** = slot B: `boot_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta_b`,
   `super`'s `_b` partitions and `userdata` (f2fs, 159.6 GiB).
 - **iOS** = `darwin` plus the shim in **`boot_a`**: the shim carries
-  `ufsroot=darwin` (`shim/out/shim-boot.img`, cmdline 606 bytes), so it boots
+  `ufsroot=darwin` (`shim/out/shim-boot.img`; the line stays under the
+  607-byte ceiling and `tools/wsl/image.sh` refuses more), so it boots
   iOS from any slot. `fastboot --set-active=a` boots iOS, `--set-active=b`
   boots Android.
 - **Writing the shim to `boot_b` deletes Android's kernel.** That was the whole
@@ -504,8 +511,10 @@ is the open question, not the part.
 The shim reads the keys over SPMI; `0301` polls PMK8350 PON and PM8350
 GPIO6 in the kernel and publishes both edges through `MondrianHIDButtons`.
 `0304` publishes the pack level as an `IOPMPowerSource`; `0305` sends panel
-brightness as a DCS long write. Charging is out of the AP's hands (SMB5 is
-behind the ADSP); see `docs/MONDIAN_POWER.md`.
+brightness as a DCS long write. Charging is out of the AP's hands: the charger
+is PM8350B's SMB5 behind `pmic_glink` on the ADSP, and the percentage normally
+comes from ADSP firmware this port never starts (`NOTES.md`,
+`docs/MONDIAN_POWER.md`).
 
 ### 6. USB
 
