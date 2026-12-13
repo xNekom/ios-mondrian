@@ -323,10 +323,21 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    CSIPHY and the rails; the part numbers are known from the camera modules
    (OV64B40 wide, OV08D10 ultra, OV16A1Q front, OV02B10 macro), so probing the
    I2C id is the next step (§7, `docs/ANDROID_VENDOR_MAP.md`).
-9. **Wi-Fi** - port zizhan's `PongWifi`/`PongAth11k`; the same SM8475/QCA6490
-   works there, and another BHI doorbell boot is closed
-   (`docs/MONDIAN_WIRELESS.md`). The vendor configuration the port must satisfy
-   is `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
+9. **Wi-Fi: the standing goal is a fully functional, stable interface.**
+   Acceptance, all measured on the phone: `en0` published with the firmware's
+   real MAC; a scan that lists nearby BSS entries; a WPA2-PSK join that
+   survives the rekey; DHCP and IPv4 traffic in both directions for ten
+   minutes without a drop; radio off/on and a sleep/wake that recover without a
+   reboot; and no kernel panic and no firmware crash loop across those runs.
+   The real `ath11k` module is linked into the kernel and runs
+   (`docs/MONDIAN_WIRELESS.md`, measured 2026-12-13): the probe completes, MHI
+   loads `amss20.bin` over BHI/BHIe, the device reports `EE MISSION MODE`,
+   MHI reaches M0, the `IPCR` channels exist and QRTR exchanges packets — then
+   the firmware enters RDDM before the QMI server-arrive event, which is the
+   same wall the donor records. The next work is the firmware's own inputs
+   (RDDM reason, board data, `m3.bin`) and the QRTR control parsing, not the
+   host sequencing. The vendor configuration the port must satisfy is
+   `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
     (`docs/MONDIAN_REFERENCE.md`).
 
