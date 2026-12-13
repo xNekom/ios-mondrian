@@ -1482,6 +1482,19 @@ PCIe0, MSI SPI140/GIC 172, SID `0x1c01`, firmware `image/qca6490`), this port's
 PHY/PCIe enumeration, and `qca6490/amss20.bin` from the phone. Nothing else has
 to be invented.
 
+**ath11k builds on this host (measured 2026-12-13).** With the locked Linux
+(`deps/linux`, commit `458c607`), `tools/prepare-ath11k.py` stages
+`out/ath11k-src` and `tools/wifi/build-ath11k-bundle.sh` compiles every unit
+listed in `sources-ath11k.txt` plus the shim: **21 of 21 units and `lx_rt.c`
+build with no errors** (Ubuntu clang 18.1.3, `-target arm64-apple-macos11
+-mkernel`), and the archive `libath11k.a` (22 objects, 565 kB) exports
+`_ath11k_pci_init` and `_ath11k_core_init`. The donor links its bundle with
+Apple's `ld -r`; LLVM 18's `ld64.lld` answers `Option '-r' is not yet
+implemented`, so the integration is an archive the kernel link absorbs whole
+(`-all_load`) instead of a prelinked object. What is missing is the board side:
+pong's platform/ifnet code against this shim, whose `PongAth11k.c` expects
+exactly the `lx_*`/`nw_*` ABI marble's tree provides.
+
 ## What is next
 
 Bluetooth is done: the controller, the RAM patch/NVM and the tty (`0386`,
