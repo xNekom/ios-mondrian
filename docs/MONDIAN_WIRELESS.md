@@ -1557,20 +1557,19 @@ instrumentation used on the way (`ath11k: step ...`, `mhi: ...`, `qrtr: ...`,
 `qmi: event ...`) is a local edit of the donor tree, not part of this
 repository.
 
-**The RDDM crash is preceded by QRTR packets this router does not deliver
-(measured 2026-12-13).** Logging every received header shows the firmware
-(node 7) sending `type 2` (NEW_SERVER) and `type 4` (NEW_LOOKUP) control
-packets with node fields of `0xfffffffe`, then three packets of `type 1` with
-25, 14 and 29 bytes of payload from `7:1` to `1:4000` whose first words
-(`20000002 02001200`, `34000102 02000700`, `35000104 01001600`) are QMI/WLFW
-messages, not the empty payload a BYE carries. So the header type/port decode
-does not classify the firmware's data packets as data: they reach the local
-name-service handler as control packets and are dropped, the QMI client never
-gets `SERVER_ARRIVE` (`qmi: event` never prints), and the firmware crashes to
-RDDM. Fixing that decode (type/port per the QRTR version the firmware actually
-uses) is the next step, before any board-data work. The worker now stops after
-two consecutive `EXECENV=3` reads so the crash loop no longer floods the ring
-and the dump survives.
+**The name service works; the QMI client never processes the notification
+(measured 2026-12-13).** Logging the router's decisions settles the previous
+guess: the host looks up `svc=0x45 inst=0x101` on port `0x4000`, the firmware
+announces exactly that (`node=7 port=1`), the router delivers `NEW_SERVER`
+(cmd 4) to port `0x4000`, and the firmware then sends three `QRTR_TYPE_DATA`
+packets (25, 14 and 29 bytes, type 1 in this kernel's `qrtr.h`) that the router
+also delivers to that port. What never happens is ath11k's
+`ath11k_qmi_driver_event_work` (`qmi: event`), i.e. the qmi library's
+`new_server`/`recv_msg` callbacks never run even though the socket receives the
+packets — so the gap is in the shim's socket read path (`sk_data_ready` /
+`kernel_recvmsg`) or in the event queue, not in QRTR routing. The worker stops
+after two consecutive `EXECENV=3` reads so the crash loop no longer floods the
+ring and the dump survives.
 
 ## What is next
 
