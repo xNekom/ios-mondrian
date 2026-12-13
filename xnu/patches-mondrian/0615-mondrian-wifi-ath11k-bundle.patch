@@ -2,7 +2,7 @@ diff --git a/bsd/dev/mondrian_wifi_abi.h b/bsd/dev/mondrian_wifi_abi.h
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_abi.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,147 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 +/*
 + * The boundary between this board and the Ath12kWifi module, copied from
@@ -124,6 +124,18 @@ new file mode 100644
 +#define NW_CONTROL_EVENT_AUTH_FRAME 0x103
 +#define NW_CONTROL_EVENT_ASSOC_RESULT 0x104
 +#define NW_CONTROL_EVENT_RX_EAPOL 0x106
++#define NW_CONTROL_SET_KEY 7
++#define NW_CONTROL_SET_PORT 8
++#define NW_CONTROL_TX_EAPOL 9
++#define NW_CONTROL_ATTR_CIPHER 9
++#define NW_CONTROL_ATTR_KEY_INDEX 10
++#define NW_CONTROL_ATTR_KEY_FLAGS 11
++#define NW_CONTROL_ATTR_KEY 12
++#define NW_CONTROL_ATTR_AUTHORIZED 14
++#define NW_CONTROL_ATTR_NO_ENCRYPT 16
++#define NW_CONTROL_ATTR_ETHERTYPE 40
++struct nw_wifi_status { uint32_t state; int32_t result; uint8_t bssid[6]; uint8_t ssid_len; uint8_t ssid[32]; uint32_t freq_mhz; int8_t signal_dbm; uint8_t mac[6]; uint32_t channels, tx_rate_100kbps; };
++void nw_wifi_status_get(struct nw_wifi_status *st);
 +int nw_control_put_u32(struct nw_control_builder *builder,
 +    unsigned attribute, uint32_t value);
 +int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b);
@@ -142,7 +154,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,924 @@
+@@ -0,0 +1,1612 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -543,6 +555,9 @@ new file mode 100644
 +static volatile int bundle_ev_assoc_status = -9999;
 +static volatile int bundle_rep_auth = -9999;
 +static volatile int bundle_rep_assoc = -9999;
++static volatile int bundle_rep_eapol = -9999;
++static volatile int bundle_rep_key = -9999;
++static volatile int bundle_rep_port = -9999;
 +static uint8_t bundle_rx_eapol[1600];
 +static size_t bundle_rx_eapol_len;
 +static volatile unsigned bundle_rx_eapol_count;
@@ -570,6 +585,18 @@ new file mode 100644
 +				if (op == NW_CONTROL_ASSOCIATE) {
 +					bundle_rep_assoc = st;
 +					BUNDLE_LOG("ctrl reply assoc status=%d", st);
++				}
++				if (op == NW_CONTROL_TX_EAPOL) {
++					bundle_rep_eapol = st;
++					BUNDLE_LOG("ctrl reply eapol status=%d", st);
++				}
++				if (op == NW_CONTROL_SET_KEY) {
++					bundle_rep_key = st;
++					BUNDLE_LOG("ctrl reply key status=%d", st);
++				}
++				if (op == NW_CONTROL_SET_PORT) {
++					bundle_rep_port = st;
++					BUNDLE_LOG("ctrl reply port status=%d", st);
 +				}
 +			}
 +		if (kind == 3) {
@@ -722,6 +749,379 @@ new file mode 100644
 +	return (int)env;
 +}
 +
++
++/* WPA2CRYPTO BEGIN */
++typedef struct {
++	uint32_t h[5];
++	uint64_t total;
++	uint8_t buf[64];
++	size_t buflen;
++} wpa_sha1_ctx;
++
++static void
++wpa_sha1_block(uint32_t h[5], const uint8_t *p)
++{
++	uint32_t w[80];
++	unsigned i;
++
++	for (i = 0; i < 16; i++)
++		w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
++		    ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
++	for (i = 16; i < 80; i++) {
++		uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
++
++		w[i] = (v << 1) | (v >> 31);
++	}
++	{
++		uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
++
++		for (i = 0; i < 80; i++) {
++			uint32_t f, k, t;
++
++			if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999u; }
++			else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1u; }
++			else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdcu; }
++			else { f = b ^ c ^ d; k = 0xca62c1d6u; }
++			t = ((a << 5) | (a >> 27)) + f + e + k + w[i];
++			e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
++		}
++		h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
++	}
++}
++
++static void
++wpa_sha1_init(wpa_sha1_ctx *ctx)
++{
++	ctx->h[0] = 0x67452301u; ctx->h[1] = 0xefcdab89u;
++	ctx->h[2] = 0x98badcfeu; ctx->h[3] = 0x10325476u;
++	ctx->h[4] = 0xc3d2e1f0u;
++	ctx->total = 0;
++	ctx->buflen = 0;
++}
++
++static void
++wpa_sha1_update(wpa_sha1_ctx *ctx, const uint8_t *data, size_t len)
++{
++	ctx->total += len;
++	while (len > 0) {
++		size_t take = 64 - ctx->buflen;
++
++		if (take > len)
++			take = len;
++		memcpy(ctx->buf + ctx->buflen, data, take);
++		ctx->buflen += take;
++		data += take;
++		len -= take;
++		if (ctx->buflen == 64) {
++			wpa_sha1_block(ctx->h, ctx->buf);
++			ctx->buflen = 0;
++		}
++	}
++}
++
++static void
++wpa_sha1_final(wpa_sha1_ctx *ctx, uint8_t out[20])
++{
++	uint64_t bits = ctx->total * 8;
++	uint8_t pad = 0x80;
++	uint8_t zero = 0;
++	unsigned i;
++
++	wpa_sha1_update(ctx, &pad, 1);
++	while (ctx->buflen != 56)
++		wpa_sha1_update(ctx, &zero, 1);
++	for (i = 0; i < 8; i++) {
++		uint8_t b = (uint8_t)(bits >> (56 - 8 * i));
++
++		wpa_sha1_update(ctx, &b, 1);
++	}
++	for (i = 0; i < 5; i++) {
++		out[i * 4] = (uint8_t)(ctx->h[i] >> 24);
++		out[i * 4 + 1] = (uint8_t)(ctx->h[i] >> 16);
++		out[i * 4 + 2] = (uint8_t)(ctx->h[i] >> 8);
++		out[i * 4 + 3] = (uint8_t)ctx->h[i];
++	}
++}
++
++static void
++wpa_hmac_sha1(const uint8_t *key, size_t keylen, const uint8_t *data,
++    size_t len, uint8_t out[20])
++{
++	uint8_t k[64], inner[20];
++	wpa_sha1_ctx ctx;
++	size_t i;
++
++	memset(k, 0, sizeof(k));
++	if (keylen > 64) {
++		wpa_sha1_ctx c2;
++
++		wpa_sha1_init(&c2);
++		wpa_sha1_update(&c2, key, keylen);
++		wpa_sha1_final(&c2, k);
++	} else {
++		memcpy(k, key, keylen);
++	}
++	for (i = 0; i < 64; i++)
++		k[i] ^= 0x36;
++	wpa_sha1_init(&ctx);
++	wpa_sha1_update(&ctx, k, 64);
++	wpa_sha1_update(&ctx, data, len);
++	wpa_sha1_final(&ctx, inner);
++	for (i = 0; i < 64; i++)
++		k[i] ^= 0x36 ^ 0x5c;
++	wpa_sha1_init(&ctx);
++	wpa_sha1_update(&ctx, k, 64);
++	wpa_sha1_update(&ctx, inner, 20);
++	wpa_sha1_final(&ctx, out);
++}
++
++static void
++wpa_pbkdf2(const uint8_t *pass, size_t passlen, const uint8_t *salt,
++    size_t saltlen, unsigned iter, uint8_t out[32])
++{
++	uint8_t full[160], u[20], t[20];
++	unsigned block, i;
++
++	if (saltlen > 128) {
++		memset(out, 0, 32);
++		return;
++	}
++	for (block = 0; block < 2; block++) {
++		/* U1 = HMAC(pass, salt || INT32_BE(block + 1)) */
++		memcpy(full, salt, saltlen);
++		full[saltlen] = 0; full[saltlen + 1] = 0;
++		full[saltlen + 2] = 0; full[saltlen + 3] = (uint8_t)(block + 1);
++		wpa_hmac_sha1(pass, passlen, full, saltlen + 4, u);
++		memcpy(t, u, 20);
++		for (i = 1; i < iter; i++) {
++			unsigned j;
++
++			wpa_hmac_sha1(pass, passlen, u, 20, u);
++			for (j = 0; j < 20; j++)
++				t[j] ^= u[j];
++		}
++		memcpy(out + block * 20, t, 20 > 32 - block * 20 ? 32 - block * 20 : 20);
++	}
++}
++
++static void
++wpa_prf512(const uint8_t key[32], const uint8_t *data, size_t len,
++    uint8_t out[64])
++{
++	static const char label[] = "Pairwise key expansion";
++	uint8_t msg[120];
++	size_t llen = sizeof(label) - 1 + 1 + len;
++	unsigned i;
++	unsigned j;
++
++	memcpy(msg, label, sizeof(label) - 1);
++	msg[sizeof(label) - 1] = 0;
++	memcpy(msg + sizeof(label), data, len);
++	for (i = 0; i < 4; i++) {
++		uint8_t h[20];
++
++		msg[llen] = (uint8_t)i;
++		wpa_hmac_sha1(key, 32, msg, llen + 1, h);
++		for (j = 0; j < 20 && i * 20 + j < 64; j++)
++			out[i * 20 + j] = h[j];
++	}
++}
++
++static const uint8_t wpa_sbox[256] = {
++	0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
++	0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
++	0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
++	0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
++	0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
++	0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
++	0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
++	0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
++	0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
++	0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
++	0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
++	0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
++	0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
++	0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
++	0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
++	0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
++};
++
++static const uint8_t wpa_inv_sbox[256] = {
++	0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38, 0xbf, 0x40, 0xa3, 0x9e, 0x81, 0xf3, 0xd7, 0xfb,
++	0x7c, 0xe3, 0x39, 0x82, 0x9b, 0x2f, 0xff, 0x87, 0x34, 0x8e, 0x43, 0x44, 0xc4, 0xde, 0xe9, 0xcb,
++	0x54, 0x7b, 0x94, 0x32, 0xa6, 0xc2, 0x23, 0x3d, 0xee, 0x4c, 0x95, 0x0b, 0x42, 0xfa, 0xc3, 0x4e,
++	0x08, 0x2e, 0xa1, 0x66, 0x28, 0xd9, 0x24, 0xb2, 0x76, 0x5b, 0xa2, 0x49, 0x6d, 0x8b, 0xd1, 0x25,
++	0x72, 0xf8, 0xf6, 0x64, 0x86, 0x68, 0x98, 0x16, 0xd4, 0xa4, 0x5c, 0xcc, 0x5d, 0x65, 0xb6, 0x92,
++	0x6c, 0x70, 0x48, 0x50, 0xfd, 0xed, 0xb9, 0xda, 0x5e, 0x15, 0x46, 0x57, 0xa7, 0x8d, 0x9d, 0x84,
++	0x90, 0xd8, 0xab, 0x00, 0x8c, 0xbc, 0xd3, 0x0a, 0xf7, 0xe4, 0x58, 0x05, 0xb8, 0xb3, 0x45, 0x06,
++	0xd0, 0x2c, 0x1e, 0x8f, 0xca, 0x3f, 0x0f, 0x02, 0xc1, 0xaf, 0xbd, 0x03, 0x01, 0x13, 0x8a, 0x6b,
++	0x3a, 0x91, 0x11, 0x41, 0x4f, 0x67, 0xdc, 0xea, 0x97, 0xf2, 0xcf, 0xce, 0xf0, 0xb4, 0xe6, 0x73,
++	0x96, 0xac, 0x74, 0x22, 0xe7, 0xad, 0x35, 0x85, 0xe2, 0xf9, 0x37, 0xe8, 0x1c, 0x75, 0xdf, 0x6e,
++	0x47, 0xf1, 0x1a, 0x71, 0x1d, 0x29, 0xc5, 0x89, 0x6f, 0xb7, 0x62, 0x0e, 0xaa, 0x18, 0xbe, 0x1b,
++	0xfc, 0x56, 0x3e, 0x4b, 0xc6, 0xd2, 0x79, 0x20, 0x9a, 0xdb, 0xc0, 0xfe, 0x78, 0xcd, 0x5a, 0xf4,
++	0x1f, 0xdd, 0xa8, 0x33, 0x88, 0x07, 0xc7, 0x31, 0xb1, 0x12, 0x10, 0x59, 0x27, 0x80, 0xec, 0x5f,
++	0x60, 0x51, 0x7f, 0xa9, 0x19, 0xb5, 0x4a, 0x0d, 0x2d, 0xe5, 0x7a, 0x9f, 0x93, 0xc9, 0x9c, 0xef,
++	0xa0, 0xe0, 0x3b, 0x4d, 0xae, 0x2a, 0xf5, 0xb0, 0xc8, 0xeb, 0xbb, 0x3c, 0x83, 0x53, 0x99, 0x61,
++	0x17, 0x2b, 0x04, 0x7e, 0xba, 0x77, 0xd6, 0x26, 0xe1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0c, 0x7d,
++};
++
++static uint8_t
++wpa_gmul(uint8_t a, uint8_t b)
++{
++	uint8_t r = 0;
++
++	while (b) {
++		if (b & 1)
++			r ^= a;
++		a = (a & 0x80) ? (uint8_t)((a << 1) ^ 0x1b) : (uint8_t)(a << 1);
++		b >>= 1;
++	}
++	return r;
++}
++
++static void
++wpa_aes128_expand(const uint8_t key[16], uint8_t rk[176])
++{
++	static const uint8_t rcon[10] = { 1, 2, 4, 8, 16, 32, 64, 128, 27, 54 };
++	int i, j;
++
++	for (i = 0; i < 16; i++)
++		rk[i] = key[i];
++	for (i = 4; i < 44; i++) {
++		uint8_t t[4];
++
++		memcpy(t, rk + (i - 1) * 4, 4);
++		if ((i % 4) == 0) {
++			uint8_t u = t[0];
++
++			t[0] = wpa_sbox[t[1]] ^ rcon[i / 4 - 1];
++			t[1] = wpa_sbox[t[2]];
++			t[2] = wpa_sbox[t[3]];
++			t[3] = wpa_sbox[u];
++		}
++		for (j = 0; j < 4; j++)
++			rk[i * 4 + j] = rk[(i - 4) * 4 + j] ^ t[j];
++	}
++}
++
++static void
++wpa_aes_enc_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16])
++{
++	uint8_t s[16], t[16];
++	int round, i, r, c;
++
++	for (i = 0; i < 16; i++)
++		s[i] = in[i] ^ rk[i];
++	for (round = 1; round < 10; round++) {
++		for (i = 0; i < 16; i++)
++			s[i] = wpa_sbox[s[i]];
++		for (r = 0; r < 4; r++)
++			for (c = 0; c < 4; c++)
++				t[c * 4 + r] = s[((c + r) & 3) * 4 + r];
++		memcpy(s, t, 16);
++		for (c = 0; c < 4; c++) {
++			uint8_t *col = s + c * 4;
++			uint8_t a0 = col[0], a1 = col[1], a2 = col[2], a3 = col[3];
++
++			col[0] = wpa_gmul(a0, 2) ^ wpa_gmul(a1, 3) ^ a2 ^ a3;
++			col[1] = a0 ^ wpa_gmul(a1, 2) ^ wpa_gmul(a2, 3) ^ a3;
++			col[2] = a0 ^ a1 ^ wpa_gmul(a2, 2) ^ wpa_gmul(a3, 3);
++			col[3] = wpa_gmul(a0, 3) ^ a1 ^ a2 ^ wpa_gmul(a3, 2);
++		}
++		for (i = 0; i < 16; i++)
++			s[i] ^= rk[round * 16 + i];
++	}
++	for (i = 0; i < 16; i++)
++		s[i] = wpa_sbox[s[i]];
++	for (r = 0; r < 4; r++)
++		for (c = 0; c < 4; c++)
++			t[c * 4 + r] = s[((c + r) & 3) * 4 + r];
++	memcpy(s, t, 16);
++	for (i = 0; i < 16; i++)
++		out[i] = s[i] ^ rk[160 + i];
++}
++
++static void
++wpa_aes_dec_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16])
++{
++	uint8_t s[16], t[16];
++	int round, i, r, c;
++
++	for (i = 0; i < 16; i++)
++		s[i] = in[i] ^ rk[160 + i];
++	for (round = 9; round >= 1; round--) {
++		uint8_t *col;
++
++		for (r = 0; r < 4; r++)
++			for (c = 0; c < 4; c++)
++				t[c * 4 + r] = s[((c + 4 - r) & 3) * 4 + r];
++		memcpy(s, t, 16);
++		for (i = 0; i < 16; i++)
++			s[i] = wpa_inv_sbox[s[i]];
++		for (i = 0; i < 16; i++)
++			s[i] ^= rk[round * 16 + i];
++		for (c = 0; c < 4; c++) {
++			uint8_t a0, a1, a2, a3;
++
++			col = s + c * 4;
++			a0 = col[0]; a1 = col[1]; a2 = col[2]; a3 = col[3];
++			col[0] = wpa_gmul(a0, 14) ^ wpa_gmul(a1, 11) ^
++			    wpa_gmul(a2, 13) ^ wpa_gmul(a3, 9);
++			col[1] = wpa_gmul(a0, 9) ^ wpa_gmul(a1, 14) ^
++			    wpa_gmul(a2, 11) ^ wpa_gmul(a3, 13);
++			col[2] = wpa_gmul(a0, 13) ^ wpa_gmul(a1, 9) ^
++			    wpa_gmul(a2, 14) ^ wpa_gmul(a3, 11);
++			col[3] = wpa_gmul(a0, 11) ^ wpa_gmul(a1, 13) ^
++			    wpa_gmul(a2, 9) ^ wpa_gmul(a3, 14);
++		}
++	}
++	for (r = 0; r < 4; r++)
++		for (c = 0; c < 4; c++)
++			t[c * 4 + r] = s[((c + 4 - r) & 3) * 4 + r];
++	memcpy(s, t, 16);
++	for (i = 0; i < 16; i++)
++		s[i] = wpa_inv_sbox[s[i]];
++	for (i = 0; i < 16; i++)
++		out[i] = s[i] ^ rk[i];
++}
++
++static int
++wpa_aes_unwrap(const uint8_t kek[16], const uint8_t *in, size_t inlen,
++    uint8_t *out, size_t outlen)
++{
++	uint8_t rk[176], a[8], r[512];
++	size_t n;
++	int j, i, k;
++
++	if (inlen < 16 || (inlen % 8) != 0 || outlen != inlen - 8 ||
++	    outlen > sizeof(r))
++		return -1;
++	n = outlen / 8;
++	wpa_aes128_expand(kek, rk);
++	memcpy(a, in, 8);
++	memcpy(r, in + 8, outlen);
++	for (j = 5; j >= 0; j--) {
++		for (i = (int)n; i >= 1; i--) {
++			uint8_t block[16], dec[16];
++			uint64_t t = (uint64_t)n * (uint64_t)j + (uint64_t)i;
++
++			memcpy(block, a, 8);
++			memcpy(block + 8, r + (i - 1) * 8, 8);
++			for (k = 0; k < 8; k++)
++				block[k] ^= (uint8_t)(t >> (56 - 8 * k));
++			wpa_aes_dec_block(rk, block, dec);
++			memcpy(a, dec, 8);
++			memcpy(r + (i - 1) * 8, dec + 8, 8);
++		}
++	}
++	for (i = 0; i < 8; i++)
++		if (a[i] != 0xa6)
++			return -1;
++	memcpy(out, r, outlen);
++	return 0;
++}
++/* WPA2CRYPTO END */
++
 +static int
 +bundle_ctrl_reader(void *context, void *destination, size_t length)
 +{
@@ -755,6 +1155,72 @@ new file mode 100644
 +			(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_AKM, akm);
 +			(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_MFP, mfp);
 +		}
++		rr = nw_wifi_control_receive(sess, b.length, bundle_ctrl_reader, buf);
++	}
++	bundle_free(buf);
++	return rr;
++}
++
++
++static int
++bundle_ctrl_eapol(uint64_t sess, const uint8_t *bssid, const uint8_t *pkt,
++    size_t len)
++{
++	uint8_t *buf = bundle_alloc(4096);
++	struct nw_control_builder b;
++	int rr = -12;
++
++	if (!buf)
++		return rr;
++	if (!nw_control_begin(&b, buf, 4096, NW_CONTROL_REQUEST,
++	    NW_CONTROL_TX_EAPOL, 1, sess, 2, 0)) {
++		(void)nw_control_put(&b, NW_CONTROL_ATTR_EAPOL, pkt, len);
++		(void)nw_control_put(&b, NW_CONTROL_ATTR_BSSID, bssid, 6);
++		(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_ETHERTYPE, 0x888e);
++		(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_NO_ENCRYPT, 1);
++		rr = nw_wifi_control_receive(sess, b.length, bundle_ctrl_reader, buf);
++	}
++	bundle_free(buf);
++	return rr;
++}
++
++static int
++bundle_ctrl_key(uint64_t sess, uint32_t index, uint32_t flags,
++    uint32_t cipher, const uint8_t *key, size_t keylen,
++    const uint8_t *bssid)
++{
++	uint8_t *buf = bundle_alloc(4096);
++	struct nw_control_builder b;
++	int rr = -12;
++
++	if (!buf)
++		return rr;
++	if (!nw_control_begin(&b, buf, 4096, NW_CONTROL_REQUEST,
++	    NW_CONTROL_SET_KEY, 1, sess, 2, 0)) {
++		(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_KEY_INDEX, index);
++		(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_KEY_FLAGS, flags);
++		(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_CIPHER, cipher);
++		(void)nw_control_put(&b, NW_CONTROL_ATTR_KEY, key, keylen);
++		if (bssid)
++			(void)nw_control_put(&b, NW_CONTROL_ATTR_BSSID, bssid, 6);
++		rr = nw_wifi_control_receive(sess, b.length, bundle_ctrl_reader, buf);
++	}
++	bundle_free(buf);
++	return rr;
++}
++
++static int
++bundle_ctrl_port(uint64_t sess, uint32_t authorized)
++{
++	uint8_t *buf = bundle_alloc(4096);
++	struct nw_control_builder b;
++	int rr = -12;
++
++	if (!buf)
++		return rr;
++	if (!nw_control_begin(&b, buf, 4096, NW_CONTROL_REQUEST,
++	    NW_CONTROL_SET_PORT, 1, sess, 2, 0)) {
++		(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_AUTHORIZED, authorized);
 +		rr = nw_wifi_control_receive(sess, b.length, bundle_ctrl_reader, buf);
 +	}
 +	bundle_free(buf);
@@ -833,6 +1299,14 @@ new file mode 100644
 +		int want_join = 0;
 +		int join_stage = 0;
 +		int assoc_tries = 0;
++		int wpa_stage = 0;
++		unsigned wpa_eapol_seen = 0;
++		uint8_t wpa_pmk[32];
++		uint8_t wpa_ptk[64];
++		uint8_t wpa_snonce[32];
++		uint8_t wpa_anonce[32];
++		uint8_t wpa_sta_mac[6];
++		int wpa_have_ptk = 0;
 +		uint64_t join_at = 0;
 +		uint8_t join_ssid[32];
 +		size_t join_ssid_len = 0;
@@ -1015,6 +1489,232 @@ new file mode 100644
 +				} else if (bundle_now_ms() - join_at > 15000) {
 +					BUNDLE_LOG("join assoc result timeout");
 +					join_stage = 4;
++				}
++			}
++			if (want_join && join_stage == 4 &&
++			    bundle_ev_assoc_status == 0) {
++				if (wpa_stage == 0) {
++					char pskbuf[80];
++					int got = mondrian_root_read(
++					    "/private/var/vm/mondrian-wifi-psk",
++					    pskbuf, sizeof(pskbuf) - 1, 0);
++					size_t plen = 0;
++
++					if (got > 0) {
++						plen = (size_t)got;
++						if (plen > sizeof(pskbuf) - 1)
++							plen = sizeof(pskbuf) - 1;
++						pskbuf[plen] = '\0';
++						while (plen > 0 &&
++						    (pskbuf[plen - 1] == '\n' ||
++						    pskbuf[plen - 1] == '\r' ||
++						    pskbuf[plen - 1] == ' ' ||
++						    pskbuf[plen - 1] == '\0'))
++							plen--;
++					}
++					if (plen >= 8 && plen <= 63) {
++						struct nw_wifi_status wst;
++
++						wpa_pbkdf2((const uint8_t *)pskbuf,
++						    plen, join_ssid, join_ssid_len,
++						    4096, wpa_pmk);
++						nw_wifi_status_get(&wst);
++						memcpy(wpa_sta_mac, wst.mac, 6);
++						BUNDLE_LOG("wpa psk loaded len=%zu "
++						    "ssid=%.*s sta=%02x:%02x:%02x:%02x:%02x:%02x",
++						    plen, (int)join_ssid_len, join_ssid,
++						    wpa_sta_mac[0], wpa_sta_mac[1],
++						    wpa_sta_mac[2], wpa_sta_mac[3],
++						    wpa_sta_mac[4], wpa_sta_mac[5]);
++						wpa_stage = 1;
++					} else {
++						BUNDLE_LOG("wpa no psk file got=%d "
++						    "len=%zu; supplicant idle",
++						    got, plen);
++						wpa_stage = 9;
++					}
++				}
++				if ((wpa_stage == 1 || wpa_stage == 2) &&
++				    bundle_rx_eapol_count != wpa_eapol_seen) {
++					uint8_t pkt[512];
++					size_t plen = bundle_rx_eapol_len;
++					unsigned keyinfo;
++
++					if (plen > sizeof(pkt))
++						plen = sizeof(pkt);
++					memcpy(pkt, bundle_rx_eapol, plen);
++					wpa_eapol_seen = bundle_rx_eapol_count;
++					if (plen >= 99) {
++						keyinfo = ((unsigned)pkt[5] << 8) | pkt[6];
++						if ((keyinfo & 0x0080) &&
++						    !(keyinfo & 0x0040)) {
++							const uint8_t *anonce =
++							    pkt + 4 + 13;
++							const uint8_t *replay =
++							    pkt + 4 + 5;
++
++							if (!wpa_have_ptk ||
++							    memcmp(anonce, wpa_anonce, 32)) {
++								uint8_t data[76];
++								uint32_t rng;
++								int i;
++
++								memcpy(wpa_anonce, anonce, 32);
++								rng = (uint32_t)bundle_now_ms() ^
++								    ((uint32_t)wpa_sta_mac[3] << 24) ^
++								    ((uint32_t)wpa_sta_mac[4] << 16) ^
++								    ((uint32_t)wpa_sta_mac[5] << 8) ^
++								    (uint32_t)wpa_sta_mac[0] ^
++								    0x9e3779b9u;
++								for (i = 0; i < 32; i++) {
++									rng ^= rng << 13;
++									rng ^= rng >> 17;
++									rng ^= rng << 5;
++									wpa_snonce[i] =
++									    (uint8_t)rng;
++								}
++								if (memcmp(wpa_sta_mac,
++								    join_bssid, 6) < 0) {
++									memcpy(data, wpa_sta_mac, 6);
++									memcpy(data + 6, join_bssid, 6);
++								} else {
++									memcpy(data, join_bssid, 6);
++									memcpy(data + 6, wpa_sta_mac, 6);
++								}
++								if (memcmp(wpa_snonce,
++								    wpa_anonce, 32) < 0) {
++									memcpy(data + 12, wpa_snonce, 32);
++									memcpy(data + 44, wpa_anonce, 32);
++								} else {
++									memcpy(data + 12, wpa_anonce, 32);
++									memcpy(data + 44, wpa_snonce, 32);
++								}
++								wpa_prf512(wpa_pmk, data,
++								    sizeof(data), wpa_ptk);
++								wpa_have_ptk = 1;
++							}
++							{
++								uint8_t tx[512];
++								uint8_t mic[20];
++								size_t bodylen = 95 + join_ie_len;
++								size_t total = 4 + bodylen;
++
++								memset(tx, 0, sizeof(tx));
++								tx[0] = 2; tx[1] = 3;
++								tx[2] = (uint8_t)(bodylen >> 8);
++								tx[3] = (uint8_t)bodylen;
++								tx[4] = 2;
++								tx[5] = 0x01; tx[6] = 0x0a;
++								tx[7] = 0; tx[8] = 16;
++								memcpy(tx + 4 + 5, replay, 8);
++								memcpy(tx + 4 + 13, wpa_snonce, 32);
++								tx[4 + 93] = (uint8_t)(join_ie_len >> 8);
++								tx[4 + 94] = (uint8_t)join_ie_len;
++								memcpy(tx + 4 + 95, join_ie,
++								    join_ie_len);
++								wpa_hmac_sha1(wpa_ptk, 16, tx,
++								    total, mic);
++								memcpy(tx + 4 + 77, mic, 16);
++								bundle_rep_eapol = -9999;
++								BUNDLE_LOG("wpa msg2 tx rr=%d len=%zu",
++								    bundle_ctrl_eapol(ctrl_sess,
++								    join_bssid, tx, total), total);
++								wpa_stage = 2;
++							}
++						} else if ((keyinfo & 0x0080) &&
++						    (keyinfo & 0x0040)) {
++							uint8_t mic[20], wantmic[16];
++							size_t kdlen;
++							int ok = 0;
++
++							memcpy(wantmic, pkt + 4 + 77, 16);
++							memset(pkt + 4 + 77, 0, 16);
++							if (wpa_have_ptk)
++								wpa_hmac_sha1(wpa_ptk, 16,
++								    pkt, plen, mic);
++							ok = wpa_have_ptk &&
++							    !memcmp(mic, wantmic, 16);
++							kdlen = ((size_t)pkt[4 + 93] << 8) |
++							    pkt[4 + 94];
++							BUNDLE_LOG("wpa msg3 mic_ok=%d "
++							    "keyinfo=%x kdlen=%zu",
++							    ok, keyinfo, kdlen);
++							if (ok && kdlen >= 16 &&
++							    kdlen <= sizeof(pkt) - 99 &&
++							    (keyinfo & 0x1000)) {
++								uint8_t plain[512];
++								size_t outlen = kdlen - 8;
++
++								if (wpa_aes_unwrap(wpa_ptk + 16,
++								    pkt + 99, kdlen, plain,
++								    outlen) == 0) {
++									size_t off = 0;
++									int found = 0;
++									uint8_t gtk[16];
++									unsigned gtk_idx = 0;
++
++									while (off + 22 <= outlen) {
++										if (plain[off] == 0 &&
++										    plain[off + 1] == 0 &&
++										    plain[off + 2] == 0x0f &&
++										    plain[off + 3] == 0xac &&
++										    plain[off + 4] == 1) {
++											gtk_idx =
++											    plain[off + 5] & 3;
++											memcpy(gtk,
++											    plain + off + 6, 16);
++											found = 1;
++											break;
++										}
++										off++;
++									}
++									BUNDLE_LOG("wpa gtk "
++									    "found=%d idx=%u",
++									    found, gtk_idx);
++									if (found) {
++										uint8_t tx[256];
++										uint8_t mic4[20];
++										size_t total = 99;
++
++										BUNDLE_LOG("wpa set "
++										    "ptkey rr=%d",
++										    bundle_ctrl_key(ctrl_sess,
++										    0, 1 | 2, join_pairwise,
++										    wpa_ptk + 32, 16,
++										    join_bssid));
++										BUNDLE_LOG("wpa set "
++										    "gtkey rr=%d",
++										    bundle_ctrl_key(ctrl_sess,
++										    gtk_idx, 2, join_group,
++										    gtk, 16, NULL));
++										memset(tx, 0, sizeof(tx));
++										tx[0] = 2; tx[1] = 3;
++										tx[2] = 0; tx[3] = 95;
++										tx[4] = 2;
++										tx[5] = 0x03; tx[6] = 0x0a;
++										tx[7] = 0; tx[8] = 16;
++										memcpy(tx + 4 + 5,
++										    pkt + 4 + 5, 8);
++										wpa_hmac_sha1(wpa_ptk, 16,
++										    tx, total, mic4);
++										memcpy(tx + 4 + 77, mic4, 16);
++										bundle_rep_eapol = -9999;
++										BUNDLE_LOG("wpa msg4 "
++										    "tx rr=%d",
++										    bundle_ctrl_eapol(ctrl_sess,
++										    join_bssid, tx, total));
++										BUNDLE_LOG("wpa set "
++										    "port rr=%d",
++										    bundle_ctrl_port(ctrl_sess, 1));
++										wpa_stage = 9;
++									}
++								} else {
++									BUNDLE_LOG("wpa msg3 "
++									    "unwrap failed");
++								}
++							}
++						}
++					}
 +				}
 +			}
 +			if (n % 500 == 0) {
