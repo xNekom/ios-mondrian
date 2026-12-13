@@ -86,7 +86,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,586 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -573,6 +573,20 @@ new file mode 100644
 +	return 0;
 +}
 +
++static int
++bundle_execenv(void)
++{
++	uint32_t bhioff = 0, env = 0xffffffffu;
++
++	if (bundle_bar == 0) {
++		return -1;
++	}
++	(void)mondrian_mmio_try_rd32(bundle_bar + 0x28, &bhioff);
++	(void)mondrian_mmio_try_rd32(bundle_bar + (bhioff & 0xffffu) + 0x28,
++	    &env);
++	return (int)env;
++}
++
 +static void
 +bundle_status(unsigned long n)
 +{
@@ -626,14 +640,27 @@ new file mode 100644
 +	 * mode that comes later.
 +	 */
 +	nw_wifi_irq_mode(0);
-+	for (n = 0;; n++) {
-+		int busy = nw_wifi_step();
++	{
++		int rddm = 0;
 +
-+		if (n % 500 == 0) {
-+			bundle_status(n);
-+		}
-+		if (!busy) {
-+			bundle_sleep_ms(1);
++		for (n = 0;; n++) {
++			int busy = nw_wifi_step();
++
++			if (n % 500 == 0) {
++				bundle_status(n);
++				if (bundle_execenv() == 3) {
++					if (++rddm >= 2) {
++						BUNDLE_LOG("firmware in RDDM; "
++						    "worker stopped");
++						break;
++					}
++				} else {
++					rddm = 0;
++				}
++			}
++			if (!busy) {
++				bundle_sleep_ms(1);
++			}
 +		}
 +	}
 +}
