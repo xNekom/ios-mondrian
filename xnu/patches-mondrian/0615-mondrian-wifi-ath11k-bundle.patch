@@ -2,7 +2,7 @@ diff --git a/bsd/dev/mondrian_wifi_abi.h b/bsd/dev/mondrian_wifi_abi.h
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_abi.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,135 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 +/*
 + * The boundary between this board and the Ath12kWifi module, copied from
@@ -107,6 +107,25 @@ new file mode 100644
 +    int (*reader)(void *context, void *destination, size_t length),
 +    void *context);
 +void nw_wifi_control_detach(uint64_t session);
++#define NW_CONTROL_AUTHENTICATE 4
++#define NW_CONTROL_ASSOCIATE 5
++#define NW_CONTROL_ATTR_BSSID 3
++#define NW_CONTROL_ATTR_SSID 4
++#define NW_CONTROL_ATTR_FREQUENCY 5
++#define NW_CONTROL_ATTR_IE 6
++#define NW_CONTROL_ATTR_AUTH_TYPE 7
++#define NW_CONTROL_ATTR_EAPOL 15
++#define NW_CONTROL_ATTR_STATUS_CODE 18
++#define NW_CONTROL_ATTR_PAIRWISE_CIPHER 34
++#define NW_CONTROL_ATTR_GROUP_CIPHER 35
++#define NW_CONTROL_ATTR_AKM 36
++#define NW_CONTROL_ATTR_MFP 37
++#define NW_CONTROL_EVENT_SCAN_DONE 0x102
++#define NW_CONTROL_EVENT_AUTH_FRAME 0x103
++#define NW_CONTROL_EVENT_ASSOC_RESULT 0x104
++#define NW_CONTROL_EVENT_RX_EAPOL 0x106
++int nw_control_put_u32(struct nw_control_builder *builder,
++    unsigned attribute, uint32_t value);
 +int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b);
 +void nw_wifi_set_platform(const struct lx_platform *p);
 +int nw_wifi_step(void);
@@ -123,7 +142,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,686 @@
+@@ -0,0 +1,924 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -519,11 +538,78 @@ new file mode 100644
 + * yet, so an outgoing event is accepted and dropped; what cfg80211's init
 + * needs is the bind itself.
 + */
++static volatile int bundle_ev_scan_done;
++static volatile unsigned bundle_ev_auth_frames;
++static volatile int bundle_ev_assoc_status = -9999;
++static volatile int bundle_rep_auth = -9999;
++static volatile int bundle_rep_assoc = -9999;
++static uint8_t bundle_rx_eapol[1600];
++static size_t bundle_rx_eapol_len;
++static volatile unsigned bundle_rx_eapol_count;
++
 +static int
 +bundle_control_send(__unused void *context, __unused uint64_t session,
 +    __unused const void *bytes, __unused size_t length)
 +{
 +
++	{
++		const uint8_t *p = bytes;
++
++		if (length >= 40) {
++			unsigned kind = p[6] | ((unsigned)p[7] << 8);
++			unsigned op = p[8] | ((unsigned)p[9] << 8);
++
++				if (kind == 2 && length >= 24) {
++				int st = (int)(p[20] | ((uint32_t)p[21] << 8) |
++				    ((uint32_t)p[22] << 16) | ((uint32_t)p[23] << 24));
++
++				if (op == NW_CONTROL_AUTHENTICATE) {
++					bundle_rep_auth = st;
++					BUNDLE_LOG("ctrl reply auth status=%d", st);
++				}
++				if (op == NW_CONTROL_ASSOCIATE) {
++					bundle_rep_assoc = st;
++					BUNDLE_LOG("ctrl reply assoc status=%d", st);
++				}
++			}
++		if (kind == 3) {
++				size_t off = 40;
++
++				if (op == NW_CONTROL_EVENT_SCAN_DONE)
++					bundle_ev_scan_done = 1;
++				if (op == NW_CONTROL_EVENT_AUTH_FRAME)
++					bundle_ev_auth_frames++;
++				while (off + 4 <= length) {
++					unsigned attr = p[off] | ((unsigned)p[off + 1] << 8);
++					unsigned sz = p[off + 2] | ((unsigned)p[off + 3] << 8);
++
++					if (sz < 4 || off + sz > length)
++						break;
++					if (op == NW_CONTROL_EVENT_ASSOC_RESULT &&
++					    attr == NW_CONTROL_ATTR_STATUS_CODE && sz >= 8) {
++						bundle_ev_assoc_status = (int)(p[off + 4] |
++						    ((uint32_t)p[off + 5] << 8) |
++						    ((uint32_t)p[off + 6] << 16) |
++						    ((uint32_t)p[off + 7] << 24));
++						BUNDLE_LOG("ctrl assoc result status=%d",
++						    bundle_ev_assoc_status);
++					}
++					if (op == NW_CONTROL_EVENT_RX_EAPOL &&
++					    attr == NW_CONTROL_ATTR_EAPOL) {
++						size_t c = sz - 4;
++
++						if (c > sizeof(bundle_rx_eapol))
++							c = sizeof(bundle_rx_eapol);
++						memcpy(bundle_rx_eapol, p + off + 4, c);
++						bundle_rx_eapol_len = c;
++						bundle_rx_eapol_count++;
++						BUNDLE_LOG("ctrl rx eapol len=%zu", c);
++					}
++					off += (sz + 3) & ~(size_t)3;
++				}
++			}
++		}
++	}
 +	return NW_CONTROL_SEND_OK;
 +}
 +
@@ -644,6 +730,37 @@ new file mode 100644
 +	return 0;
 +}
 +
++static int
++bundle_ctrl_request(uint64_t sess, unsigned op, const uint8_t *ssid,
++    size_t ssid_len, const uint8_t *bssid, uint32_t freq,
++    const uint8_t *ie, size_t ie_len, uint32_t pairwise, uint32_t group,
++    uint32_t akm, uint32_t mfp, int is_assoc)
++{
++	uint8_t *buf = bundle_alloc(8192);
++	struct nw_control_builder b;
++	int rr = -12;
++
++	if (!buf)
++		return rr;
++	if (!nw_control_begin(&b, buf, 8192, NW_CONTROL_REQUEST, op, 1, sess, 2, 0)) {
++		(void)nw_control_put(&b, NW_CONTROL_ATTR_SSID, ssid, ssid_len);
++		(void)nw_control_put(&b, NW_CONTROL_ATTR_BSSID, bssid, 6);
++		(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_FREQUENCY, freq);
++		if (op == NW_CONTROL_AUTHENTICATE)
++			(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_AUTH_TYPE, 0);
++		if (is_assoc) {
++			(void)nw_control_put(&b, NW_CONTROL_ATTR_IE, ie, ie_len);
++			(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_PAIRWISE_CIPHER, pairwise);
++			(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_GROUP_CIPHER, group);
++			(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_AKM, akm);
++			(void)nw_control_put_u32(&b, NW_CONTROL_ATTR_MFP, mfp);
++		}
++		rr = nw_wifi_control_receive(sess, b.length, bundle_ctrl_reader, buf);
++	}
++	bundle_free(buf);
++	return rr;
++}
++
 +static void
 +bundle_status(unsigned long n)
 +{
@@ -713,20 +830,35 @@ new file mode 100644
 +		int want_scan = 0;
 +		int scan_started = 0;
 +		int last_bss = -1;
++		int want_join = 0;
++		int join_stage = 0;
++		int assoc_tries = 0;
++		uint64_t join_at = 0;
++		uint8_t join_ssid[32];
++		size_t join_ssid_len = 0;
++		uint8_t join_bssid[6];
++		uint32_t join_freq = 0;
++		uint8_t join_ie[256];
++		size_t join_ie_len = 0;
++		uint32_t join_pairwise = 0x000fac04;
++		uint32_t join_group = 0x000fac04;
++		uint32_t join_akm = 0x000fac02;
++		uint64_t ctrl_sess = 0;
 +
 +		(void)PE_parse_boot_argn("mondrianwifiscan", &want_scan,
 +		    sizeof(want_scan));
++		(void)PE_parse_boot_argn("mondrianwifijoin", &want_join,
++		    sizeof(want_join));
 +
 +		for (n = 0;; n++) {
 +			int busy = nw_wifi_step();
 +
 +			if (want_scan && !scan_started &&
 +			    nw_wifi_stats.stage >= 4) {
-+				uint64_t sess = 0;
-+				int ar = nw_wifi_control_attach(&sess);
++				int ar = nw_wifi_control_attach(&ctrl_sess);
 +
 +				BUNDLE_LOG("scan attach=%d sess=%llu", ar,
-+				    (unsigned long long)sess);
++				    (unsigned long long)ctrl_sess);
 +				if (!ar) {
 +					uint8_t *buf = bundle_alloc(8192);
 +
@@ -738,7 +870,7 @@ new file mode 100644
 +							struct nw_control_builder b;
 +							int br = nw_control_begin(&b, buf, 8192,
 +							    NW_CONTROL_REQUEST, NW_CONTROL_SCAN,
-+							    1, sess, (uint64_t)gen, 0);
++							    1, ctrl_sess, (uint64_t)gen, 0);
 +
 +							BUNDLE_LOG("scan begin gen=%d br=%d len=%zu", gen, br, b.length);
 +							if (!br) {
@@ -748,7 +880,7 @@ new file mode 100644
 +								    NW_CONTROL_ATTR_SCAN_SSIDS, "", 0);
 +								(void)nw_control_put(&b,
 +								    NW_CONTROL_ATTR_SCAN_FREQUENCIES, "", 0);
-+								rr = nw_wifi_control_receive(sess, b.length,
++								rr = nw_wifi_control_receive(ctrl_sess, b.length,
 +								    bundle_ctrl_reader, buf);
 +								BUNDLE_LOG("scan receive gen=%d=%d", gen, rr);
 +								if (rr != NW_CONTROL_STALE_VALUE)
@@ -759,6 +891,131 @@ new file mode 100644
 +					}
 +				}
 +				scan_started = 1;
++			}
++			if (want_join && join_stage == 0 && ctrl_sess &&
++			    bundle_ev_scan_done && last_bss > 0) {
++				struct nw_bss_info best;
++				int have = 0;
++				int i;
++
++				for (i = 0; i < last_bss; i++) {
++					struct nw_bss_info info;
++
++					if (nw_wifi_bss_get(i, &info) == 0 && info.ssid_len &&
++					    (!have || info.signal_dbm > best.signal_dbm)) {
++						best = info;
++						have = 1;
++					}
++				}
++				if (have) {
++					int rr;
++
++					join_ssid_len = best.ssid_len;
++					memcpy(join_ssid, best.ssid, join_ssid_len);
++					memcpy(join_bssid, best.bssid, 6);
++					join_freq = best.freq_mhz;
++					{
++						size_t off = 0;
++
++						while (off + 2 <= best.ie_len) {
++							unsigned tag = best.ie[off];
++							unsigned tlen = best.ie[off + 1];
++
++							if (off + 2 + tlen > best.ie_len)
++								break;
++							if (tag == 48) {
++								size_t c = tlen + 2;
++
++								if (c > sizeof(join_ie))
++									c = sizeof(join_ie);
++								memcpy(join_ie, best.ie + off, c);
++								join_ie_len = c;
++								break;
++							}
++							off += 2 + tlen;
++						}
++					}
++					if (join_ie_len > 2 + 2 + 4 + 2 + 4) {
++						const uint8_t *r = join_ie + 2;
++						size_t rem = join_ie_len - 2;
++						unsigned pc, ac;
++
++						join_group = ((uint32_t)r[2] << 24) | ((uint32_t)r[3] << 16) |
++						    ((uint32_t)r[4] << 8) | (uint32_t)r[5];
++						pc = r[6] | ((unsigned)r[7] << 8);
++						if (pc >= 1 && rem >= 8 + 4 + 2 + 4)
++							join_pairwise = ((uint32_t)r[8] << 24) | ((uint32_t)r[9] << 16) |
++							    ((uint32_t)r[10] << 8) | (uint32_t)r[11];
++						ac = 8 + 4 * (pc ? pc : 1);
++						if (rem >= ac + 2 + 4)
++							join_akm = ((uint32_t)r[ac + 2] << 24) | ((uint32_t)r[ac + 3] << 16) |
++							    ((uint32_t)r[ac + 4] << 8) | (uint32_t)r[ac + 5];
++					}
++					BUNDLE_LOG("join target ssid=%.*s freq=%u rssi=%d "
++					    "ie=%zu pairwise=%x group=%x akm=%x",
++					    (int)join_ssid_len, join_ssid, join_freq,
++					    best.signal_dbm, join_ie_len, join_pairwise,
++					    join_group, join_akm);
++					rr = bundle_ctrl_request(ctrl_sess, NW_CONTROL_AUTHENTICATE,
++					    join_ssid, join_ssid_len, join_bssid, join_freq,
++					    NULL, 0, 0, 0, 0, 0, 0);
++					BUNDLE_LOG("join auth send=%d", rr);
++					join_at = bundle_now_ms();
++					join_stage = 1;
++				}
++			}
++			if (want_join && join_stage == 1 && bundle_rep_auth == 0 &&
++			    (bundle_ev_auth_frames > 0 ||
++			     bundle_now_ms() - join_at > 3000)) {
++				int rr;
++
++				bundle_rep_assoc = -9999;
++				rr = bundle_ctrl_request(ctrl_sess, NW_CONTROL_ASSOCIATE,
++				    join_ssid, join_ssid_len, join_bssid, join_freq,
++				    join_ie, join_ie_len, join_pairwise, join_group,
++				    join_akm, 0, 1);
++				BUNDLE_LOG("join assoc send=%d", rr);
++				join_at = bundle_now_ms();
++				join_stage = 2;
++			}
++			if (want_join && join_stage == 2) {
++				if (bundle_rep_assoc == 2 || bundle_rep_assoc == 3) {
++					if (bundle_now_ms() - join_at > 300 &&
++					    assoc_tries < 40) {
++						int rr;
++
++						bundle_rep_assoc = -9999;
++						rr = bundle_ctrl_request(ctrl_sess,
++						    NW_CONTROL_ASSOCIATE, join_ssid,
++						    join_ssid_len, join_bssid, join_freq,
++						    join_ie, join_ie_len, join_pairwise,
++						    join_group, join_akm, 0, 1);
++						assoc_tries++;
++						BUNDLE_LOG("join assoc retry %d send=%d",
++						    assoc_tries, rr);
++						join_at = bundle_now_ms();
++					}
++				} else if (bundle_rep_assoc == 0) {
++					join_at = bundle_now_ms();
++					join_stage = 3;
++				} else if (bundle_rep_assoc != -9999) {
++					BUNDLE_LOG("join assoc rejected status=%d",
++					    bundle_rep_assoc);
++					join_stage = 3;
++				} else if (bundle_now_ms() - join_at > 15000) {
++					BUNDLE_LOG("join assoc reply timeout");
++					join_stage = 3;
++				}
++			}
++			if (want_join && join_stage == 3) {
++				if (bundle_ev_assoc_status != -9999) {
++					BUNDLE_LOG("join assoc done status=%d",
++					    bundle_ev_assoc_status);
++					join_stage = 4;
++				} else if (bundle_now_ms() - join_at > 15000) {
++					BUNDLE_LOG("join assoc result timeout");
++					join_stage = 4;
++				}
 +			}
 +			if (n % 500 == 0) {
 +				bundle_status(n);
