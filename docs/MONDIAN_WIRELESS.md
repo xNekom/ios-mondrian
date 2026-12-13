@@ -1482,18 +1482,80 @@ PCIe0, MSI SPI140/GIC 172, SID `0x1c01`, firmware `image/qca6490`), this port's
 PHY/PCIe enumeration, and `qca6490/amss20.bin` from the phone. Nothing else has
 to be invented.
 
-**ath11k builds on this host (measured 2026-12-13).** With the locked Linux
-(`deps/linux`, commit `458c607`), `tools/prepare-ath11k.py` stages
-`out/ath11k-src` and `tools/wifi/build-ath11k-bundle.sh` compiles every unit
-listed in `sources-ath11k.txt` plus the shim: **21 of 21 units and `lx_rt.c`
-build with no errors** (Ubuntu clang 18.1.3, `-target arm64-apple-macos11
--mkernel`), and the archive `libath11k.a` (22 objects, 565 kB) exports
-`_ath11k_pci_init` and `_ath11k_core_init`. The donor links its bundle with
-Apple's `ld -r`; LLVM 18's `ld64.lld` answers `Option '-r' is not yet
-implemented`, so the integration is an archive the kernel link absorbs whole
-(`-all_load`) instead of a prelinked object. What is missing is the board side:
-pong's platform/ifnet code against this shim, whose `PongAth11k.c` expects
-exactly the `lx_*`/`nw_*` ABI marble's tree provides.
+**ath11k builds and links into the kernel (measured 2026-12-13).** With the
+locked Linux (`deps/linux`, commit `458c607`), `tools/prepare-ath11k.py` stages
+`out/ath11k-src`; `prepare-mac80211.py --subsystem cfg80211`, `prepare-mac80211.py`
+and `prepare-crypto.py` stage the other trees (they gate on the FreeBSD source
+lock, which no wireless tree uses, so `tools/wifi/run-prepare.py` waives only
+that check); `tools/wifi/fetch-supplicant.py` installs the pinned
+`wpa_supplicant-2.12` archive the portable crypto providers include; and
+`tools/wifi/stage-qmi.sh` links `drivers/soc/qcom/qmi_*.c`. Then
+`tools/wifi/build-wifi-ath11k.sh` compiles **every unit of
+`tools/sources-ath11k.txt` and the 26 rows of
+`tools/wifi/sources-ath11k-native.txt` with no errors** (Ubuntu clang 18.1.3,
+`-target arm64-apple-macos11 -mkernel`), and
+`tools/wifi/audit-wifi-bundle.sh` reports only the 14 libc symbols XNU owns as
+missing imports. Two name clashes had to be prefixed in the bundle build
+(`aes_encrypt`/`aes_decrypt`, `sock_release`), and `src/nw_mhi.c` belongs to the
+ath12k flavor only: `src/nw_wifi_ath11k.c` defines `nw_mhi_pre_load` itself.
+The donor links with Apple's `ld -r`; LLVM 18's `ld64.lld` answers `Option '-r'
+is not yet implemented`, so the kernel link absorbs the archive whole
+(`-Wl,-force_load`) and `makedefs/MakeInc.def` only adds it when the file
+exists, so a tree without the donor still builds the W1-W6 driver.
+
+**The real driver runs to the firmware and stops there (measured 2026-12-13).**
+`0615` adds `bsd/dev/mondrian_wifi_bundle.c`: the `lx_platform` callbacks (time,
+allocation, a DMA arena, firmware reads through `mondrian_root_read`, cache
+maintenance) and `nw_board` (config space, BAR, MSI target). With
+`mondrianwifistack=1` the W1 worker hands the live link to `nw_wifi_start()`,
+and the measured sequence is now: full `ath11k_pci_probe` (claim, TCSR hw
+version, 32 MSI vectors, MHI register, HAL rings, CE pipes, QMI CE config),
+MHI power up, `BHI` load of `amss20.bin`, `EE event SECONDARY BOOTLOADER`,
+`BHIe` image download, `EE event MISSION MODE`, MHI `M0`, the IPCR channels,
+QRTR name-service traffic from node 7:1 to port 4000 — and then
+`firmware crashed: MHI_CB_EE_RDDM`, before the QMI server-arrive event and
+therefore before any MAC, scan or interface. That is the same wall the donor's
+README records (PCIe/SMMU/MHI/QMI start, then an RDDM crash), so the next
+steps are the firmware's own inputs, not the host sequence.
+
+Four board facts cost a boot each and are the shape of the integration:
+
+- **`cfg80211_init` needs a control transport, not a client.** Without
+  `nw_wifi_control_transport_set()`, `nl80211_init()` returns `-EBUSY`
+  (`nw_wifi_control_bind` answers NOT_READY) and `nw_wifi_start` fails at
+  stage 0. The board installs a send-and-drop transport before starting.
+- **The driver's register window is at `BAR0 + 0x80000`.** With the W4 map of
+  0x4000 the probe reads TCSR (0x224) and then never returns: the next access
+  is `TCSR_SOC_HW_SUB_VER` (`0x1910010`), which goes through the window
+  selector at `0x310c` and the window at `0x80000`. The BAR is mapped 1 MiB,
+  from `kernel_map` (`ml_io_map_unmappable`), not the shared 8 MiB IO submap
+  (a 1 MiB window does not fit there, and raising `IO_MAP_SIZE` panics in
+  `kmem_alloc` at `io_map_init`).
+- **`dma_alloc_coherent` memory must really be coherent.** MHI copies the
+  firmware into the buffer and never calls `dma_sync`, so a cached arena makes
+  the device read stale DRAM: with `kmem_alloc` memory the BHI doorbell
+  timed out (`ret: -110`) and nothing else happened. The arena is now
+  physically contiguous (`kmem_alloc_contig`, 32/16/8 MiB) with a
+  **Normal non-cacheable** alias (`VM_WIMG_WCOMB`) — `VM_WIMG_IO` is wrong
+  here: the driver `memset`s these buffers and a `dc zva` on Device memory
+  wedges the thread inside `mhi_init_dev_ctxt`.
+- **`amss20.bin` is the image that boots, and MHI's EE can lag its own event.**
+  `amss.bin` (5,470,128 B) starts BHIe and never reaches mission mode; the
+  stock `amss20.bin` (5,296,128 B) reaches `EE MISSION MODE`. Even then
+  `MHISTATUS` keeps reading EE=1 (SBL) while the BHI `EXECENV` register reads
+  2 (AMSS), so stock MHI reads SBL in `mhi_pm_mission_mode_transition`, aborts
+  with `-EIO`, and never creates the AMSS channels. The EE event is the
+  device's own statement: it is recorded in the EE handler and the transition
+  uses it when the register disagrees (`mhi: mission by event`). With that,
+  the IPCR channels appear and QRTR probes and exchanges packets.
+
+The module's own model is the mirror image of the sheng reference
+(`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
+and `nw_wifi_irq_mode(0)` makes the shim raise every registered line once a
+millisecond, so no GIC attach is needed to reach the firmware. The host-side
+instrumentation used on the way (`ath11k: step ...`, `mhi: ...`, `qrtr: ...`,
+`qmi: event ...`) is a local edit of the donor tree, not part of this
+repository.
 
 ## What is next
 
