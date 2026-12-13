@@ -10,7 +10,17 @@ are fitted to the free-running panel with a two-deep queue (see "The cadence"
 below).
 The other ios-sweet ports render through
 **Mesa/freedreno OpenGL ES behind CoreAnimation's OpenGL ES renderer**; none of
-them has Metal. That is the path this port follows.
+them has Metal. This port's own UI composes through
+AdrenoMetal/metal2vulkan/Turnip on the same Adreno (`docs/UI_PERFORMANCE.md`).
+
+The renderer's class is why Apple's assumptions survive here. The Adreno 730 is
+tile-based deferred with on-chip GMEM, the same model as Apple's GPU, so the
+small programmable-blend passes and in-tile reads CoreAnimation emits are cheap
+by construction and need no fragment-shader-interlock emulation. The cost that
+does transfer is the pass count: the lock screen's 14 full-screen passes and
+their ~0.35 ms each are measured in `docs/UI_PERFORMANCE.md`, and the lever is
+fewer passes (metal2vulkan's `m2v-pass-fusion`), not a command-buffer planner
+built for an immediate-mode GPU without tile memory.
 
 ## Reference stack
 
