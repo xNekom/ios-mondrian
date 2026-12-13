@@ -2,7 +2,7 @@ diff --git a/bsd/dev/mondrian_wifi_abi.h b/bsd/dev/mondrian_wifi_abi.h
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_abi.h
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,160 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 +/*
 + * The boundary between this board and the Ath12kWifi module, copied from
@@ -69,7 +69,6 @@ new file mode 100644
 +};
 +int nw_wifi_control_transport_set(const struct nw_control_transport *transport);
 +
-+void nw_wifi_set_events(const struct nw_wifi_events *ev);
 +struct nw_bss_info {
 +	uint8_t bssid[6];
 +	uint8_t ssid_len;
@@ -136,6 +135,20 @@ new file mode 100644
 +#define NW_CONTROL_ATTR_ETHERTYPE 40
 +struct nw_wifi_status { uint32_t state; int32_t result; uint8_t bssid[6]; uint8_t ssid_len; uint8_t ssid[32]; uint32_t freq_mhz; int8_t signal_dbm; uint8_t mac[6]; uint32_t channels, tx_rate_100kbps; };
 +void nw_wifi_status_get(struct nw_wifi_status *st);
++typedef int (*nw_packet_reader)(void *context, size_t offset, void *destination, size_t length);
++struct nw_wifi_events {
++	void (*scan_done)(void);
++	void (*connect_done)(int result);
++	void (*link_lost)(int reason);
++	void (*rx)(const uint8_t *eth, size_t len);
++	void (*rx_flush)(void);
++	void (*rx_packet)(void *context, size_t length, nw_packet_reader reader);
++	void (*link_update)(const struct nw_wifi_status *status);
++};
++void nw_wifi_set_events(const struct nw_wifi_events *ev);
++int nw_wifi_tx(const uint8_t *eth, size_t len);
++int nw_wifi_tx_packet(void *context, size_t length, nw_packet_reader reader, void (*release)(void *));
++#define NW_RES_OK 0
 +int nw_control_put_u32(struct nw_control_builder *builder,
 +    unsigned attribute, uint32_t value);
 +int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b);
@@ -154,7 +167,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,1612 @@
+@@ -0,0 +1,1833 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -190,6 +203,19 @@ new file mode 100644
 +#include "mondrian_wifi_abi.h"
 +
 +#if defined(MONDRIAN)
++#include <sys/kpi_mbuf.h>
++#include <sys/sockio.h>
++#include <net/if.h>
++#include <net/if_types.h>
++#include <net/ethernet.h>
++#include <net/if_ether.h>
++#include <net/ether_if_module.h>
++#include <net/kpi_interface.h>
++#include <net/kpi_protocol.h>
++#include <net/if_media.h>
++#include <net/dlil.h>
++#include <net/bpf.h>
++#include <sys/kern_event.h>
 +
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
@@ -1227,6 +1253,205 @@ new file mode 100644
 +	return rr;
 +}
 +
++
++/* ---- en0: the station data plane (donor events + XNU ifnet) ---- */
++
++static ifnet_t wifi_ifp;
++static volatile int wifi_link_up;
++static unsigned wifi_rx_frames, wifi_rx_drops, wifi_tx_frames;
++
++static int
++wifi_tx_read(void *context, size_t offset, void *destination, size_t length)
++{
++
++	return mbuf_copydata((mbuf_t)context, (unsigned int)offset,
++	    (unsigned int)length, destination);
++}
++
++static void
++wifi_tx_release(void *context)
++{
++
++	mbuf_freem((mbuf_t)context);
++}
++
++static errno_t
++wifi_if_output(ifnet_t ifp, mbuf_t m)
++{
++	size_t len = mbuf_pkthdr_len(m);
++
++	if (nw_wifi_tx_packet(m, len, wifi_tx_read, wifi_tx_release) == 0) {
++		wifi_tx_frames++;
++		ifnet_stat_increment_out(ifp, 1, len, 0);
++	} else {
++		mbuf_freem(m);
++		ifnet_stat_increment_out(ifp, 0, 0, 1);
++	}
++	return 0;
++}
++
++static errno_t
++wifi_if_ioctl(ifnet_t ifp, unsigned long cmd, void *data)
++{
++
++	switch (cmd) {
++	case SIOCGIFMEDIA32:
++	case SIOCGIFMEDIA64: {
++		struct ifmediareq *ifmr = (struct ifmediareq *)data;
++		user_addr_t list = (cmd == SIOCGIFMEDIA64) ?
++		    ((struct ifmediareq64 *)ifmr)->ifmu_ulist :
++		    CAST_USER_ADDR_T(((struct ifmediareq32 *)ifmr)->ifmu_ulist);
++		int media = IFM_IEEE80211 | IFM_AUTO;
++
++		ifmr->ifm_current = media;
++		ifmr->ifm_active = media;
++		ifmr->ifm_mask = 0;
++		ifmr->ifm_status = IFM_AVALID | (wifi_link_up ? IFM_ACTIVE : 0);
++		if (list != USER_ADDR_NULL && ifmr->ifm_count > 0) {
++			ifmr->ifm_count = 1;
++			return copyout(&media, list, sizeof(media));
++		}
++		ifmr->ifm_count = 1;
++		(void)ifp;
++		return 0;
++	}
++	case SIOCSIFADDR:
++	case SIOCAIFADDR:
++		ifnet_set_flags(ifp, IFF_UP, IFF_UP);
++		return 0;
++	case SIOCSIFFLAGS:
++	case SIOCADDMULTI:
++	case SIOCDELMULTI:
++		return 0;
++	default:
++		return EOPNOTSUPP;
++	}
++}
++
++static void
++wifi_if_detach(ifnet_t ifp __unused)
++{
++
++	wifi_ifp = NULL;
++}
++
++static void
++wifi_rx(const uint8_t *eth, size_t len)
++{
++	mbuf_t m = NULL;
++
++	if (wifi_ifp == NULL || len < ETHER_HDR_LEN || len > ETHER_MAX_LEN) {
++		wifi_rx_drops++;
++		return;
++	}
++	if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) == 0 &&
++	    mbuf_mclget(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) == 0 &&
++	    (mbuf_flags(m) & MBUF_EXT) && mbuf_maxlen(m) >= len) {
++		struct ifnet_stat_increment_param stats = {};
++
++		memcpy(mbuf_data(m), eth, len);
++		mbuf_setlen(m, len);
++		mbuf_pkthdr_setlen(m, len);
++		mbuf_pkthdr_setrcvif(m, wifi_ifp);
++		mbuf_pkthdr_setheader(m, mbuf_data(m));
++		mbuf_pkthdr_adjustlen(m, -ETHER_HDR_LEN);
++		(void)mbuf_setdata(m, (char *)mbuf_data(m) + ETHER_HDR_LEN,
++		    mbuf_len(m) - ETHER_HDR_LEN);
++		stats.packets_in = 1;
++		stats.bytes_in = len;
++		wifi_rx_frames++;
++		ifnet_input(wifi_ifp, m, &stats);
++	} else {
++		wifi_rx_drops++;
++		if (m != NULL)
++			mbuf_freem(m);
++	}
++}
++
++static void
++wifi_connect_done(int result)
++{
++
++	BUNDLE_LOG("wifi connect_done result=%d", result);
++	if (wifi_ifp != NULL && result == NW_RES_OK) {
++		wifi_link_up = 1;
++		ifnet_set_flags(wifi_ifp, IFF_RUNNING, IFF_RUNNING);
++		dlil_post_msg(wifi_ifp, KEV_DL_SUBCLASS, KEV_DL_LINK_ON, NULL, 0,
++		    FALSE);
++	}
++}
++
++static void
++wifi_link_lost(int reason)
++{
++
++	BUNDLE_LOG("wifi link_lost reason=%d", reason);
++	if (wifi_ifp != NULL) {
++		wifi_link_up = 0;
++		ifnet_set_flags(wifi_ifp, 0, IFF_RUNNING);
++		dlil_post_msg(wifi_ifp, KEV_DL_SUBCLASS, KEV_DL_LINK_OFF, NULL, 0,
++		    FALSE);
++	}
++}
++
++static const struct nw_wifi_events wifi_events = {
++	.connect_done = wifi_connect_done,
++	.link_lost = wifi_link_lost,
++	.rx = wifi_rx,
++};
++
++static void
++wifi_if_create(const uint8_t mac[6])
++{
++	struct ifnet_init_eparams init;
++
++	if (wifi_ifp != NULL)
++		return;
++	bzero(&init, sizeof(init));
++	init.ver = IFNET_INIT_CURRENT_VERSION;
++	init.len = sizeof(init);
++	init.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO;
++	init.uniqueid = "mondrian-wifi-en0";
++	init.uniqueid_len = sizeof("mondrian-wifi-en0") - 1;
++	init.name = "en";
++	init.unit = 0;
++	init.family = IFNET_FAMILY_ETHERNET;
++	init.subfamily = IFNET_SUBFAMILY_WIFI;
++	init.type = IFT_ETHER;
++	init.output = wifi_if_output;
++	init.demux = ether_demux;
++	init.add_proto = ether_add_proto;
++	init.del_proto = ether_del_proto;
++	init.check_multi = ether_check_multi;
++	init.framer = ether_frameout;
++	init.ioctl = wifi_if_ioctl;
++	init.detach = wifi_if_detach;
++	init.broadcast_addr = etherbroadcastaddr;
++	init.broadcast_len = ETHER_ADDR_LEN;
++	if (ifnet_allocate_extended(&init, &wifi_ifp) != 0) {
++		BUNDLE_LOG("wifi en0 ifnet_allocate failed");
++		wifi_ifp = NULL;
++		return;
++	}
++	ifnet_set_addrlen(wifi_ifp, ETHER_ADDR_LEN);
++	ifnet_set_hdrlen(wifi_ifp, ETHER_HDR_LEN);
++	ifnet_set_mtu(wifi_ifp, 1500);
++	ifnet_set_baudrate(wifi_ifp, 54000000);
++	ifnet_set_flags(wifi_ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST,
++	    0xffff);
++	(void)ifnet_set_eflags(wifi_ifp, IFEF_ENQUEUE_MULTI, 0xffff);
++	if (ifnet_attach(wifi_ifp, NULL) != 0) {
++		BUNDLE_LOG("wifi en0 ifnet_attach failed");
++		wifi_ifp = NULL;
++		return;
++	}
++	ifnet_set_lladdr(wifi_ifp, mac, ETHER_ADDR_LEN);
++	(void)bpf_attach(wifi_ifp, DLT_EN10MB, ETHER_HDR_LEN, NULL, NULL);
++	ifnet_set_flags(wifi_ifp, IFF_UP, IFF_UP);
++	BUNDLE_LOG("wifi en0 attached mac=%02x:%02x:%02x:%02x:%02x:%02x",
++	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
++}
++
 +static void
 +bundle_status(unsigned long n)
 +{
@@ -1277,6 +1502,7 @@ new file mode 100644
 +	board.msi_cap = bundle_msi_cap;
 +	r = nw_wifi_control_transport_set(&bundle_control);
 +	BUNDLE_LOG("control transport=%d", r);
++	nw_wifi_set_events(&wifi_events);
 +	BUNDLE_LOG("starting the ath11k module");
 +	r = nw_wifi_start(&bundle_platform, &board);
 +	BUNDLE_LOG("nw_wifi_start=%d stage=%u err=%d", r, nw_wifi_stats.stage,
@@ -1327,6 +1553,14 @@ new file mode 100644
 +		for (n = 0;; n++) {
 +			int busy = nw_wifi_step();
 +
++			if (wifi_ifp == NULL && nw_wifi_stats.stage >= 4) {
++				struct nw_wifi_status wst;
++
++				nw_wifi_status_get(&wst);
++				if (wst.mac[0] | wst.mac[1] | wst.mac[2] | wst.mac[3] |
++				    wst.mac[4] | wst.mac[5])
++					wifi_if_create(wst.mac);
++			}
 +			if (want_scan && !scan_started &&
 +			    nw_wifi_stats.stage >= 4) {
 +				int ar = nw_wifi_control_attach(&ctrl_sess);
