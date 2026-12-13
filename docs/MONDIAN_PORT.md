@@ -42,6 +42,8 @@ needs, and where the numbers come from. The boot history and the traps are in
 | `xnu/patches-mondrian/0056`–`0062` | page-size work (commpage, zone map VA, bootstrap VA, no physical timer, framebuffer alias) and the first UFS root device (`0059`); `0058` is gone with the 4 KiB software page size |
 | `xnu/patches-mondrian/0063`–`0082`, `0086` | the boot diagnostics and the UFS 3.1 root device |
 | `xnu/patches-mondrian/0083`–`0085`, `0087`–`0088` | panel memory reservation, framebuffer presentation, GIC remap after the VM, VFS_ROOT errno |
+| `xnu/patches-mondrian/0089`–`0615` | the hardware bring-up and the drivers: the UFS root and its wake, display/DPU and the panel console, touch, buttons/battery/thermal, the USB gadget and its ring commands, the GPU (GMU, CP, 2D, GLES) with the `MondrianGPU` user client, audio (ADSP, TDM, AW88261), haptics, Bluetooth, and the ath11k Wi-Fi integration (`0615`). The per-range table is `xnu/patches-mondrian/README.md` |
+| `tools/wifi/` | the ath11k module: pinned Linux v7.0.14 ath11k/mac80211/cfg80211/MHI/QMI, the `lx_*` shim and native glue, and the archive the kernel links whole (`-force_load`) |
 | `tools/apply-series.py`, `tools/check-patches.sh` | apply a series to a fresh xnu tree in seconds and report what does not apply |
 | `tools/port-series.py` | ports a patch of the sweet series, renaming the board identifiers, and lists the hardware patches it skips |
 
@@ -332,11 +334,15 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    The real `ath11k` module is linked into the kernel and runs
    (`docs/MONDIAN_WIRELESS.md`, measured 2026-12-13): the probe completes, MHI
    loads `amss20.bin` over BHI/BHIe, the device reports `EE MISSION MODE`,
-   MHI reaches M0, the `IPCR` channels exist and QRTR exchanges packets — then
-   the firmware enters RDDM before the QMI server-arrive event, which is the
-   same wall the donor records. The next work is the firmware's own inputs
-   (RDDM reason, board data, `m3.bin`) and the QRTR control parsing, not the
-   host sequencing. The vendor configuration the port must satisfy is
+   MHI reaches M0, the `IPCR` channels exist and QRTR exchanges packets. The
+   QMI chain is traced to the callback: `NEW_SERVER` is parsed (cmd 4),
+   `ath11k_qmi_ops_new_server` runs and connects to `7:1`, and the firmware's
+   three data packets are read. What does not run is
+   `ath11k_qmi_driver_event_work`, so `ath11k_qmi_driver_event_post`'s
+   `queue_work()` on `qmi->event_wq` is the remaining gap; until it runs the
+   WLFW host-cap, `m3.bin` and board-data exchange never starts and the
+   firmware falls to RDDM. The next work is that event workqueue, then the
+   board data and `m3.bin`. The vendor configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
     (`docs/MONDIAN_REFERENCE.md`).
