@@ -86,7 +86,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,554 @@
+@@ -0,0 +1,559 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -127,8 +127,9 @@ new file mode 100644
 +extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 +extern int mondrian_root_read(const char *path, void *data, unsigned len,
 +    off_t off);
-+extern int mondrian_wifi_smmu_arena(vm_offset_t va, vm_size_t bytes,
++extern int mondrian_wifi_smmu_arena(uint64_t pa, vm_size_t bytes,
 +    uint64_t iova);
++extern uint64_t mondrian_wifi_arena_pa(void);
 +/* W1/W4 already mapped these; mapping a page twice hangs the worker. */
 +extern vm_offset_t mondrian_wifi_bar_window(void);
 +extern vm_offset_t mondrian_wifi_cfg_window(void);
@@ -146,6 +147,7 @@ new file mode 100644
 +static vm_offset_t bundle_arena;
 +static vm_size_t bundle_arena_bytes;
 +static uint32_t bundle_arena_used;
++static uint64_t bundle_arena_pa;
 +static vm_offset_t bundle_cfg;
 +static vm_offset_t bundle_bar;
 +static uint16_t bundle_msi_cap, bundle_pcie_cap;
@@ -200,6 +202,7 @@ new file mode 100644
 +	uint64_t *header;
 +	kern_return_t kr;
 +
++	BUNDLE_LOG("alloc n=0x%lx", (unsigned long)n);
 +	if (n == 0) {
 +		return NULL;
 +	}
@@ -231,6 +234,7 @@ new file mode 100644
 +{
 +	uint32_t need;
 +
++	BUNDLE_LOG("dma_alloc n=0x%lx", (unsigned long)n);
 +	if (bundle_arena == 0 || bus == NULL || n == 0) {
 +		return NULL;
 +	}
@@ -548,6 +552,7 @@ new file mode 100644
 +	    bundle_msi_cap, bundle_pcie_cap);
 +
 +	bundle_arena = mondrian_wifi_arena_window(&bundle_arena_bytes);
++	bundle_arena_pa = mondrian_wifi_arena_pa();
 +	if (bundle_arena == 0 || bundle_arena_bytes == 0) {
 +		BUNDLE_LOG("no DMA arena");
 +		return -1;
@@ -555,7 +560,7 @@ new file mode 100644
 +	BUNDLE_LOG("endpoint %04x:%04x pmcap=%x msi=%x pcie=%x arena=0x%lx",
 +	    id & 0xffff, bundle_device_id, bundle_find_cap(0x01),
 +	    bundle_msi_cap, bundle_pcie_cap, (unsigned long)bundle_arena_bytes);
-+	if (mondrian_wifi_smmu_arena(bundle_arena, bundle_arena_bytes,
++	if (mondrian_wifi_smmu_arena(bundle_arena_pa, bundle_arena_bytes,
 +	    BUNDLE_IOVA) != 0) {
 +		BUNDLE_LOG("SMMU arena mapping failed");
 +		return -1;
@@ -644,7 +649,7 @@ new file mode 100644
 diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
 --- a/bsd/dev/mondrian_wifi.c
 +++ b/bsd/dev/mondrian_wifi.c
-@@ -78,6 +78,7 @@
+@@ -78,11 +78,14 @@
  #include "mondrian_gpu_api.h"
  
  void mondrian_wifi_start(void);
@@ -652,7 +657,14 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  
  #if defined(MONDRIAN)
  
-@@ -122,7 +123,14 @@
+ /* osfmk/arm/machine_routines.h is not exported to the BSD layer. */
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr,
++    vm_size_t size, unsigned int flags);
+ extern void mondrian_log_flush_now(void);
+ /* Present in the kernel, but not declared by the BSD-visible pmap header. */
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+@@ -122,7 +125,14 @@
  #define WIFI_BAR_BASE		0x60200000UL
  #define WIFI_BAR_END		0x63ffffffUL
  #define WIFI_BAR_SIZE		0x04000000UL
@@ -668,7 +680,7 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  
  /* /soc/qcom,gdsc@17b004 and its qcom,collapse-vote phandle. */
  #define WIFI_GCC_PA		0x01000000UL
-@@ -2368,6 +2376,56 @@
+@@ -2368,6 +2378,97 @@
      return mondrian_wifi_load_amss();
  }
  
@@ -694,26 +706,60 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
 + * of the boot continued). The worker maps these pages into the SMMU once
 + * the link is up and carves every MHI ring and buffer out of them.
 + */
++/* Physical base of the DMA arena; the CPU uses its uncached alias. */
++static uint64_t wifi_arena_pa;
++
 +vm_offset_t
 +mondrian_wifi_arena_window(vm_size_t *bytes)
 +{
 +	static vm_offset_t arena;
 +	static vm_size_t arena_bytes;
-+	vm_size_t size;
 +
 +	if (arena == 0 && arena_bytes == 0) {
++		vm_offset_t raw = 0;
++		vm_size_t size;
++
 +		for (size = 32UL * 1024 * 1024; size >= 8UL * 1024 * 1024;
 +		    size >>= 1) {
-+			if (kmem_alloc(kernel_map, &arena, size,
-+			    KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) ==
-+			    KERN_SUCCESS) {
-+				arena_bytes = size;
-+				break;
++			ppnum_t pn;
++
++			if (kmem_alloc_contig(kernel_map, &raw, size,
++			    0x3fff, 0, 3, KMA_DATA | KMA_ZERO | KMA_PERMANENT,
++			    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++				raw = 0;
++				continue;
 +			}
-+			arena = 0;
++			pn = pmap_find_phys(kernel_pmap, (addr64_t)raw);
++			if (pn == 0) {
++				kmem_free(kernel_map, raw, size);
++				raw = 0;
++				continue;
++			}
++			wifi_arena_pa = ptoa_64(pn);
++			/*
++			 * dma_alloc_coherent semantics: the endpoint reads what
++			 * the CPU wrote without a sync, so the only mapping the
++			 * board uses is uncached. The cached kmem range stays
++			 * owned (and untouched) so the pages are not freed.
++			 */
++			/*
++			 * Normal non-cacheable, not Device: the driver memsets
++			 * these buffers and a dc zva on Device memory faults.
++			 */
++			arena = ml_io_map_unmappable(wifi_arena_pa, size,
++			    VM_WIMG_WCOMB);
++			if (arena == 0) {
++				kmem_free(kernel_map, raw, size);
++				raw = 0;
++				continue;
++			}
++			arena_bytes = size;
++			break;
 +		}
-+		wifi_log("W18 arena va=0x%lx bytes=0x%lx",
-+		    (unsigned long)arena, (unsigned long)arena_bytes);
++		wifi_log("W18 arena va=0x%lx pa=0x%llx bytes=0x%lx",
++		    (unsigned long)arena,
++		    (unsigned long long)wifi_arena_pa,
++		    (unsigned long)arena_bytes);
 +		mondrian_log_flush_now();
 +	}
 +	if (bytes != NULL) {
@@ -722,10 +768,34 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
 +	return arena;
 +}
 +
++uint64_t
++mondrian_wifi_arena_pa(void)
++{
++
++	return wifi_arena_pa;
++}
++
  int
  mondrian_wifi_stat(void)
  {
-@@ -2642,6 +2700,7 @@
+@@ -2634,7 +2735,15 @@
+ 	 * and `early GCC` when it mapped them after the probe block).
+ 	 */
+ 	mondrian_wifi_premap_pins();
+-	(void)wifi_map_once(&wifi_bar, WIFI_BAR_BASE, WIFI_BAR_MAP);
++	/*
++	 * kernel_map, not the shared io submap: a 1 MiB device window does not
++	 * fit beside the GPU/touch/audio/USB ones, and raising IO_MAP_SIZE
++	 * breaks the pseudo-VM range layout (measured 2026-12-13).
++	 */
++	if (wifi_bar == 0) {
++		wifi_bar = ml_io_map_unmappable(WIFI_BAR_BASE, WIFI_BAR_MAP,
++		    VM_WIMG_IO);
++	}
+ 	(void)wifi_map_once(&wifi_parf, WIFI_PARF_PA, WIFI_PARF_SIZE);
+ 	(void)wifi_map_once(&wifi_phy, WIFI_PHY_PA, WIFI_PHY_SIZE);
+ 	(void)wifi_map_once(&wifi_dbi, WIFI_DBI_PA, WIFI_DBI_SIZE);
+@@ -2642,6 +2751,7 @@
  	(void)wifi_map_once(&wifi_iatu, WIFI_IATU_PA, WIFI_IATU_SIZE);
  	(void)wifi_map_once(&wifi_cfg, WIFI_CFG_PA, WIFI_CFG_SIZE);
  	mondrian_wifi_smmu_premap();
@@ -733,7 +803,7 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  	WIFI_STAGE(1);
  	wifi_log("W4 premap bar va=0x%lx cfg=0x%lx dbi=0x%lx iatu=0x%lx"
  	    " parf=0x%lx phy=0x%lx",
-@@ -2665,6 +2724,23 @@
+@@ -2665,6 +2775,23 @@
  
  	WIFI_STAGE(2);
  	ok = wifi_cold_link() == 0;
@@ -760,26 +830,26 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
 diff --git a/bsd/dev/mondrian_wifi_smmu.c b/bsd/dev/mondrian_wifi_smmu.c
 --- a/bsd/dev/mondrian_wifi_smmu.c
 +++ b/bsd/dev/mondrian_wifi_smmu.c
-@@ -1028,6 +1028,72 @@
+@@ -1028,6 +1028,65 @@
      return result;
  }
  
 +/*
-+ * W18: the ath11k module's DMA window. One wired kernel range, mapped page by
-+ * page at a fixed IOVA and served to the driver as a bump arena. The walk is
-+ * the same one W6 uses for the firmware image; the difference is that it is
-+ * sized for the rings and buffers MHI allocates (up to 32 MiB) and that its
-+ * tables are rebuilt for the whole window in one pass.
++ * W18: the ath11k module's DMA window. Physically contiguous memory, mapped
++ * page by page at a fixed IOVA and served to the driver as a bump arena. The
++ * endpoint is handed IOVAs; the CPU gets an uncached alias of the same
++ * physical bytes (dma_alloc_coherent has to be coherent: MHI copies the
++ * firmware into it and never syncs).
 + */
 +int
-+mondrian_wifi_smmu_arena(vm_offset_t va, vm_size_t bytes, uint64_t iova)
++mondrian_wifi_smmu_arena(uint64_t pa, vm_size_t bytes, uint64_t iova)
 +{
 +    struct w2_mem tables;
 +    uint64_t *root, *l2;
 +    unsigned windows, w, i1;
 +    vm_size_t page;
 +
-+    if (w2.smmu == 0 || w2.cb == 0 || w2.bank == 0 || va == 0 ||
++    if (w2.smmu == 0 || w2.cb == 0 || w2.bank == 0 || pa == 0 ||
 +        bytes == 0 || (iova & 0x1fffffULL) != 0 ||
 +        (bytes & 0x1fffff) != 0) {
 +        return -1;
@@ -807,15 +877,8 @@ diff --git a/bsd/dev/mondrian_wifi_smmu.c b/bsd/dev/mondrian_wifi_smmu.c
 +
 +        l2[i2] = (tables.pa + 0x2000 + (uint64_t)w * 0x1000) | 3u;
 +        for (page = 0; page < 0x200000; page += 0x1000) {
-+            ppnum_t pn = pmap_find_phys(kernel_pmap,
-+                (addr64_t)(va + (vm_size_t)w * 0x200000 + page));
-+
-+            if (pn == 0) {
-+                w2_log("arena page missing va=0x%lx",
-+                    (unsigned long)(va + (vm_size_t)w * 0x200000 + page));
-+                return -1;
-+            }
-+            l3[page >> 12] = ptoa_64(pn) | W2_PTE_ATTR;
++            l3[page >> 12] = (pa + (uint64_t)w * 0x200000ULL + page) |
++                W2_PTE_ATTR;
 +        }
 +    }
 +    w2_flush_pa(tables.pa, tables.bytes);
@@ -824,8 +887,8 @@ diff --git a/bsd/dev/mondrian_wifi_smmu.c b/bsd/dev/mondrian_wifi_smmu.c
 +    if (w2_program_context() || w2_attach_sid() || w2_attach_sid2()) {
 +        return -1;
 +    }
-+    w2_log("W18 arena va=0x%lx bytes=0x%lx iova=0x%llx windows=%u",
-+        (unsigned long)va, (unsigned long)bytes,
++    w2_log("W18 arena pa=0x%llx bytes=0x%lx iova=0x%llx windows=%u",
++        (unsigned long long)pa, (unsigned long)bytes,
 +        (unsigned long long)iova, windows);
 +    return 0;
 +}
@@ -863,17 +926,3 @@ diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
  # LDFLAGS_KERNEL_SDK	= -L$(SDKROOT)/usr/local/lib/kernel -lfirehose_kernel
  LDFLAGS_KERNEL_SDK	= -L$(SDKROOT)/usr/local/lib/kernel -L$(SDKROOT)/usr/local/lib/kernel/platform
  
-diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
---- a/osfmk/arm/io_map.c
-+++ b/osfmk/arm/io_map.c
-@@ -62,7 +62,9 @@
- 
- extern vm_offset_t virtual_space_start;     /* Next available kernel VA */
- 
--#define IO_MAP_SIZE            (8ul << 20)
-+/* Wi-Fi maps 1 MiB of BAR0 (the driver's window is at 0x80000); the GPU,
-+ * touch, audio and USB windows share this submap. */
-+#define IO_MAP_SIZE            (16ul << 20)
- 
- __startup_data static struct mach_vm_range io_range;
- static SECURITY_READ_ONLY_LATE(vm_map_t) io_submap;
