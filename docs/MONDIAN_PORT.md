@@ -739,3 +739,9 @@ Sources for the numbers above:
 
 Other ports, what each solves and its licence are in `docs/REFERENCE_PORTS.md`;
 the WiFi/Bluetooth hardware and what iOS expects are in `docs/MONDIAN_WIRELESS.md`.
+
+The Wi-Fi module's own provenance: `UniXNU/Ath12kWifi` carries the pinned Linux
+ath11k/mac80211/cfg80211/MHI/QMI sources and the `lx_*`/`nw_*` boundary the
+kernel side implements (`0615`, `tools/wifi/`), and `UniXNU-sheng`'s
+`package/WifiProbe.cpp` is the reference board implementation the callbacks
+follow (PCIe, MSI, DMA, firmware).
