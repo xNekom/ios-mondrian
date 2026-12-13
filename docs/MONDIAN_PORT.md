@@ -707,6 +707,8 @@ ones:
 | `launchd_unsecure_cache=1` | launchd accepts its job cache without AMFI |
 | `wdt=-1 wdt_test=no_user_checkin` | no hardware watchdog, no userspace watchdog check-in |
 | `mondrianfb_noconsole=1` | stop drawing kernel text over the GUI (panics are still drawn); the frame tick is a compile-time 120 Hz (`MONDRIAN_FB_REFRESH_HZ`), not a boot argument |
+| `mondrianwifi=1` | run the W1 worker: PCIe0 rails, clocks, PHY and link, the BAR and SMMU windows, and the BHI/MHI probe. Without it no Wi-Fi hardware is touched (`docs/MONDIAN_WIRELESS.md`) |
+| `mondrianwifistack=1` | hand the live link to the ath11k module (`0615`) instead of the hand-rolled W6 loader; the module's own `MONDRIAN WIFI` lines carry its progress and `wifistat` reads the BHI/MHI registers |
 | `mondrian_gpu_hook=1` | bit 2 of `mondrian_ui_hook` hands `backboardd` `/private/var/vm/mondrian-inject.dylib` instead of the hook, the only configuration in which CoreAnimation can pick its GLES renderer (`0344`); without the blob backboardd is left alone |
 | `glblob=1` | write the kernel's embedded GL, injector and UI-hook dylibs into `/private/var/vm` at mount; `kern_exec` prefers them, so a userland change needs one kernel build, not a userdata flash |
 | `mondrianunlock=1` | the hook unlocks the lock screen and re-requests it every minute |
