@@ -2,7 +2,7 @@ diff --git a/bsd/dev/mondrian_wifi_abi.h b/bsd/dev/mondrian_wifi_abi.h
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_abi.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,116 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 +/*
 + * The boundary between this board and the Ath12kWifi module, copied from
@@ -70,6 +70,43 @@ new file mode 100644
 +int nw_wifi_control_transport_set(const struct nw_control_transport *transport);
 +
 +void nw_wifi_set_events(const struct nw_wifi_events *ev);
++struct nw_bss_info {
++	uint8_t bssid[6];
++	uint8_t ssid_len;
++	uint8_t ssid[32];
++	uint32_t freq_mhz;
++	int8_t signal_dbm;
++	uint16_t caps, beacon_int;
++	uint32_t age_ms;
++	uint16_t ie_len;
++	uint8_t ie[384];
++};
++int nw_wifi_scan(const uint8_t *ssid, size_t len);
++int nw_wifi_bss_count(void);
++int nw_wifi_bss_get(int i, struct nw_bss_info *out);
++/* Native control endpoint (from Ath12kWifi include/nw_control.h and
++ * nw_control_endpoint.h, BSD-2-Clause-Patent). */
++#define NW_CONTROL_REQUEST 1
++#define NW_CONTROL_SCAN 2
++#define NW_CONTROL_STALE_VALUE 10
++#define NW_CONTROL_ATTR_SCAN_SSIDS 19
++#define NW_CONTROL_ATTR_SCAN_FREQUENCIES 20
++struct nw_control_builder {
++	uint8_t *bytes;
++	size_t length, capacity;
++	uint64_t attributes;
++};
++int nw_control_begin(struct nw_control_builder *builder, void *buffer,
++    size_t capacity, unsigned kind, unsigned operation,
++    uint32_t sequence, uint64_t session, uint64_t generation,
++    int status);
++int nw_control_put(struct nw_control_builder *builder,
++    unsigned attribute, const void *bytes, size_t length);
++int nw_wifi_control_attach(uint64_t *session);
++int nw_wifi_control_receive(uint64_t session, size_t length,
++    int (*reader)(void *context, void *destination, size_t length),
++    void *context);
++void nw_wifi_control_detach(uint64_t session);
 +int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b);
 +void nw_wifi_set_platform(const struct lx_platform *p);
 +int nw_wifi_step(void);
@@ -86,7 +123,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,586 @@
+@@ -0,0 +1,686 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -129,7 +166,11 @@ new file mode 100644
 +    off_t off);
 +extern int mondrian_wifi_smmu_arena(uint64_t pa, vm_size_t bytes,
 +    uint64_t iova);
++extern int mondrian_wifi_smmu_clear_fault(void);
 +extern uint64_t mondrian_wifi_arena_pa(void);
++extern int mondrian_wifi_smmu_fault(uint32_t *sctlr,
++    uint32_t *fsr, uint32_t *far, uint32_t *fsynr, uint32_t *gfsr,
++    uint32_t *s2cr, uint32_t *s2cr2);
 +/* W1/W4 already mapped these; mapping a page twice hangs the worker. */
 +extern vm_offset_t mondrian_wifi_bar_window(void);
 +extern vm_offset_t mondrian_wifi_cfg_window(void);
@@ -202,7 +243,6 @@ new file mode 100644
 +	uint64_t *header;
 +	kern_return_t kr;
 +
-+	BUNDLE_LOG("alloc n=0x%lx", (unsigned long)n);
 +	if (n == 0) {
 +		return NULL;
 +	}
@@ -234,11 +274,19 @@ new file mode 100644
 +{
 +	uint32_t need;
 +
-+	BUNDLE_LOG("dma_alloc n=0x%lx", (unsigned long)n);
 +	if (bundle_arena == 0 || bus == NULL || n == 0) {
 +		return NULL;
 +	}
 +	need = (uint32_t)((n + 0xfff) & ~(size_t)0xfff);
++	if (n >= 0x100000) {
++		uint32_t aligned = (bundle_arena_used + 0xfffff) & ~0xfffffu;
++
++		if (aligned != bundle_arena_used) {
++			BUNDLE_LOG("dma_alloc align n=0x%lx used %x -> %x",
++			    (unsigned long)n, bundle_arena_used, aligned);
++			bundle_arena_used = aligned;
++		}
++	}
 +	if (bundle_arena_used + need > bundle_arena_bytes) {
 +		BUNDLE_LOG("dma arena exhausted n=0x%lx used=0x%x of 0x%lx",
 +		    (unsigned long)n, bundle_arena_used,
@@ -567,6 +615,7 @@ new file mode 100644
 +	}
 +	BUNDLE_LOG("arena %lu bytes at iova 0x%llx",
 +	    (unsigned long)bundle_arena_bytes, BUNDLE_IOVA);
++	(void)mondrian_wifi_smmu_clear_fault();
 +
 +	/* Memory space and bus master: the endpoint must read its firmware. */
 +	(void)bundle_cfg_write(0x04, 4, 0x00000006u);
@@ -587,6 +636,14 @@ new file mode 100644
 +	return (int)env;
 +}
 +
++static int
++bundle_ctrl_reader(void *context, void *destination, size_t length)
++{
++
++	memcpy(destination, context, length);
++	return 0;
++}
++
 +static void
 +bundle_status(unsigned long n)
 +{
@@ -601,6 +658,17 @@ new file mode 100644
 +	(void)mondrian_mmio_try_rd32(bundle_bar + (bhioff & 0xffff) + 0x30,
 +	    &errcode);
 +	(void)mondrian_mmio_try_rd32(bundle_bar + 0x48, &mhistatus);
++	{
++		uint32_t sctlr = 0, fsr = 0, far = 0, fsynr = 0, gfsr = 0;
++		uint32_t s2cr = 0, s2cr2 = 0;
++
++		if (mondrian_wifi_smmu_fault(&sctlr, &fsr, &far, &fsynr,
++		    &gfsr, &s2cr, &s2cr2) == 0 &&
++		    (fsr & ~0x400u) != 0) {
++			BUNDLE_LOG("smmu fault fsr %x far %x fsynr %x gfsr %x "
++			    "s2cr %x/%x", fsr, far, fsynr, gfsr, s2cr, s2cr2);
++		}
++	}
 +	BUNDLE_LOG("step %lu stage %u err %d bhi %x/%x/%x mhi %x "
 +	    "where %llu/%llx/%llu", n, nw_wifi_stats.stage,
 +	    nw_wifi_stats.last_err, execenv, status, errcode, mhistatus,
@@ -642,12 +710,81 @@ new file mode 100644
 +	nw_wifi_irq_mode(0);
 +	{
 +		int rddm = 0;
++		int want_scan = 0;
++		int scan_started = 0;
++		int last_bss = -1;
++
++		(void)PE_parse_boot_argn("mondrianwifiscan", &want_scan,
++		    sizeof(want_scan));
 +
 +		for (n = 0;; n++) {
 +			int busy = nw_wifi_step();
 +
++			if (want_scan && !scan_started &&
++			    nw_wifi_stats.stage >= 4) {
++				uint64_t sess = 0;
++				int ar = nw_wifi_control_attach(&sess);
++
++				BUNDLE_LOG("scan attach=%d sess=%llu", ar,
++				    (unsigned long long)sess);
++				if (!ar) {
++					uint8_t *buf = bundle_alloc(8192);
++
++					BUNDLE_LOG("scan buf=%p", buf);
++					if (buf) {
++						int gen;
++
++						for (gen = 2; gen <= 4; gen++) {
++							struct nw_control_builder b;
++							int br = nw_control_begin(&b, buf, 8192,
++							    NW_CONTROL_REQUEST, NW_CONTROL_SCAN,
++							    1, sess, (uint64_t)gen, 0);
++
++							BUNDLE_LOG("scan begin gen=%d br=%d len=%zu", gen, br, b.length);
++							if (!br) {
++								int rr;
++
++								(void)nw_control_put(&b,
++								    NW_CONTROL_ATTR_SCAN_SSIDS, "", 0);
++								(void)nw_control_put(&b,
++								    NW_CONTROL_ATTR_SCAN_FREQUENCIES, "", 0);
++								rr = nw_wifi_control_receive(sess, b.length,
++								    bundle_ctrl_reader, buf);
++								BUNDLE_LOG("scan receive gen=%d=%d", gen, rr);
++								if (rr != NW_CONTROL_STALE_VALUE)
++									break;
++							}
++						}
++						bundle_free(buf);
++					}
++				}
++				scan_started = 1;
++			}
 +			if (n % 500 == 0) {
 +				bundle_status(n);
++				if (scan_started) {
++					int count = nw_wifi_bss_count();
++
++					if (count != last_bss) {
++						int i;
++
++						BUNDLE_LOG("scan bss count=%d", count);
++						for (i = 0; i < count && i < 24; i++) {
++							struct nw_bss_info info;
++
++							if (nw_wifi_bss_get(i, &info) == 0) {
++								BUNDLE_LOG("scan bss %d ssid=%.*s "
++								    "freq=%u rssi=%d mac=%02x:%02x:%02x:%02x:%02x:%02x",
++								    i, (int)info.ssid_len, info.ssid,
++								    info.freq_mhz, info.signal_dbm,
++								    info.bssid[0], info.bssid[1],
++								    info.bssid[2], info.bssid[3],
++								    info.bssid[4], info.bssid[5]);
++							}
++						}
++						last_bss = count;
++					}
++				}
 +				if (bundle_execenv() == 3) {
 +					if (++rddm >= 2) {
 +						BUNDLE_LOG("firmware in RDDM; "
@@ -676,11 +813,14 @@ new file mode 100644
 diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
 --- a/bsd/dev/mondrian_wifi.c
 +++ b/bsd/dev/mondrian_wifi.c
-@@ -78,11 +78,14 @@
+@@ -78,11 +78,17 @@
  #include "mondrian_gpu_api.h"
  
  void mondrian_wifi_start(void);
 +void mondrian_wifi_bundle_run(void);
++#if MONDRIAN_WIFI_BUNDLE
++extern volatile uint64_t nw_wifi_where[4];
++#endif
  
  #if defined(MONDRIAN)
  
@@ -691,7 +831,7 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  extern void mondrian_log_flush_now(void);
  /* Present in the kernel, but not declared by the BSD-visible pmap header. */
  extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
-@@ -122,7 +125,14 @@
+@@ -122,7 +128,14 @@
  #define WIFI_BAR_BASE		0x60200000UL
  #define WIFI_BAR_END		0x63ffffffUL
  #define WIFI_BAR_SIZE		0x04000000UL
@@ -707,7 +847,7 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  
  /* /soc/qcom,gdsc@17b004 and its qcom,collapse-vote phandle. */
  #define WIFI_GCC_PA		0x01000000UL
-@@ -2368,6 +2378,97 @@
+@@ -2368,6 +2381,97 @@
      return mondrian_wifi_load_amss();
  }
  
@@ -746,7 +886,7 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
 +		vm_offset_t raw = 0;
 +		vm_size_t size;
 +
-+		for (size = 32UL * 1024 * 1024; size >= 8UL * 1024 * 1024;
++		for (size = 128UL * 1024 * 1024; size >= 32UL * 1024 * 1024;
 +		    size >>= 1) {
 +			ppnum_t pn;
 +
@@ -805,7 +945,21 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  int
  mondrian_wifi_stat(void)
  {
-@@ -2634,7 +2735,15 @@
+@@ -2394,6 +2498,13 @@
+     wifi_log("W7 stat stage=%u sbl=0x%x mhictrl=0x%x mhistatus=0x%x "
+         "bhi_status=0x%x execenv=0x%x", wifi_stage, wifi_sbl_size, mhictrl,
+         mhistatus, status, execenv);
++#if MONDRIAN_WIFI_BUNDLE
++    wifi_log("W7 where kind=%llu fn_off=%llx depth=%llu at=%llu",
++        (unsigned long long)nw_wifi_where[0],
++        (unsigned long long)nw_wifi_where[1],
++        (unsigned long long)nw_wifi_where[2],
++        (unsigned long long)nw_wifi_where[3]);
++#endif
+     return 0;
+ }
+ 
+@@ -2634,7 +2745,15 @@
  	 * and `early GCC` when it mapped them after the probe block).
  	 */
  	mondrian_wifi_premap_pins();
@@ -822,7 +976,7 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  	(void)wifi_map_once(&wifi_parf, WIFI_PARF_PA, WIFI_PARF_SIZE);
  	(void)wifi_map_once(&wifi_phy, WIFI_PHY_PA, WIFI_PHY_SIZE);
  	(void)wifi_map_once(&wifi_dbi, WIFI_DBI_PA, WIFI_DBI_SIZE);
-@@ -2642,6 +2751,7 @@
+@@ -2642,6 +2761,7 @@
  	(void)wifi_map_once(&wifi_iatu, WIFI_IATU_PA, WIFI_IATU_SIZE);
  	(void)wifi_map_once(&wifi_cfg, WIFI_CFG_PA, WIFI_CFG_SIZE);
  	mondrian_wifi_smmu_premap();
@@ -830,7 +984,7 @@ diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
  	WIFI_STAGE(1);
  	wifi_log("W4 premap bar va=0x%lx cfg=0x%lx dbi=0x%lx iatu=0x%lx"
  	    " parf=0x%lx phy=0x%lx",
-@@ -2665,6 +2775,23 @@
+@@ -2665,6 +2785,23 @@
  
  	WIFI_STAGE(2);
  	ok = wifi_cold_link() == 0;
@@ -882,7 +1036,7 @@ diff --git a/bsd/dev/mondrian_wifi_smmu.c b/bsd/dev/mondrian_wifi_smmu.c
 +        return -1;
 +    }
 +    windows = (unsigned)(bytes >> 21);
-+    if (windows == 0 || windows > 32) {
++    if (windows == 0 || windows > 64) {
 +        return -1;
 +    }
 +    i1 = (unsigned)((iova >> 30) & 3u);
