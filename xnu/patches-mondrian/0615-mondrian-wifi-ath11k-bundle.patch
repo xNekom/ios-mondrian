@@ -2,7 +2,7 @@ diff --git a/bsd/dev/mondrian_wifi_abi.h b/bsd/dev/mondrian_wifi_abi.h
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_abi.h
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,165 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 +/*
 + * The boundary between this board and the Ath12kWifi module, copied from
@@ -148,6 +148,11 @@ new file mode 100644
 +void nw_wifi_set_events(const struct nw_wifi_events *ev);
 +int nw_wifi_tx(const uint8_t *eth, size_t len);
 +int nw_wifi_tx_packet(void *context, size_t length, nw_packet_reader reader, void (*release)(void *));
++void nw_wifi_tx_reasons(char *text, int size);
++void *nw_cfg80211_primary(void);
++int dev_open(void *dev, void *extack);
++void nw_wifi_link_state(char *text, int size);
++extern unsigned int mondrian_rxstat[16];
 +#define NW_RES_OK 0
 +int nw_control_put_u32(struct nw_control_builder *builder,
 +    unsigned attribute, uint32_t value);
@@ -167,7 +172,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,1860 @@
+@@ -0,0 +1,2021 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -1257,8 +1262,13 @@ new file mode 100644
 +/* ---- en0: the station data plane (donor events + XNU ifnet) ---- */
 +
 +static ifnet_t wifi_ifp;
++static int wifi_dev_opened;
 +static volatile int wifi_link_up;
 +static unsigned wifi_rx_frames, wifi_rx_drops, wifi_tx_frames;
++static unsigned dhcp_rx_logged;
++static int dhcp_tries;
++static uint64_t dhcp_at;
++static unsigned wifi_rx_seen;
 +
 +static int
 +wifi_tx_read(void *context, size_t offset, void *destination, size_t length)
@@ -1343,6 +1353,22 @@ new file mode 100644
 +	if (wifi_ifp == NULL || len < ETHER_HDR_LEN || len > ETHER_MAX_LEN) {
 +		wifi_rx_drops++;
 +		return;
++	}
++	if (wifi_rx_seen < 8 && len >= 14) {
++		wifi_rx_seen++;
++		BUNDLE_LOG("wifi rx frame len=%zu type=%02x%02x", len,
++		    eth[12], eth[13]);
++	}
++	if (len >= 42 && eth[12] == 0x08 && eth[13] == 0x00) {
++		unsigned sport = ((unsigned)eth[34] << 8) | eth[35];
++		unsigned dport = ((unsigned)eth[36] << 8) | eth[37];
++
++		if ((sport == 67 || dport == 67 || dport == 68) &&
++		    dhcp_rx_logged < 8) {
++			dhcp_rx_logged++;
++			BUNDLE_LOG("wifi rx dhcp len=%zu sport=%u dport=%u",
++			    len, sport, dport);
++		}
 +	}
 +	if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) == 0 &&
 +	    mbuf_mclget(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) == 0 &&
@@ -1452,6 +1478,99 @@ new file mode 100644
 +	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 +}
 +
++
++static unsigned
++wifi_ip_checksum(const uint8_t *data, size_t len)
++{
++	unsigned sum = 0;
++	size_t i;
++
++	for (i = 0; i + 1 < len; i += 2)
++		sum += ((unsigned)data[i] << 8) | data[i + 1];
++	if (len & 1)
++		sum += (unsigned)data[len - 1] << 8;
++	while (sum >> 16)
++		sum = (sum & 0xffffu) + (sum >> 16);
++	return (~sum) & 0xffffu;
++}
++
++/* One DHCPDISCOVER broadcast (Ethernet/IP/UDP/BOOTP, 300-byte BOOTP part).
++ * The reply, if the AP's DHCP server answers, arrives through wifi_rx. */
++static void
++wifi_dhcp_discover(const uint8_t mac[6])
++{
++	uint8_t frame[400];
++	size_t totlen = 14 + 20 + 8 + 300;
++	size_t i;
++	unsigned cksum;
++	int rr;
++
++	memset(frame, 0, sizeof(frame));
++	memset(frame, 0xff, 6);
++	memcpy(frame + 6, mac, 6);
++	frame[12] = 0x08; frame[13] = 0x00;
++	frame[14] = 0x45;
++	frame[16] = (uint8_t)(totlen - 14 >> 8);
++	frame[17] = (uint8_t)(totlen - 14);
++	frame[20] = 0x40;		/* DF, no fragmentation */
++	frame[22] = 64;
++	frame[23] = 17;
++	frame[26] = 0; frame[27] = 0; frame[28] = 0; frame[29] = 0;
++	frame[30] = 0xff; frame[31] = 0xff; frame[32] = 0xff; frame[33] = 0xff;
++	cksum = wifi_ip_checksum(frame + 14, 20);
++	frame[24] = (uint8_t)(cksum >> 8);
++	frame[25] = (uint8_t)cksum;
++	frame[34] = 0; frame[35] = 68;
++	frame[36] = 0; frame[37] = 67;
++	frame[38] = (uint8_t)((totlen - 34) >> 8);
++	frame[39] = (uint8_t)(totlen - 34);
++	/* BOOTP at 42: op/htype/hlen/hops, xid, secs, flags, addrs, chaddr */
++	frame[42] = 1; frame[43] = 1; frame[44] = 6;
++	frame[46] = 0x12; frame[47] = 0x34; frame[48] = 0x56; frame[49] = 0x78;
++	frame[52] = 0x80;		/* broadcast reply requested */
++	memcpy(frame + 70, mac, 6);
++	/* magic cookie + options at 42+236 = 278 */
++	frame[278] = 0x63; frame[279] = 0x82; frame[280] = 0x53; frame[281] = 0x63;
++	frame[282] = 53; frame[283] = 1; frame[284] = 1;
++	frame[285] = 61; frame[286] = 7; frame[287] = 1;
++	memcpy(frame + 288, mac, 6);
++	frame[294] = 55; frame[295] = 4;
++	frame[296] = 1; frame[297] = 3; frame[298] = 6; frame[299] = 51;
++	frame[300] = 255;
++	for (i = 292; i < totlen; i++)
++		frame[i] = 0;
++	rr = nw_wifi_tx(frame, totlen);
++	BUNDLE_LOG("dhcp discover tx rr=%d len=%zu", rr, totlen);
++}
++
++
++static void
++wifi_arp_probe(const uint8_t mac[6], const uint8_t *dst,
++    uint32_t tpa_be)
++{
++	uint8_t frame[60];
++	int rr;
++
++	memset(frame, 0, sizeof(frame));
++	if (dst != NULL)
++		memcpy(frame, dst, 6);
++	else
++		memset(frame, 0xff, 6);
++	memcpy(frame + 6, mac, 6);
++	frame[12] = 0x08; frame[13] = 0x06;
++	frame[14] = 0; frame[15] = 1;
++	frame[16] = 0x08; frame[17] = 0x00;
++	frame[18] = 6; frame[19] = 4;
++	frame[20] = 0; frame[21] = 1;
++	memcpy(frame + 22, mac, 6);
++	frame[32] = (uint8_t)(tpa_be >> 24);
++	frame[33] = (uint8_t)(tpa_be >> 16);
++	frame[34] = (uint8_t)(tpa_be >> 8);
++	frame[35] = (uint8_t)tpa_be;
++	rr = nw_wifi_tx(frame, 42);
++	BUNDLE_LOG("arp probe tx rr=%d tpa=%08x", rr, tpa_be);
++}
++
 +static void
 +bundle_status(unsigned long n)
 +{
@@ -1483,6 +1602,20 @@ new file mode 100644
 +	    (unsigned long long)nw_wifi_where[0],
 +	    (unsigned long long)nw_wifi_where[1],
 +	    (unsigned long long)nw_wifi_where[3]);
++	if ((n % 5000) == 0) {
++		char reasons[256];
++		char linkstate[128];
++
++		nw_wifi_tx_reasons(reasons, sizeof(reasons));
++		nw_wifi_link_state(linkstate, sizeof(linkstate));
++		BUNDLE_LOG("wifi link=%d tries=%d atdiff=%llu "
++		    "rxlogged=%u frames=%u rx=%u/%u tx=%u "
++		    "reasons=%s lstate='%s'", wifi_link_up, dhcp_tries,
++		    (unsigned long long)(bundle_now_ms() - dhcp_at),
++		    dhcp_rx_logged, nw_wifi_stats.frames,
++		    wifi_rx_frames, wifi_rx_drops, wifi_tx_frames,
++		    reasons, linkstate);
++	}
 +}
 +
 +void
@@ -1560,6 +1693,32 @@ new file mode 100644
 +				if (wst.mac[0] | wst.mac[1] | wst.mac[2] | wst.mac[3] |
 +				    wst.mac[4] | wst.mac[5])
 +					wifi_if_create(wst.mac);
++				if (!wifi_dev_opened) {
++					void *primary = nw_cfg80211_primary();
++
++					if (primary != NULL) {
++						int dr = dev_open(primary, NULL);
++
++						wifi_dev_opened = 1;
++						BUNDLE_LOG("wifi dev_open "
++						    "primary=%p result=%d", primary, dr);
++					}
++				}
++			}
++			if (wifi_link_up && dhcp_tries == 0 &&
++			    dhcp_rx_logged == 0) {
++				wifi_arp_probe(wpa_sta_mac, NULL, 0xc0a80101u);
++				wifi_arp_probe(wpa_sta_mac, NULL, 0xc0a80001u);
++				wifi_arp_probe(wpa_sta_mac, join_bssid, 0xc0a80101u);
++				wifi_arp_probe(wpa_sta_mac, join_bssid, 0xc0a80001u);
++			}
++			if (wifi_link_up && dhcp_tries < 5 &&
++			    dhcp_rx_logged == 0 &&
++			    (dhcp_tries == 0 ||
++			     bundle_now_ms() - dhcp_at > 4000)) {
++				dhcp_at = bundle_now_ms();
++				dhcp_tries++;
++				wifi_dhcp_discover(wpa_sta_mac);
 +			}
 +			if (want_scan && !scan_started &&
 +			    nw_wifi_stats.stage >= 4) {
@@ -1604,15 +1763,33 @@ new file mode 100644
 +			    bundle_ev_scan_done && last_bss > 0) {
 +				struct nw_bss_info best;
 +				int have = 0;
++				int pass;
 +				int i;
 +
-+				for (i = 0; i < last_bss; i++) {
-+					struct nw_bss_info info;
++				for (pass = 0; pass < 2 && !have; pass++) {
++					for (i = 0; i < last_bss; i++) {
++						struct nw_bss_info info;
++						int is_mlo = 0;
++						size_t k;
 +
-+					if (nw_wifi_bss_get(i, &info) == 0 && info.ssid_len &&
-+					    (!have || info.signal_dbm > best.signal_dbm)) {
-+						best = info;
-+						have = 1;
++						if (nw_wifi_bss_get(i, &info) != 0 ||
++						    !info.ssid_len)
++							continue;
++						for (k = 0; k + 4 < info.ssid_len; k++) {
++							if (info.ssid[k] == '-' &&
++							    info.ssid[k + 1] == 'M' &&
++							    info.ssid[k + 2] == 'L' &&
++							    info.ssid[k + 3] == 'O' &&
++							    info.ssid[k + 4] == '-')
++								is_mlo = 1;
++						}
++						if (pass == 0 && is_mlo)
++							continue;
++						if (!have ||
++						    info.signal_dbm > best.signal_dbm) {
++							best = info;
++							have = 1;
++						}
 +					}
 +				}
 +				if (have) {
@@ -1897,38 +2074,27 @@ new file mode 100644
 +									uint8_t gtk[16];
 +									unsigned gtk_idx = 0;
 +
-+									while (off + 22 <= outlen && !found) {
-+										if (plain[off] == 0 &&
-+										    plain[off + 1] == 0 &&
-+										    plain[off + 2] == 0x0f &&
-+										    plain[off + 3] == 0xac &&
-+										    plain[off + 4] == 1) {
++									while (off + 2 <= outlen) {
++										unsigned ilen = plain[off + 1];
++
++										if (plain[off] == 0xdd &&
++										    ilen >= 22 &&
++										    off + 2 + ilen <= outlen &&
++										    plain[off + 2] == 0 &&
++										    plain[off + 3] == 0x0f &&
++										    plain[off + 4] == 0xac &&
++										    plain[off + 5] == 1) {
 +											gtk_idx =
-+											    plain[off + 5] & 3;
++											    plain[off + 6] & 3;
 +											memcpy(gtk,
-+											    plain + off + 6, 16);
++											    plain + off + 8, 16);
 +											found = 1;
 +											break;
 +										}
-+										if (plain[off] == 0 &&
-+										    plain[off + 1] == 0x0f &&
-+										    plain[off + 2] == 0xac &&
-+										    plain[off + 3] == 1) {
-+											gtk_idx =
-+											    plain[off + 4] & 3;
-+											memcpy(gtk,
-+											    plain + off + 5, 16);
-+											found = 1;
++										if (ilen == 0)
 +											break;
-+										}
-+										off++;
++										off += 2 + ilen;
 +									}
-+									if (outlen >= 6)
-+										BUNDLE_LOG("wpa kde head "
-+										    "%02x %02x %02x %02x %02x %02x "
-+										    "outlen=%zu", plain[0], plain[1],
-+										    plain[2], plain[3], plain[4],
-+										    plain[5], outlen);
 +									BUNDLE_LOG("wpa gtk "
 +									    "found=%d idx=%u",
 +									    found, gtk_idx);
