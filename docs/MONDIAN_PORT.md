@@ -369,10 +369,14 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    default). A soak with no reboot held the link for about 35 minutes
    with frames moving both ways and no panic (measured 2026-12-14),
    then the firmware crashed (`MHI_CB_EE_RDDM`, hardware restart
-   requested, repeated system errors), the station deauthenticated by
-   local choice and the link did not recover on its own. What remains
-   is that crash, the rekey/toggle/sleep checks and the iOS `wifid`
-   surface. The vendor
+   requested, repeated system errors) and the station deauthenticated
+   by local choice. The board worker now rejoins on `link_lost`
+   (rescan, join and WPA cycle scheduled 8 s later, with scan/auth
+   retries; measured 2026-12-14), but the radio never finishes its
+   firmware restart after a crash: scans are accepted and never
+   complete, so the link stays down. What remains is that
+   crash/recovery below the board client, the rekey/toggle/sleep
+   checks and the iOS `wifid` surface. The vendor
    configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive

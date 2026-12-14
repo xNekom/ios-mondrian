@@ -1672,7 +1672,13 @@ error detected`), WMI commands timed out (`failed to enable dynamic
 bw`), mac80211 deauthenticated by local choice (reason 3) and the
 board stayed at `link=0` with frozen counters: the restart path does
 not bring the station back on its own. The ten-minute duration is
-met; the no-crash-loop criterion is not. The
+met; the no-crash-loop criterion is not. The board worker now
+schedules a rejoin on `link_lost` (measured 2026-12-14: reset the
+scan/join/WPA/board-DHCP state, rescan with retries, re-associate):
+the rejoin fires and scan requests are accepted, but after a crash
+the radio never finishes its firmware restart, `scan_done` never
+arrives and the link stays down. The stall is below the board
+client, in the ath11k restart path. The
 ifnet itself is published (measured 2026-12-13: DLIL logs `ifnet_attach:
 ... interface en0 ... Proceeding` and the board logs `wifi en0
 attached`): the board registers the donor events before
