@@ -172,7 +172,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,2021 @@
+@@ -0,0 +1,2246 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -220,6 +220,8 @@ new file mode 100644
 +#include <net/if_media.h>
 +#include <net/dlil.h>
 +#include <net/bpf.h>
++#include <sys/kpi_socket.h>
++#include <netinet/in.h>
 +#include <sys/kern_event.h>
 +
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
@@ -1266,6 +1268,11 @@ new file mode 100644
 +static volatile int wifi_link_up;
 +static unsigned wifi_rx_frames, wifi_rx_drops, wifi_tx_frames;
 +static unsigned dhcp_rx_logged;
++static int dhcp_state, dhcp_ack_ready, dhcp_req_ready;
++static uint8_t dhcp_ip[4], dhcp_gw[4], dhcp_mask[4], dhcp_srv[4], dhcp_dns[4];
++static uint8_t gw_mac[6];
++static int have_gw_mac;
++static int arp_sent, icmp_sent;
 +static int dhcp_tries;
 +static uint64_t dhcp_at;
 +static unsigned wifi_rx_seen;
@@ -1354,6 +1361,21 @@ new file mode 100644
 +		wifi_rx_drops++;
 +		return;
 +	}
++	if (len >= 42 && eth[12] == 0x08 && eth[13] == 0x06 &&
++	    eth[20] == 0 && eth[21] == 2 && have_gw_mac == 0 &&
++	    !memcmp(eth + 28, dhcp_gw, 4)) {
++		memcpy(gw_mac, eth + 22, 6);
++		have_gw_mac = 1;
++		BUNDLE_LOG("arp reply gw=%u.%u.%u.%u mac=%02x:%02x:%02x:%02x:%02x:%02x",
++		    dhcp_gw[0], dhcp_gw[1], dhcp_gw[2], dhcp_gw[3],
++		    gw_mac[0], gw_mac[1], gw_mac[2], gw_mac[3], gw_mac[4],
++		    gw_mac[5]);
++	}
++	if (len >= 42 && eth[12] == 0x08 && eth[13] == 0x00 &&
++	    eth[23] == 1 && eth[42] == 0) {
++		static unsigned ilog;
++		if (ilog < 8) { ilog++; BUNDLE_LOG("icmp echo reply len=%zu", len); }
++	}
 +	if (wifi_rx_seen < 8 && len >= 14) {
 +		wifi_rx_seen++;
 +		BUNDLE_LOG("wifi rx frame len=%zu type=%02x%02x", len,
@@ -1368,6 +1390,54 @@ new file mode 100644
 +			dhcp_rx_logged++;
 +			BUNDLE_LOG("wifi rx dhcp len=%zu sport=%u dport=%u",
 +			    len, sport, dport);
++		}
++		if (sport == 67 && len >= 300) {
++			const uint8_t *b = eth + 42;
++			size_t blen = len - 42;
++
++			if (b[0] == 2 && blen >= 240) {
++				int mtype = -1;
++				size_t k = 240;
++
++				memcpy(dhcp_ip, b + 16, 4);
++				while (k + 1 < blen) {
++					uint8_t tag = b[k];
++					uint8_t olen = b[k + 1];
++
++					if (tag == 255)
++						break;
++					if (tag == 0) {
++						k++;
++						continue;
++					}
++					if (k + 2 + olen > blen)
++						break;
++					if (tag == 53 && olen == 1)
++						mtype = b[k + 2];
++					else if (tag == 54 && olen == 4)
++						memcpy(dhcp_srv, b + k + 2, 4);
++					else if (tag == 1 && olen == 4)
++						memcpy(dhcp_mask, b + k + 2, 4);
++					else if (tag == 3 && olen == 4)
++						memcpy(dhcp_gw, b + k + 2, 4);
++					else if (tag == 6 && olen == 4)
++						memcpy(dhcp_dns, b + k + 2, 4);
++					k += 2 + olen;
++				}
++				if (mtype == 2 && dhcp_state == 1) {
++					dhcp_state = 2;
++					dhcp_req_ready = 1;
++					BUNDLE_LOG("dhcp offer ip=%u.%u.%u.%u "
++					    "srv=%u.%u.%u.%u gw=%u.%u.%u.%u",
++					    dhcp_ip[0], dhcp_ip[1], dhcp_ip[2],
++					    dhcp_ip[3], dhcp_srv[0], dhcp_srv[1],
++					    dhcp_srv[2], dhcp_srv[3], dhcp_gw[0],
++					    dhcp_gw[1], dhcp_gw[2], dhcp_gw[3]);
++				} else if (mtype == 5 && dhcp_state == 2) {
++					dhcp_state = 3;
++					dhcp_ack_ready = 1;
++				}
++			}
 +		}
 +	}
 +	if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) == 0 &&
@@ -1544,9 +1614,136 @@ new file mode 100644
 +}
 +
 +
++
++static void
++wifi_dhcp_request(const uint8_t mac[6])
++{
++	uint8_t frame[400];
++	size_t totlen = 14 + 20 + 8 + 300;
++	unsigned cksum;
++	int rr;
++
++	memset(frame, 0, sizeof(frame));
++	memset(frame, 0xff, 6);
++	memcpy(frame + 6, mac, 6);
++	frame[12] = 0x08; frame[13] = 0x00;
++	frame[14] = 0x45;
++	frame[16] = (uint8_t)(totlen - 14 >> 8);
++	frame[17] = (uint8_t)(totlen - 14);
++	frame[20] = 0x40;
++	frame[22] = 64;
++	frame[23] = 17;
++	frame[26] = 0; frame[27] = 0; frame[28] = 0; frame[29] = 0;
++	frame[30] = 0xff; frame[31] = 0xff; frame[32] = 0xff; frame[33] = 0xff;
++	cksum = wifi_ip_checksum(frame + 14, 20);
++	frame[24] = (uint8_t)(cksum >> 8);
++	frame[25] = (uint8_t)cksum;
++	frame[34] = 0; frame[35] = 68;
++	frame[36] = 0; frame[37] = 67;
++	frame[38] = (uint8_t)((totlen - 34) >> 8);
++	frame[39] = (uint8_t)(totlen - 34);
++	frame[42] = 1; frame[43] = 1; frame[44] = 6;
++	frame[46] = 0x12; frame[47] = 0x34; frame[48] = 0x56; frame[49] = 0x78;
++	frame[52] = 0x80;
++	memcpy(frame + 70, mac, 6);
++	frame[278] = 0x63; frame[279] = 0x82; frame[280] = 0x53; frame[281] = 0x63;
++	frame[282] = 53; frame[283] = 1; frame[284] = 3;
++	frame[285] = 54; frame[286] = 4;
++	memcpy(frame + 287, dhcp_srv, 4);
++	frame[291] = 50; frame[292] = 4;
++	memcpy(frame + 293, dhcp_ip, 4);
++	frame[297] = 55; frame[298] = 3;
++	frame[299] = 1; frame[300] = 3; frame[301] = 6;
++	frame[302] = 255;
++	rr = nw_wifi_tx(frame, totlen);
++	BUNDLE_LOG("dhcp request tx rr=%d ip=%u.%u.%u.%u", rr,
++	    dhcp_ip[0], dhcp_ip[1], dhcp_ip[2], dhcp_ip[3]);
++}
++
++static void
++wifi_if_assign(void)
++{
++	static int plumbed;
++	socket_t so = NULL;
++	struct ifaliasreq ifra;
++	errno_t err;
++
++	if (!plumbed) {
++		err = proto_plumb(PF_INET, wifi_ifp);
++		if (err != 0) {
++			BUNDLE_LOG("dhcp proto_plumb err=%d", err);
++			return;
++		}
++		plumbed = 1;
++	}
++	err = sock_socket(PF_INET, SOCK_DGRAM, 0, NULL, NULL, &so);
++	if (err == 0) {
++		struct sockaddr_in *a;
++
++		bzero(&ifra, sizeof(ifra));
++		snprintf(ifra.ifra_name, sizeof(ifra.ifra_name), "en0");
++		a = (struct sockaddr_in *)&ifra.ifra_addr;
++		a->sin_len = sizeof(*a);
++		a->sin_family = AF_INET;
++		memcpy(&a->sin_addr, dhcp_ip, 4);
++		a = (struct sockaddr_in *)&ifra.ifra_mask;
++		a->sin_len = sizeof(*a);
++		a->sin_family = AF_INET;
++		memcpy(&a->sin_addr, dhcp_mask, 4);
++		a = (struct sockaddr_in *)&ifra.ifra_broadaddr;
++		a->sin_len = sizeof(*a);
++		a->sin_family = AF_INET;
++		a->sin_addr.s_addr = htonl(htonl(*(uint32_t *)dhcp_ip) |
++		    ~htonl(*(uint32_t *)dhcp_mask));
++		memcpy(&a->sin_addr, dhcp_ip, 4);
++		a->sin_addr.s_addr = htonl(htonl(*(uint32_t *)dhcp_ip) |
++		    ~htonl(*(uint32_t *)dhcp_mask));
++		err = sock_ioctl(so, SIOCAIFADDR, &ifra);
++		sock_close(so);
++	}
++	BUNDLE_LOG("dhcp leased ip=%u.%u.%u.%u gw=%u.%u.%u.%u err=%d",
++	    dhcp_ip[0], dhcp_ip[1], dhcp_ip[2], dhcp_ip[3],
++	    dhcp_gw[0], dhcp_gw[1], dhcp_gw[2], dhcp_gw[3], err);
++}
++
++static void
++wifi_icmp_echo(const uint8_t mac[6], const uint8_t dst_mac[6])
++{
++	uint8_t frame[74];
++	size_t totlen = sizeof(frame);
++	unsigned cksum;
++	size_t i;
++
++	memset(frame, 0, sizeof(frame));
++	memcpy(frame, dst_mac, 6);
++	memcpy(frame + 6, mac, 6);
++	frame[12] = 0x08; frame[13] = 0x00;
++	frame[14] = 0x45;
++	frame[16] = (uint8_t)(totlen - 14 >> 8);
++	frame[17] = (uint8_t)(totlen - 14);
++	frame[18] = 0x12; frame[19] = 0x34;
++	frame[20] = 0x40;
++	frame[22] = 64;
++	frame[23] = 1;
++	memcpy(frame + 26, dhcp_ip, 4);
++	memcpy(frame + 30, dhcp_gw, 4);
++	cksum = wifi_ip_checksum(frame + 14, 20);
++	frame[24] = (uint8_t)(cksum >> 8);
++	frame[25] = (uint8_t)cksum;
++	frame[42] = 8; frame[43] = 0;
++	frame[46] = 0x12; frame[47] = 0x34;
++	frame[48] = 0; frame[49] = 1;
++	for (i = 50; i < totlen; i++)
++		frame[i] = (uint8_t)i;
++	cksum = wifi_ip_checksum(frame + 42, totlen - 42);
++	frame[44] = (uint8_t)(cksum >> 8);
++	frame[45] = (uint8_t)cksum;
++	BUNDLE_LOG("icmp echo tx rr=%d to gw", nw_wifi_tx(frame, totlen));
++}
++
 +static void
 +wifi_arp_probe(const uint8_t mac[6], const uint8_t *dst,
-+    uint32_t tpa_be)
++    uint32_t spa_be, uint32_t tpa_be)
 +{
 +	uint8_t frame[60];
 +	int rr;
@@ -1563,10 +1760,14 @@ new file mode 100644
 +	frame[18] = 6; frame[19] = 4;
 +	frame[20] = 0; frame[21] = 1;
 +	memcpy(frame + 22, mac, 6);
-+	frame[32] = (uint8_t)(tpa_be >> 24);
-+	frame[33] = (uint8_t)(tpa_be >> 16);
-+	frame[34] = (uint8_t)(tpa_be >> 8);
-+	frame[35] = (uint8_t)tpa_be;
++	frame[28] = (uint8_t)(spa_be >> 24);
++	frame[29] = (uint8_t)(spa_be >> 16);
++	frame[30] = (uint8_t)(spa_be >> 8);
++	frame[31] = (uint8_t)spa_be;
++	frame[38] = (uint8_t)(tpa_be >> 24);
++	frame[39] = (uint8_t)(tpa_be >> 16);
++	frame[40] = (uint8_t)(tpa_be >> 8);
++	frame[41] = (uint8_t)tpa_be;
 +	rr = nw_wifi_tx(frame, 42);
 +	BUNDLE_LOG("arp probe tx rr=%d tpa=%08x", rr, tpa_be);
 +}
@@ -1707,10 +1908,10 @@ new file mode 100644
 +			}
 +			if (wifi_link_up && dhcp_tries == 0 &&
 +			    dhcp_rx_logged == 0) {
-+				wifi_arp_probe(wpa_sta_mac, NULL, 0xc0a80101u);
-+				wifi_arp_probe(wpa_sta_mac, NULL, 0xc0a80001u);
-+				wifi_arp_probe(wpa_sta_mac, join_bssid, 0xc0a80101u);
-+				wifi_arp_probe(wpa_sta_mac, join_bssid, 0xc0a80001u);
++				wifi_arp_probe(wpa_sta_mac, NULL, 0, 0xc0a80101u);
++				wifi_arp_probe(wpa_sta_mac, NULL, 0, 0xc0a80001u);
++				wifi_arp_probe(wpa_sta_mac, join_bssid, 0, 0xc0a80101u);
++				wifi_arp_probe(wpa_sta_mac, join_bssid, 0, 0xc0a80001u);
 +			}
 +			if (wifi_link_up && dhcp_tries < 5 &&
 +			    dhcp_rx_logged == 0 &&
@@ -1718,7 +1919,31 @@ new file mode 100644
 +			     bundle_now_ms() - dhcp_at > 4000)) {
 +				dhcp_at = bundle_now_ms();
 +				dhcp_tries++;
++				if (dhcp_state == 0)
++					dhcp_state = 1;
 +				wifi_dhcp_discover(wpa_sta_mac);
++			}
++			if (dhcp_req_ready) {
++				dhcp_req_ready = 0;
++				wifi_dhcp_request(wpa_sta_mac);
++			}
++			if (dhcp_ack_ready) {
++				dhcp_ack_ready = 0;
++				wifi_if_assign();
++			}
++			if (dhcp_state == 3 && !have_gw_mac && !arp_sent) {
++				arp_sent = 1;
++				wifi_arp_probe(wpa_sta_mac, NULL,
++				    ((uint32_t)dhcp_ip[0] << 24) |
++				    ((uint32_t)dhcp_ip[1] << 16) |
++				    ((uint32_t)dhcp_ip[2] << 8) | dhcp_ip[3],
++				    ((uint32_t)dhcp_gw[0] << 24) |
++				    ((uint32_t)dhcp_gw[1] << 16) |
++				    ((uint32_t)dhcp_gw[2] << 8) | dhcp_gw[3]);
++			}
++			if (dhcp_state == 3 && have_gw_mac && !icmp_sent) {
++				icmp_sent = 1;
++				wifi_icmp_echo(wpa_sta_mac, gw_mac);
 +			}
 +			if (want_scan && !scan_started &&
 +			    nw_wifi_stats.stage >= 4) {
