@@ -128,8 +128,11 @@ Current blockers, in order:
    `en0`, gateway ARP reply received, data frames flowing; measured
    2026-12-14, `docs/MONDIAN_WIRELESS.md`). The system DHCP lease works
    too (IO80211 registry published at connect time, system DORA
-   observed; measured 2026-12-14). Open: the iOS `wifid` surface, and
-   camera remains absent.
+   observed; measured 2026-12-14). A no-reboot soak held the link about
+   35 minutes with traffic both ways and no panic, then the firmware
+   crashed (`MHI_CB_EE_RDDM`) and the link never recovered on its own
+   (measured 2026-12-14). Open: that crash/recovery, the iOS `wifid`
+   surface, and camera remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:

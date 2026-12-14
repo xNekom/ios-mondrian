@@ -1663,8 +1663,16 @@ observed in the capture window), with en0 in running state. The IO80211
 registry objects are published at `connect_done` (IONetworkStack +
 IO80211Controller/Interface, following the marble pattern): the system
 opens the stack and completes its own DORA on en0, so the board client
-is gated behind `mondrianwifiboardip=1` and off by default. What
-remains is the iOS `wifid` surface. The
+is gated behind `mondrianwifiboardip=1` and off by default. A soak
+with no reboot (measured 2026-12-14) held `link=1` for about 35
+minutes of board time with donor frames and ifnet TX moving both ways
+and no kernel panic, then the firmware crashed (`firmware crashed:
+MHI_CB_EE_RDDM`, `Hardware restart was requested`, repeated `System
+error detected`), WMI commands timed out (`failed to enable dynamic
+bw`), mac80211 deauthenticated by local choice (reason 3) and the
+board stayed at `link=0` with frozen counters: the restart path does
+not bring the station back on its own. The ten-minute duration is
+met; the no-crash-loop criterion is not. The
 ifnet itself is published (measured 2026-12-13: DLIL logs `ifnet_attach:
 ... interface en0 ... Proceeding` and the board logs `wifi en0
 attached`): the board registers the donor events before
