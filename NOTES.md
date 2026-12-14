@@ -123,10 +123,11 @@ Current blockers, in order:
    measured) and, driven by the board's own control client, authenticates
    and associates to a WPA2 AP (`RX AssocResp status=0 aid=6`, EAPOL msg1
    captured; measured 2026-12-13, `docs/MONDIAN_WIRELESS.md`). The board
-   WPA2 supplicant is implemented (msg2 TX measured with a dummy PSK file;
-   `docs/MONDIAN_WIRELESS.md`). Open: proving the 4-way with the real PSK
-   (`/private/var/vm/mondrian-wifi-psk`), `SET_KEY`/`SET_PORT` completion
-   and DHCP over the published `en0`, and camera remains absent.
+   WPA2 supplicant completes the handshake with the real PSK (msg3 MIC
+   verified, keys installed, DHCP OFFER received, data frames flowing;
+   measured 2026-12-14, `docs/MONDIAN_WIRELESS.md`). Open: the system
+   DHCP lease on the published `en0` (ipconfigd enumeration), and camera
+   remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:

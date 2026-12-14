@@ -1595,6 +1595,18 @@ Four board facts cost a boot each and are the shape of the integration:
   `0x04ac0f00` and the shim's `cipher_supported` correctly rejects CCMP
   with `NW_CONTROL_UNSUPPORTED` — measured by logging the suite list the
   rejection claimed was unsupported (`cs1` was `fac04` all along).
+- **The GTK KDE is a vendor element; the GTK follows keyinfo+reserved.**
+  Key data walks as IEs: the RSN IE first, then `0xDD len=0x16`, OUI
+  `00:0f:ac`, type 1, then a keyinfo byte, a reserved byte, then the
+  16-byte GTK (`wpa_parse_generic`). Copying from keyinfo+1 shifts the
+  GTK by one byte: broadcasts are then encrypted with a wrong GTK and
+  the AP drops them silently, while unicast PTK traffic still completes
+  at MAC level — measured 2026-12-14 by the silence that followed
+  healthy TX completions.
+- **`wfile` does not truncate.** Pushing a shorter file over a longer
+  one leaves the old tail in place; the board supplicant cuts the PSK
+  at the first newline for this reason (a 12-char PSK over the 18-char
+  dummy read back as len=18 until the cut was added).
 
 The module's own model is the mirror image of the sheng reference
 (`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
@@ -1629,20 +1641,24 @@ boot's reason 15 (`4WAY_HANDSHAKE_TIMEOUT`) with no msg2 at all — the MIC
 is wrong only because the PSK is dummy. The crypto (SHA1/HMAC/PBKDF2/PRF,
 AES-128, RFC 3394 unwrap) is self-contained in the board file between the
 `WPA2CRYPTO` markers and host-tested against RFC vectors and hashlib
-PMK/PTK; the STA MAC for the PTK comes from `nw_wifi_status_get`. What
-remains is proving msg3 acceptance with the real PSK and the
-`SET_KEY`/`SET_PORT` completion it unlocks, which raises the station to
-`NW_STA_UP` and with it en0's running state for DHCP. The ifnet itself is
-published (measured 2026-12-13: DLIL logs `ifnet_attach: ... interface
-en0 ... Proceeding` and the board logs `wifi en0 attached`): the board
-registers the donor events before `nw_wifi_start` (RX Ethernet frames
-copied into mbufs, TX zero-copy via `nw_wifi_tx_packet` with an mbuf
-reader/release pair, `connect_done`/`link_lost` driving `IFF_RUNNING` and
-the DL link events), and attaches an Ethernet ifnet named `en` with
-`IFNET_INIT_NX_NOAUTO`, the WIFI subfamily and a BPF tap. The iOS `wifid`
-surface remains a separate, later step. The worker stops after two
-consecutive `EXECENV=3`
-reads so a crash loop cannot flood the ring.
+PMK/PTK; the STA MAC for the PTK comes from `nw_wifi_status_get`. With
+the real PSK the handshake completes (measured 2026-12-14): msg3 MIC
+verified, GTK installed, msg4 sent, `SET_KEY`/`SET_PORT` replies 0 and
+`connect_done` with no deauth; the board's DHCPDISCOVER probes then
+receive a DHCP OFFER (371 bytes, sport 67) and ordinary data frames flow
+(ARP/IPv6/IPv4, donor frames counter past 100), with en0 in running
+state. What remains is for the system DHCP client to lease on en0
+(`ipconfigd` has not enumerated the bare ifnet yet; the donors publish
+IO80211 registry objects for this) and the iOS `wifid` surface. The
+ifnet itself is published (measured 2026-12-13: DLIL logs `ifnet_attach:
+... interface en0 ... Proceeding` and the board logs `wifi en0
+attached`): the board registers the donor events before
+`nw_wifi_start` (RX Ethernet frames copied into mbufs, TX zero-copy via
+`nw_wifi_tx_packet` with an mbuf reader/release pair,
+`connect_done`/`link_lost` driving `IFF_RUNNING` and the DL link events),
+and attaches an Ethernet ifnet named `en` with `IFNET_INIT_NX_NOAUTO`,
+the WIFI subfamily and a BPF tap. The worker stops after two consecutive
+`EXECENV=3` reads so a crash loop cannot flood the ring.
 
 ## What is next
 

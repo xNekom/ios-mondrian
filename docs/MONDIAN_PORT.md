@@ -358,12 +358,13 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    `mondrianwifijoin=1` the board client also authenticates and associates
    (measured 2026-12-13): `RX AssocResp status=0 aid=6`, `associated`, and
    the AP's EAPOL-Key msg1 captured by the board transport before the
-   expected `4WAY_HANDSHAKE_TIMEOUT` deauth. The board supplicant is
-   implemented and its msg2 TX measured with a dummy PSK file (AP deauth
-   reason 2); msg3 acceptance needs the real PSK at
-   `/private/var/vm/mondrian-wifi-psk`. What remains after that is the
-   `SET_KEY`/`SET_PORT` completion (en0 is published and waits on link-up
-   for DHCP), and the iOS `wifid` surface. The vendor
+   expected `4WAY_HANDSHAKE_TIMEOUT` deauth. The board supplicant then
+   completes the handshake with the real PSK (measured 2026-12-14): msg3
+   MIC verified, keys installed, port authorized, no deauth; en0 is
+   published and running, a board DHCPDISCOVER receives an OFFER and
+   data frames flow both ways at L2. What remains is the system DHCP
+   lease on en0 (`ipconfigd` needs the IO80211 registry publication the
+   donors do) and the iOS `wifid` surface. The vendor
    configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
