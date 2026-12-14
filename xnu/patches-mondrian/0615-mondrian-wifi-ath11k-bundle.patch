@@ -172,7 +172,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,2246 @@
+@@ -0,0 +1,2264 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -230,6 +230,7 @@ new file mode 100644
 +    off_t off);
 +extern int mondrian_wifi_smmu_arena(uint64_t pa, vm_size_t bytes,
 +    uint64_t iova);
++extern void mondrian_wifi_registry_publish(const uint8_t *mac);
 +extern int mondrian_wifi_smmu_clear_fault(void);
 +extern uint64_t mondrian_wifi_arena_pa(void);
 +extern int mondrian_wifi_smmu_fault(uint32_t *sctlr,
@@ -1196,6 +1197,20 @@ new file mode 100644
 +
 +
 +static int
++wifi_board_dhcp(void)
++{
++	static int cached = -1;
++
++	if (cached < 0) {
++		uint32_t v = 0;
++
++		cached = (PE_parse_boot_argn("mondrianwifiboardip", &v,
++		    sizeof(v)) && v != 0) ? 1 : 0;
++	}
++	return cached;
++}
++
++static int
 +bundle_ctrl_eapol(uint64_t sess, const uint8_t *bssid, const uint8_t *pkt,
 +    size_t len)
 +{
@@ -1264,6 +1279,7 @@ new file mode 100644
 +/* ---- en0: the station data plane (donor events + XNU ifnet) ---- */
 +
 +static ifnet_t wifi_ifp;
++static uint8_t wifi_mac[6];
 +static int wifi_dev_opened;
 +static volatile int wifi_link_up;
 +static unsigned wifi_rx_frames, wifi_rx_drops, wifi_tx_frames;
@@ -1474,6 +1490,7 @@ new file mode 100644
 +		ifnet_set_flags(wifi_ifp, IFF_RUNNING, IFF_RUNNING);
 +		dlil_post_msg(wifi_ifp, KEV_DL_SUBCLASS, KEV_DL_LINK_ON, NULL, 0,
 +		    FALSE);
++		mondrian_wifi_registry_publish(wifi_mac);
 +	}
 +}
 +
@@ -1544,6 +1561,7 @@ new file mode 100644
 +	ifnet_set_lladdr(wifi_ifp, mac, ETHER_ADDR_LEN);
 +	(void)bpf_attach(wifi_ifp, DLT_EN10MB, ETHER_HDR_LEN, NULL, NULL);
 +	ifnet_set_flags(wifi_ifp, IFF_UP, IFF_UP);
++	memcpy(wifi_mac, mac, 6);
 +	BUNDLE_LOG("wifi en0 attached mac=%02x:%02x:%02x:%02x:%02x:%02x",
 +	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 +}
@@ -1906,14 +1924,14 @@ new file mode 100644
 +					}
 +				}
 +			}
-+			if (wifi_link_up && dhcp_tries == 0 &&
++			if (wifi_board_dhcp() && wifi_link_up && dhcp_tries == 0 &&
 +			    dhcp_rx_logged == 0) {
 +				wifi_arp_probe(wpa_sta_mac, NULL, 0, 0xc0a80101u);
 +				wifi_arp_probe(wpa_sta_mac, NULL, 0, 0xc0a80001u);
 +				wifi_arp_probe(wpa_sta_mac, join_bssid, 0, 0xc0a80101u);
 +				wifi_arp_probe(wpa_sta_mac, join_bssid, 0, 0xc0a80001u);
 +			}
-+			if (wifi_link_up && dhcp_tries < 5 &&
++			if (wifi_board_dhcp() && wifi_link_up && dhcp_tries < 5 &&
 +			    dhcp_rx_logged == 0 &&
 +			    (dhcp_tries == 0 ||
 +			     bundle_now_ms() - dhcp_at > 4000)) {
@@ -2419,6 +2437,205 @@ new file mode 100644
 +}
 +
 +#endif
+diff --git a/iokit/Kernel/arm/MondrianWifiRegistry.cpp b/iokit/Kernel/arm/MondrianWifiRegistry.cpp
+new file mode 100644
+--- /dev/null
++++ a/iokit/Kernel/arm/MondrianWifiRegistry.cpp
+@@ -0,0 +1,194 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++/*
++ * Mondrian Wi-Fi registry entries: the IOService objects by which the
++ * network configuration (ipconfigd) and the wireless daemon find the
++ * en0 interface. Adapted from UniXNU-marble's MarbleWifiNet.cpp
++ * registry section (BSD-2-Clause-Patent).
++ *
++ * ipconfigd does not enumerate a bare BSD ifnet: it waits for an
++ * IONetworkStack service, opens it, and only then lists interfaces.
++ * The wireless daemon tells a wireless interface by its class name
++ * (IO80211Interface), so that class is published here with the
++ * interface properties ipconfigd and wifid read.
++ */
++#include <pexpert/arm64/board_config.h>
++
++#if defined(MONDRIAN)
++#include <IOKit/IOLib.h>
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <libkern/c++/OSData.h>
++#include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSSerialize.h>
++#include <net/if_types.h>
++#include <sys/systm.h>
++#include <string.h>
++
++class IO80211Controller : public IOService {
++	OSDeclareDefaultStructors(IO80211Controller);
++};
++OSDefineMetaClassAndStructors(IO80211Controller, IOService);
++
++class IONetworkInterface : public IOService {
++	OSDeclareDefaultStructors(IONetworkInterface);
++};
++OSDefineMetaClassAndStructors(IONetworkInterface, IOService);
++
++class IO80211Interface : public IONetworkInterface {
++	OSDeclareDefaultStructors(IO80211Interface);
++public:
++	IOReturn newUserClient(task_t, void *, UInt32 type, OSDictionary *,
++	    IOUserClient **) APPLE_KEXT_OVERRIDE
++	{
++		static unsigned said;
++
++		if (said++ < 4)
++			IOLog("MONDRIAN WIFI-REG: IO80211 user client type %u "
++			    "refused (ioctl path)\n", type);
++		return kIOReturnUnsupported;
++	}
++};
++OSDefineMetaClassAndStructors(IO80211Interface, IONetworkInterface);
++
++class IONetworkStackUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(IONetworkStackUserClient);
++public:
++	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE
++	{
++		static unsigned said;
++
++		if (said++ < 16) {
++			char text[200] = "?";
++
++			if (OSSerialize *s = OSSerialize::withCapacity(512)) {
++				if (properties && properties->serialize(s))
++					strlcpy(text, s->text(), sizeof(text));
++				s->release();
++			}
++			IOLog("MONDRIAN WIFI-REG: network stack command %s\n",
++			    text);
++		}
++		return kIOReturnSuccess;
++	}
++	IOReturn clientClose() APPLE_KEXT_OVERRIDE
++	{
++		terminate();
++		return kIOReturnSuccess;
++	}
++};
++OSDefineMetaClassAndStructors(IONetworkStackUserClient, IOUserClient);
++
++class IONetworkStack : public IOService {
++	OSDeclareDefaultStructors(IONetworkStack);
++public:
++	IOReturn newUserClient(task_t task, void *security, UInt32 type,
++	    OSDictionary *, IOUserClient **handler) APPLE_KEXT_OVERRIDE
++	{
++		IONetworkStackUserClient *client =
++		    OSTypeAlloc(IONetworkStackUserClient);
++
++		if (!client || !client->initWithTask(task, security, type)) {
++			OSSafeReleaseNULL(client);
++			return kIOReturnNoMemory;
++		}
++		if (!client->attach(this)) {
++			client->release();
++			return kIOReturnError;
++		}
++		if (!client->start(this)) {
++			client->detach(this);
++			client->release();
++			return kIOReturnError;
++		}
++		IOLog("MONDRIAN WIFI-REG: network stack opened (type %u)\n",
++		    type);
++		*handler = client;
++		return kIOReturnSuccess;
++	}
++};
++OSDefineMetaClassAndStructors(IONetworkStack, IOService);
++
++static IOService *
++mondrian_publish(IOService *service, IOService *provider, const char *name)
++{
++	if (!service || !service->attach(provider)) {
++		OSSafeReleaseNULL(service);
++		return NULL;
++	}
++	service->setName(name);
++	if (!service->start(provider)) {
++		service->detach(provider);
++		service->release();
++		return NULL;
++	}
++	service->registerService();
++	return service;
++}
++
++extern "C" void
++mondrian_wifi_registry_publish(const uint8_t *mac)
++{
++	static int done;
++	IOService *platform;
++	IONetworkStack *stack;
++	IO80211Controller *controller;
++	IO80211Interface *wlan;
++
++	if (done)
++		return;
++	done = 1;
++	platform = (IOService *)IOService::getPlatform();
++	stack = OSTypeAlloc(IONetworkStack);
++	if (!stack || !stack->init() ||
++	    !mondrian_publish(stack, platform, "IONetworkStack")) {
++		IOLog("MONDRIAN WIFI-REG: network stack service did not start\n");
++		OSSafeReleaseNULL(stack);
++	} else {
++		stack->release();
++	}
++	controller = OSTypeAlloc(IO80211Controller);
++	wlan = OSTypeAlloc(IO80211Interface);
++	if (!platform || !controller || !wlan || !controller->init() ||
++	    !wlan->init()) {
++		OSSafeReleaseNULL(controller);
++		OSSafeReleaseNULL(wlan);
++		IOLog("MONDRIAN WIFI-REG: registry objects not made\n");
++		return;
++	}
++	if (mac) {
++		if (OSData *data = OSData::withBytes(mac, 6)) {
++			controller->setProperty("IOMACAddress", data);
++			data->release();
++		}
++	}
++	controller->setProperty("IOBuiltin", true);
++	controller = (IO80211Controller *)mondrian_publish(controller,
++	    platform, "MondrianWLANController");
++	if (!controller) {
++		wlan->release();
++		IOLog("MONDRIAN WIFI-REG: controller did not start\n");
++		return;
++	}
++	wlan->setProperty("IOInterfaceName", "en0");
++	wlan->setProperty("BSD Name", "en0");
++	wlan->setProperty("IOInterfaceNamePrefix", "en");
++	if (OSNumber *n = OSNumber::withNumber((unsigned long long)IFT_ETHER, 32)) {
++		wlan->setProperty("IOInterfaceType", n);
++		n->release();
++	}
++	if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) {
++		wlan->setProperty("IOInterfaceUnit", n);
++		n->release();
++	}
++	wlan->setProperty("IOBuiltin", true);
++	wlan->setProperty("IOPrimaryInterface", true);
++	wlan->setProperty("IO80211InterfaceRole", "Infrastructure");
++	if (!mondrian_publish(wlan, controller, "MondrianWLAN"))
++		IOLog("MONDRIAN WIFI-REG: interface service did not start\n");
++	else
++		wlan->release();
++	controller->release();
++	IOLog("MONDRIAN WIFI-REG: en0 published\n");
++}
++
++#endif /* MONDRIAN */
 diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
 --- a/bsd/dev/mondrian_wifi.c
 +++ b/bsd/dev/mondrian_wifi.c
@@ -2697,6 +2914,17 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  bsd/dev/mondrian_audio_probe.c		standard
  bsd/dev/mondrian_adsp.c		standard
  bsd/dev/mondrian_audio_smmu.c		standard
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -17,6 +17,7 @@
+ iokit/Kernel/arm/MondrianEntitlements.cpp                           optional iokitcpp
+ iokit/Kernel/arm/MondrianKeyStore.cpp                               optional iokitcpp
+ iokit/Kernel/arm/MondrianWatchdog.cpp                               optional iokitcpp
++iokit/Kernel/arm/MondrianWifiRegistry.cpp                         optional iokitcpp
+ iokit/Kernel/arm/hid/MondrianHID.cpp                                optional iokitcpp
+ iokit/Kernel/arm/hid/IOHIDEvent.cpp                              optional iokitcpp
+ iokit/Kernel/arm/hid/IOHIDEventServiceQueue.cpp                  optional iokitcpp
 diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
 --- a/makedefs/MakeInc.def
 +++ b/makedefs/MakeInc.def
