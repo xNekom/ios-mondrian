@@ -172,7 +172,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,2264 @@
+@@ -0,0 +1,2326 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -1282,6 +1282,7 @@ new file mode 100644
 +static uint8_t wifi_mac[6];
 +static int wifi_dev_opened;
 +static volatile int wifi_link_up;
++static volatile int wifi_rejoin_needed;
 +static unsigned wifi_rx_frames, wifi_rx_drops, wifi_tx_frames;
 +static unsigned dhcp_rx_logged;
 +static int dhcp_state, dhcp_ack_ready, dhcp_req_ready;
@@ -1499,6 +1500,7 @@ new file mode 100644
 +{
 +
 +	BUNDLE_LOG("wifi link_lost reason=%d", reason);
++	wifi_rejoin_needed = 1;
 +	if (wifi_ifp != NULL) {
 +		wifi_link_up = 0;
 +		ifnet_set_flags(wifi_ifp, 0, IFF_RUNNING);
@@ -1896,6 +1898,9 @@ new file mode 100644
 +		uint32_t join_group = 0x000fac04;
 +		uint32_t join_akm = 0x000fac02;
 +		uint64_t ctrl_sess = 0;
++		uint64_t rejoin_at = 0;
++		uint64_t scan_at = 0;
++		int rejoins = 0;
 +
 +		(void)PE_parse_boot_argn("mondrianwifiscan", &want_scan,
 +		    sizeof(want_scan));
@@ -1904,6 +1909,43 @@ new file mode 100644
 +
 +		for (n = 0;; n++) {
 +			int busy = nw_wifi_step();
++
++			if (wifi_rejoin_needed) {
++				wifi_rejoin_needed = 0;
++				if (want_join && join_stage == 4) {
++					rejoin_at = bundle_now_ms() + 8000;
++					BUNDLE_LOG("wifi rejoin scheduled "
++					    "in 8 s (link_lost after join)");
++				}
++			}
++			if (rejoin_at != 0 &&
++			    bundle_now_ms() >= rejoin_at && !wifi_link_up) {
++				rejoin_at = 0;
++				rejoins++;
++				join_stage = 0;
++				assoc_tries = 0;
++				wpa_stage = 0;
++				wpa_have_ptk = 0;
++				bundle_ev_scan_done = 0;
++				bundle_ev_assoc_status = -9999;
++				bundle_rep_auth = -9999;
++				bundle_rep_assoc = -9999;
++				bundle_ev_auth_frames = 0;
++				wpa_eapol_seen = bundle_rx_eapol_count;
++				scan_started = 0;
++				last_bss = -999;
++				dhcp_state = 0;
++				dhcp_tries = 0;
++				dhcp_rx_logged = 0;
++				dhcp_req_ready = 0;
++				dhcp_ack_ready = 0;
++				arp_sent = 0;
++				icmp_sent = 0;
++				have_gw_mac = 0;
++				dhcp_at = bundle_now_ms();
++				BUNDLE_LOG("wifi rejoin attempt %d: "
++				    "rescanning", rejoins);
++			}
 +
 +			if (wifi_ifp == NULL && nw_wifi_stats.stage >= 4) {
 +				struct nw_wifi_status wst;
@@ -2001,6 +2043,26 @@ new file mode 100644
 +					}
 +				}
 +				scan_started = 1;
++				scan_at = bundle_now_ms();
++			}
++			if (want_join && join_stage == 0 && scan_started &&
++			    !bundle_ev_scan_done && scan_at != 0 &&
++			    bundle_now_ms() - scan_at > 15000) {
++				scan_started = 0;
++				scan_at = 0;
++				BUNDLE_LOG("wifi rejoin: scan retry");
++			}
++			if (want_join && join_stage == 1 &&
++			    bundle_rep_auth != 0 &&
++			    ((bundle_rep_auth != -9999) ||
++			     bundle_now_ms() - join_at > 10000)) {
++				BUNDLE_LOG("wifi rejoin: auth failed/quiet "
++				    "status=%d; retrying the join",
++				    bundle_rep_auth);
++				bundle_rep_auth = -9999;
++				bundle_ev_auth_frames = 0;
++				join_stage = 0;
++				join_at = bundle_now_ms();
 +			}
 +			if (want_join && join_stage == 0 && ctrl_sess &&
 +			    bundle_ev_scan_done && last_bss > 0) {
