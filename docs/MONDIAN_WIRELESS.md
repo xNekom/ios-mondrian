@@ -1644,12 +1644,15 @@ AES-128, RFC 3394 unwrap) is self-contained in the board file between the
 PMK/PTK; the STA MAC for the PTK comes from `nw_wifi_status_get`. With
 the real PSK the handshake completes (measured 2026-12-14): msg3 MIC
 verified, GTK installed, msg4 sent, `SET_KEY`/`SET_PORT` replies 0 and
-`connect_done` with no deauth; the board's DHCPDISCOVER probes then
-receive a DHCP OFFER (371 bytes, sport 67) and ordinary data frames flow
-(ARP/IPv6/IPv4, donor frames counter past 100), with en0 in running
-state. What remains is for the system DHCP client to lease on en0
-(`ipconfigd` has not enumerated the bare ifnet yet; the donors publish
-IO80211 registry objects for this) and the iOS `wifid` surface. The
+`connect_done` with no deauth. The board's own DHCP client then completes
+DORA (OFFER 371 bytes sport 67, REQUEST, ACK), assigns the lease to en0
+(`SIOCAIFADDR` err=0), receives the gateway's ARP reply, and ordinary
+data frames flow both ways (ARP/IPv6/IPv4, donor frames counter past
+100; an ICMP echo to the gateway is sent, its reply was not observed in
+the capture window), with en0 in running state. What remains is for the
+system DHCP client (`ipconfigd`, which has not enumerated the bare ifnet
+yet; the donors publish IO80211 registry objects for this) to lease on
+en0 as well, and the iOS `wifid` surface. The
 ifnet itself is published (measured 2026-12-13: DLIL logs `ifnet_attach:
 ... interface en0 ... Proceeding` and the board logs `wifi en0
 attached`): the board registers the donor events before

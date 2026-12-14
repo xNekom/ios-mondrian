@@ -361,10 +361,11 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    expected `4WAY_HANDSHAKE_TIMEOUT` deauth. The board supplicant then
    completes the handshake with the real PSK (measured 2026-12-14): msg3
    MIC verified, keys installed, port authorized, no deauth; en0 is
-   published and running, a board DHCPDISCOVER receives an OFFER and
-   data frames flow both ways at L2. What remains is the system DHCP
-   lease on en0 (`ipconfigd` needs the IO80211 registry publication the
-   donors do) and the iOS `wifid` surface. The vendor
+   published and running, the board DHCP client leases an address from
+   the gateway (DORA complete, ARP reply received) and data frames flow
+   both ways. What remains is the system lease via `ipconfigd` (needs
+   the IO80211 registry publication the donors do) and the iOS `wifid`
+   surface. The vendor
    configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
