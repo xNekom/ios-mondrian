@@ -363,9 +363,10 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    MIC verified, keys installed, port authorized, no deauth; en0 is
    published and running, the board DHCP client leases an address from
    the gateway (DORA complete, ARP reply received) and data frames flow
-   both ways. What remains is the system lease via `ipconfigd` (needs
-   the IO80211 registry publication the donors do) and the iOS `wifid`
-   surface. The vendor
+   both ways. The system lease works too: the IO80211 registry is
+   published at connect time, the system opens the network stack and
+   completes its own DORA on en0 (the board client is gated off by
+   default). What remains is the iOS `wifid` surface. The vendor
    configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive

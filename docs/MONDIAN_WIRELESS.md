@@ -1607,6 +1607,16 @@ Four board facts cost a boot each and are the shape of the integration:
   one leaves the old tail in place; the board supplicant cuts the PSK
   at the first newline for this reason (a 12-char PSK over the 18-char
   dummy read back as len=18 until the cut was added).
+- **Publish the registry at `connect_done`, not at attach time.**
+  Publishing IONetworkStack/IO80211 objects during the stage-4/assoc
+  window wedges most boots at the same step; at `connect_done` it is
+  stable and the system opens the stack immediately.
+- **Known issue: `msdu_done` attention drops.** ath11k warns and drops
+  MSDUs whose RX attention lacks the msdu_done bit (~1290 in two
+  minutes, `dp_rx.c`), while ordinary traffic still flows. The
+  attention-field offset for this hardware revision is suspect; an ICMP
+  echo to the gateway was sent but its reply never observed, possibly
+  lost here.
 
 The module's own model is the mirror image of the sheng reference
 (`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
@@ -1644,15 +1654,17 @@ AES-128, RFC 3394 unwrap) is self-contained in the board file between the
 PMK/PTK; the STA MAC for the PTK comes from `nw_wifi_status_get`. With
 the real PSK the handshake completes (measured 2026-12-14): msg3 MIC
 verified, GTK installed, msg4 sent, `SET_KEY`/`SET_PORT` replies 0 and
-`connect_done` with no deauth. The board's own DHCP client then completes
+`connect_done` with no deauth. The board's own DHCP client completes
 DORA (OFFER 371 bytes sport 67, REQUEST, ACK), assigns the lease to en0
-(`SIOCAIFADDR` err=0), receives the gateway's ARP reply, and ordinary
-data frames flow both ways (ARP/IPv6/IPv4, donor frames counter past
-100; an ICMP echo to the gateway is sent, its reply was not observed in
-the capture window), with en0 in running state. What remains is for the
-system DHCP client (`ipconfigd`, which has not enumerated the bare ifnet
-yet; the donors publish IO80211 registry objects for this) to lease on
-en0 as well, and the iOS `wifid` surface. The
+(`SIOCAIFADDR` err=0) and receives the gateway's ARP reply; ordinary
+data frames then flow both ways (ARP/IPv6/IPv4, donor frames counter
+past 400; an ICMP echo to the gateway is sent, its reply was not
+observed in the capture window), with en0 in running state. The IO80211
+registry objects are published at `connect_done` (IONetworkStack +
+IO80211Controller/Interface, following the marble pattern): the system
+opens the stack and completes its own DORA on en0, so the board client
+is gated behind `mondrianwifiboardip=1` and off by default. What
+remains is the iOS `wifid` surface. The
 ifnet itself is published (measured 2026-12-13: DLIL logs `ifnet_attach:
 ... interface en0 ... Proceeding` and the board logs `wifi en0
 attached`): the board registers the donor events before

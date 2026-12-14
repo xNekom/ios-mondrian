@@ -126,8 +126,10 @@ Current blockers, in order:
    WPA2 supplicant completes the handshake with the real PSK (msg3 MIC
    verified, keys installed, board DHCP client leases an address on
    `en0`, gateway ARP reply received, data frames flowing; measured
-   2026-12-14, `docs/MONDIAN_WIRELESS.md`). Open: the `ipconfigd` lease
-   (IO80211 registry publication), and camera remains absent.
+   2026-12-14, `docs/MONDIAN_WIRELESS.md`). The system DHCP lease works
+   too (IO80211 registry published at connect time, system DORA
+   observed; measured 2026-12-14). Open: the iOS `wifid` surface, and
+   camera remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:
