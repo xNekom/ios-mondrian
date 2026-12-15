@@ -16,6 +16,7 @@ cd "$SRC" || exit 1
 # Donor fixups that must survive a refetch of the tree (see tools/wifi/fix-scan-ssids.py).
 python3 "$(cd "$(dirname "$0")" && pwd)/fix-scan-ssids.py" "$SRC" || exit 1
 python3 "$(cd "$(dirname "$0")" && pwd)/fix-reo-hp.py" "$SRC" || exit 1
+python3 "$(cd "$(dirname "$0")" && pwd)/fix-restart-work.py" "$SRC" || exit 1
 R=$(clang -print-resource-dir)/include
 rm -rf "$OUT" && mkdir -p "$OUT"
 SUP=deps/wpa_supplicant-2.12/src/crypto

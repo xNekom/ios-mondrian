@@ -2,7 +2,7 @@ diff --git a/bsd/dev/mondrian_wifi_abi.h b/bsd/dev/mondrian_wifi_abi.h
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_abi.h
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,166 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 +/*
 + * The boundary between this board and the Ath12kWifi module, copied from
@@ -154,6 +154,7 @@ new file mode 100644
 +void nw_wifi_link_state(char *text, int size);
 +extern unsigned int mondrian_rxstat[16];
 +#define NW_RES_OK 0
++#define NW_STA_UP 6 /* donor nw_abi.h station state */
 +int nw_control_put_u32(struct nw_control_builder *builder,
 +    unsigned attribute, uint32_t value);
 +int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b);
@@ -172,7 +173,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,2326 @@
+@@ -0,0 +1,2453 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -334,39 +335,156 @@ new file mode 100644
 +	kmem_free(kernel_map, va, (vm_size_t)(((uint64_t *)va)[0] + 64));
 +}
 +
++/*
++ * The arena blocks in offset order (free blocks coalesced). The bump
++ * frontier is bundle_arena_used; freed blocks are reused first-fit so a
++ * firmware recovery's ring allocations do not leak across cycles (the
++ * old free-is-a-no-op bump allocator exhausted the arena with -ENOMEM
++ * on the third recovery, measured 2026-12-15).
++ */
++#define BUNDLE_DMA_BLOCKS	8192
++struct bundle_dma_block {
++	uint32_t off;
++	uint32_t size;
++	int used;
++};
++static struct bundle_dma_block bundle_dma_blocks[BUNDLE_DMA_BLOCKS];
++static int bundle_dma_nblocks;
++
++static void
++bundle_dma_block_insert(int at, uint32_t off, uint32_t size, int used)
++{
++	int i;
++
++	for (i = bundle_dma_nblocks; i > at; i--)
++		bundle_dma_blocks[i] = bundle_dma_blocks[i - 1];
++	bundle_dma_blocks[at].off = off;
++	bundle_dma_blocks[at].size = size;
++	bundle_dma_blocks[at].used = used;
++	bundle_dma_nblocks++;
++}
++
++static void
++bundle_dma_block_remove(int at)
++{
++	int i;
++
++	for (i = at; i + 1 < bundle_dma_nblocks; i++)
++		bundle_dma_blocks[i] = bundle_dma_blocks[i + 1];
++	bundle_dma_nblocks--;
++}
++
 +static void *
 +bundle_dma_alloc(size_t n, uint64_t *bus)
 +{
-+	uint32_t need;
++	uint32_t need, align;
++	int i;
 +
 +	if (bundle_arena == 0 || bus == NULL || n == 0) {
 +		return NULL;
 +	}
 +	need = (uint32_t)((n + 0xfff) & ~(size_t)0xfff);
-+	if (n >= 0x100000) {
-+		uint32_t aligned = (bundle_arena_used + 0xfffff) & ~0xfffffu;
++	align = (n >= 0x100000) ? 0x100000u : 0x1000u;
++
++	/* First fit in a freed block, keeping its alignment rule. */
++	for (i = 0; i < bundle_dma_nblocks; i++) {
++		struct bundle_dma_block *b = &bundle_dma_blocks[i];
++		uint32_t aligned, end, alloc_size;
++
++		if (b->used)
++			continue;
++		aligned = (b->off + align - 1) & ~(align - 1);
++		end = b->off + b->size;
++		if (aligned + need > end)
++			continue;
++		alloc_size = need;
++		if (end - (aligned + need) < 0x1000u)
++			alloc_size = end - aligned;
++		if (bundle_dma_nblocks + 2 >= BUNDLE_DMA_BLOCKS)
++			break;
++		if (aligned > b->off) {
++			uint32_t gap = aligned - b->off;
++
++			bundle_dma_block_insert(i + 1, b->off, gap, 0);
++			bundle_dma_blocks[i].off = aligned;
++			bundle_dma_blocks[i].size -= gap;
++			i++;
++			b = &bundle_dma_blocks[i];
++		}
++		b->used = 1;
++		if (alloc_size < b->size) {
++			bundle_dma_block_insert(i + 1, aligned + alloc_size,
++			    b->size - alloc_size, 0);
++			b->size = alloc_size;
++		}
++		*bus = BUNDLE_IOVA + aligned;
++		return (void *)(bundle_arena + aligned);
++	}
++
++	/* Bump allocation at the frontier. */
++	{
++		uint32_t aligned = (bundle_arena_used + align - 1) &
++		    ~(align - 1);
 +
 +		if (aligned != bundle_arena_used) {
-+			BUNDLE_LOG("dma_alloc align n=0x%lx used %x -> %x",
-+			    (unsigned long)n, bundle_arena_used, aligned);
++			if (n >= 0x100000)
++				BUNDLE_LOG("dma_alloc align n=0x%lx "
++				    "used %x -> %x", (unsigned long)n,
++				    bundle_arena_used, aligned);
++			if (bundle_dma_nblocks >= BUNDLE_DMA_BLOCKS)
++				return NULL;
++			bundle_dma_block_insert(bundle_dma_nblocks,
++			    bundle_arena_used, aligned - bundle_arena_used, 0);
 +			bundle_arena_used = aligned;
 +		}
++		if (bundle_arena_used + need > bundle_arena_bytes ||
++		    bundle_dma_nblocks >= BUNDLE_DMA_BLOCKS) {
++			BUNDLE_LOG("dma arena exhausted n=0x%lx used=0x%x of 0x%lx",
++			    (unsigned long)n, bundle_arena_used,
++			    (unsigned long)bundle_arena_bytes);
++			return NULL;
++		}
++		bundle_dma_block_insert(bundle_dma_nblocks,
++		    bundle_arena_used, need, 1);
++		*bus = BUNDLE_IOVA + bundle_arena_used;
++		bundle_arena_used += need;
++		return (void *)(bundle_arena + (*bus - BUNDLE_IOVA));
 +	}
-+	if (bundle_arena_used + need > bundle_arena_bytes) {
-+		BUNDLE_LOG("dma arena exhausted n=0x%lx used=0x%x of 0x%lx",
-+		    (unsigned long)n, bundle_arena_used,
-+		    (unsigned long)bundle_arena_bytes);
-+		return NULL;
-+	}
-+	*bus = BUNDLE_IOVA + bundle_arena_used;
-+	bundle_arena_used += need;
-+	return (void *)(bundle_arena + (*bus - BUNDLE_IOVA));
 +}
 +
 +static void
-+bundle_dma_free(__unused size_t n, __unused void *p, __unused uint64_t bus)
++bundle_dma_free(__unused size_t n, __unused void *p, uint64_t bus)
 +{
-+	/* the arena is one allocation released with the driver */
++	uint32_t off;
++	int i;
++
++	if (bus < BUNDLE_IOVA || bus >= BUNDLE_IOVA + bundle_arena_bytes)
++		return;
++	off = (uint32_t)(bus - BUNDLE_IOVA);
++	for (i = 0; i < bundle_dma_nblocks; i++) {
++		struct bundle_dma_block *b = &bundle_dma_blocks[i];
++
++		if (b->off != off)
++			continue;
++		if (!b->used)
++			return;
++		b->used = 0;
++		/* Coalesce with the next free block, then the previous. */
++		if (i + 1 < bundle_dma_nblocks &&
++		    !bundle_dma_blocks[i + 1].used &&
++		    b->off + b->size == bundle_dma_blocks[i + 1].off) {
++			b->size += bundle_dma_blocks[i + 1].size;
++			bundle_dma_block_remove(i + 1);
++		}
++		if (i > 0 && !bundle_dma_blocks[i - 1].used &&
++		    bundle_dma_blocks[i - 1].off +
++		    bundle_dma_blocks[i - 1].size == b->off) {
++			bundle_dma_blocks[i - 1].size += b->size;
++			bundle_dma_block_remove(i);
++		}
++		return;
++	}
++	BUNDLE_LOG("dma_free unknown bus=0x%llx", (unsigned long long)bus);
 +}
 +
 +static uint64_t
@@ -1913,9 +2031,20 @@ new file mode 100644
 +			if (wifi_rejoin_needed) {
 +				wifi_rejoin_needed = 0;
 +				if (want_join && join_stage == 4) {
-+					rejoin_at = bundle_now_ms() + 8000;
++					rejoin_at = bundle_now_ms() + 120000;
 +					BUNDLE_LOG("wifi rejoin scheduled "
-+					    "in 8 s (link_lost after join)");
++					    "in 120 s (link_lost after join)");
++				}
++			}
++			if (rejoin_at != 0 &&
++			    bundle_now_ms() >= rejoin_at && !wifi_link_up) {
++				struct nw_wifi_status wst;
++
++				nw_wifi_status_get(&wst);
++				if (wst.state == NW_STA_UP) {
++					rejoin_at = 0;
++					BUNDLE_LOG("wifi rejoin cancelled: "
++					    "mac80211 restored the link");
 +				}
 +			}
 +			if (rejoin_at != 0 &&
@@ -2475,10 +2604,9 @@ new file mode 100644
 +					}
 +				}
 +				if (bundle_execenv() == 3) {
-+					if (++rddm >= 2) {
++					if (++rddm == 2) {
 +						BUNDLE_LOG("firmware in RDDM; "
-+						    "worker stopped");
-+						break;
++						    "still pumping for recovery");
 +					}
 +				} else {
 +					rddm = 0;
