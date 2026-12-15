@@ -1925,7 +1925,11 @@ boot each, so the three columns differ only in what changed:
   directory recording it and the six preinstalled apps as state 1, the
   file survives reboot untouched but Calculator appears nowhere -- the
   missing piece is the LaunchServices/container registration a real
-  installd install creates. Do
+  installd install creates. Driving that install directly also does
+  nothing (measured 2026-12-15): a temporary SpringBoard hook probe
+  called `MIInstallerClient installURL:identity:targetingDomain:2`
+  on the staged Calculator and completed with no error, yet created no
+  journal entry, no container and no icon even after a reboot. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
