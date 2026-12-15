@@ -1936,7 +1936,13 @@ boot each, so the three columns differ only in what changed:
   its scope, cancel from SpringBoard fails to connect to
   installcoordinationd, and reusing that coordinator -- importance,
   empty ODR promises, transfer promise fulfilled -- creates no journal
-  entry and no icon either. Do
+  entry and no icon either. Deleting its persisted seed
+  (`.../systemgroup.com.apple.installcoordinationd/Library/InstallCoordination/Coordinators/com.apple.calculator_P.plist`,
+  valence 32 to 31) unblocks creation: a fresh process-scoped
+  Initiating coordinator accepts importance, empty ODR promises and a
+  completed transfer promise with no error, yet still writes no journal
+  entry and shows no icon -- the migrator's own install-options and
+  observer steps, skipped there, are apparently load-bearing. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
