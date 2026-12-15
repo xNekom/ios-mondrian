@@ -1905,7 +1905,15 @@ boot each, so the three columns differ only in what changed:
   files, about 1.3 MB each); a blob's filename is its descriptor UUID
   with the last byte XORed by 0xFF (measured on the blobs in the host
   image), but no blob under the computed names for datamigrator,
-  migrationpluginwrapper, installd or MobileInstallation exists there. Do
+  migrationpluginwrapper, installd or MobileInstallation exists there.
+  Disassembling `MICapabilitiesManager checkCapabilities:withOptions:error:`
+  (InstalledContentLibrary, resolved via the DSC symbols cache) shows a
+  per-capability loop: an installation-blacklist check first, then for
+  each required capability a device-value lookup (a C call with the
+  capability string and a null second argument) compared for equality
+  with the required value into a mismatches dictionary. Which Gestalt
+  keys the lookup asks for is still open -- the stub symbols for those
+  calls are not in the truncated workstation cache. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
