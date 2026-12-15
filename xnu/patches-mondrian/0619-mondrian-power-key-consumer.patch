@@ -1,0 +1,27 @@
+xnu 0619: publish the side button on the Consumer page again
+
+0616 moved the side button to Keyboard/Keypad Power (0x66) guessing
+backboardd times that usage. It does not: chrome declares the side
+button as Consumer page usage 0x30 (measured across Apple's simulator
+chrome bundles, and the usage backboardd's button observer matches,
+with volume at 0xE9/0xEA on the same page). With 0617 no longer
+blanking the panel on a held press, the Consumer usage is the one
+combination never actually tried on device: 0616's Keyboard page
+engaged no gesture at all (hold with volume-down only lowered the
+volume, measured 2026-12-15). Revert the page conversion; the tap
+blank deferral from 0617 stays.
+
+--- a/iokit/Kernel/arm/hid/MondrianHID.cpp
++++ b/iokit/Kernel/arm/hid/MondrianHID.cpp
+@@ -726,10 +726,7 @@
+ void
+ MondrianHIDButtons::key(UInt32 usage, bool down)
+ {
+-	UInt32 page = (usage == kHIDUsage_Csmr_Power) ?
+-	    kHIDPage_KeyboardOrKeypad : kHIDPage_Consumer;
+-	UInt32 u = (usage == kHIDUsage_Csmr_Power) ? kHIDUsage_KeyboardPower : usage;
+-	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), page, u, down);
++	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), kHIDPage_Consumer, usage, down);
+ 
+ 	if (event) {
+ 		IOLog("MONDRIAN HID: key 0x%x %s (%u clients)\n", (unsigned)usage, down ? "down" : "up",
