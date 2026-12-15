@@ -44,6 +44,10 @@ The CI picks a series with the `board` input of `.github/workflows/xnu.yml`:
 contiguous uncached DMA arena, firmware reads, the control transport
 `cfg80211_init` binds), the driver's 1 MiB BAR window mapped from
 `kernel_map`, and the W18 entry point behind `mondrianwifistack=1`
+| `0616` | the side button published as Keyboard/Keypad Power (0x66) instead
+of Consumer Power, so backboardd times it like stock iOS (tap locks,
+hold summons Siri, hold with a volume key raises the power-off slider,
+tap with volume up screenshots) instead of locking on any press
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is
