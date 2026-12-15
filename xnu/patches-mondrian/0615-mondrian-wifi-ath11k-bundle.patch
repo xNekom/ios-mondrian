@@ -173,7 +173,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,2523 @@
+@@ -0,0 +1,2564 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -1401,6 +1401,7 @@ new file mode 100644
 +static int wifi_dev_opened;
 +static volatile int wifi_link_up;
 +static volatile int wifi_rejoin_needed;
++static volatile unsigned long wifi_hb;
 +static unsigned wifi_rx_frames, wifi_rx_drops, wifi_tx_frames;
 +static unsigned dhcp_rx_logged;
 +static int dhcp_state, dhcp_ack_ready, dhcp_req_ready;
@@ -1957,6 +1958,36 @@ new file mode 100644
 +	}
 +}
 +
++extern void lx_running_dump(void);
++
++static void
++wifi_watchdog_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	unsigned long last = 0;
++	int stale = 0;
++
++	for (;;) {
++		unsigned long cur = wifi_hb;
++
++		delay(1000000);
++		if (cur == last) {
++			if (++stale >= 15) {
++				BUNDLE_LOG("watchdog: heartbeat stuck "
++				    "step=%lu where=%llu/%llx/%llu",
++				    cur,
++				    (unsigned long long)nw_wifi_where[0],
++				    (unsigned long long)nw_wifi_where[1],
++				    (unsigned long long)nw_wifi_where[3]);
++				lx_running_dump();
++				stale = 0;
++			}
++		} else {
++			stale = 0;
++			last = cur;
++		}
++	}
++}
++
 +void
 +mondrian_wifi_bundle_run(void)
 +{
@@ -1989,6 +2020,13 @@ new file mode 100644
 +	 * mode that comes later.
 +	 */
 +	nw_wifi_irq_mode(0);
++	{
++		thread_t wdthread = THREAD_NULL;
++
++		if (kernel_thread_start(wifi_watchdog_thread, NULL,
++		    &wdthread) == KERN_SUCCESS)
++			thread_deallocate(wdthread);
++	}
 +	{
 +		int rddm = 0;
 +		int want_scan = 0;
@@ -2030,7 +2068,10 @@ new file mode 100644
 +		    sizeof(want_join));
 +
 +		for (n = 0;; n++) {
-+			int busy = nw_wifi_step();
++			int busy;
++
++			wifi_hb = n;
++			busy = nw_wifi_step();
 +
 +			if (wifi_rejoin_needed) {
 +				wifi_rejoin_needed = 0;

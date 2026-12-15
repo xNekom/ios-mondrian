@@ -113,7 +113,7 @@ patch("shim/src/lx_rt.c",
       "  return NULL;\n"
       "}\n"
       "int lx_queue_work(struct work_struct *w) { return lx_queue_work_on(system_wq, w); }",
-      "current_work impl")
+      "current_work impl", marker="struct work_struct *lx_current_work(void) {")
 
 # --- 6. timeouts ---
 patch("out/ath11k-src/wmi.h",
@@ -307,5 +307,25 @@ for _chip in ('"wcn6855 hw2.0"', '"wcn6855 hw2.1"'):
     assert _done, _chip
     print(_chip, "fw_mac_sequence handled")
 _p.write_text("".join(_lines))
+
+# --- 8. running-work snapshot for the board watchdog ---
+patch("shim/include/lx_os.h",
+      "#define current_work() lx_current_work()",
+      "#define current_work() lx_current_work()\n"
+      "void lx_running_dump(void);",
+      "running_dump decl")
+patch("shim/src/lx_rt.c",
+      "int lx_queue_work(struct work_struct *w) { return lx_queue_work_on(system_wq, w); }",
+      "void lx_running_dump(void) {\n"
+      "  for (int i = 0; i < g_nrunning; i++) {\n"
+      "    if (g_running_queue[i])\n"
+      "      lx_log(3, \"lx: run[%d] work q=%s fn=%p\", i, g_running_queue[i]->name, ((struct work_struct *)g_running[i])->func);\n"
+      "    else\n"
+      "      lx_log(3, \"lx: run[%d] irq/timer ptr=%p\", i, g_running[i]);\n"
+      "  }\n"
+      "  if (!g_nrunning) lx_log(3, \"lx: run none\");\n"
+      "}\n"
+      "int lx_queue_work(struct work_struct *w) { return lx_queue_work_on(system_wq, w); }",
+      "running_dump impl", marker="void lx_running_dump(void) {")
 
 print("restart work fixup done")
