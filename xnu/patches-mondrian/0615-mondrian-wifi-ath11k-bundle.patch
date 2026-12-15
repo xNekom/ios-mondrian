@@ -173,7 +173,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,2453 @@
+@@ -0,0 +1,2523 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -2006,6 +2006,10 @@ new file mode 100644
 +		uint8_t wpa_sta_mac[6];
 +		int wpa_have_ptk = 0;
 +		uint64_t join_at = 0;
++		uint64_t wpa_at = 0;
++		uint8_t join_ssid_filter[32];
++		size_t join_ssid_filter_len = 0;
++		int join_ssid_loaded = 0;
 +		uint8_t join_ssid[32];
 +		size_t join_ssid_len = 0;
 +		uint8_t join_bssid[6];
@@ -2193,6 +2197,40 @@ new file mode 100644
 +				join_stage = 0;
 +				join_at = bundle_now_ms();
 +			}
++			if (want_join && join_stage == 0 &&
++			    !join_ssid_loaded) {
++				char sbuf[64];
++				int got = mondrian_root_read(
++				    "/private/var/vm/mondrian-wifi-ssid",
++				    sbuf, sizeof(sbuf) - 1, 0);
++
++				join_ssid_loaded = 1;
++				if (got > 0) {
++					size_t len = (size_t)got;
++					size_t cut = 0;
++
++					while (cut < len &&
++					    sbuf[cut] != '\n' &&
++					    sbuf[cut] != '\r' &&
++					    sbuf[cut] != '\0')
++						cut++;
++					len = cut;
++					while (len > 0 &&
++					    (sbuf[len - 1] == ' ' ||
++					    sbuf[len - 1] == '\n' ||
++					    sbuf[len - 1] == '\r'))
++						len--;
++					if (len > 0 &&
++					    len <= sizeof(join_ssid_filter)) {
++						memcpy(join_ssid_filter,
++						    sbuf, len);
++						join_ssid_filter_len = len;
++						BUNDLE_LOG("wifi ssid "
++						    "filter=%.*s", (int)len,
++						    join_ssid_filter);
++					}
++				}
++			}
 +			if (want_join && join_stage == 0 && ctrl_sess &&
 +			    bundle_ev_scan_done && last_bss > 0) {
 +				struct nw_bss_info best;
@@ -2219,12 +2257,26 @@ new file mode 100644
 +						}
 +						if (pass == 0 && is_mlo)
 +							continue;
++						if (join_ssid_filter_len &&
++						    (info.ssid_len !=
++						    join_ssid_filter_len ||
++						    memcmp(info.ssid,
++						    join_ssid_filter,
++						    join_ssid_filter_len)))
++							continue;
 +						if (!have ||
 +						    info.signal_dbm > best.signal_dbm) {
 +							best = info;
 +							have = 1;
 +						}
 +					}
++				}
++				if (!have && join_ssid_filter_len) {
++					BUNDLE_LOG("join: configured SSID not in "
++					    "scan (%d BSS); rescanning", last_bss);
++					scan_started = 0;
++					bundle_ev_scan_done = 0;
++					last_bss = -999;
 +				}
 +				if (have) {
 +					int rr;
@@ -2335,6 +2387,23 @@ new file mode 100644
 +					BUNDLE_LOG("join assoc result timeout");
 +					join_stage = 4;
 +				}
++			}
++			if (want_join && join_stage == 4 &&
++			    wpa_stage == 2 && wpa_at != 0 &&
++			    bundle_now_ms() - wpa_at > 30000) {
++				BUNDLE_LOG("wpa msg3 timeout; rejoining");
++				wpa_stage = 0;
++				wpa_have_ptk = 0;
++				wpa_at = 0;
++				join_stage = 0;
++				bundle_ev_assoc_status = -9999;
++				bundle_rep_auth = -9999;
++				bundle_rep_assoc = -9999;
++				bundle_ev_auth_frames = 0;
++				wpa_eapol_seen = bundle_rx_eapol_count;
++				scan_started = 0;
++				bundle_ev_scan_done = 0;
++				last_bss = -999;
 +			}
 +			if (want_join && join_stage == 4 &&
 +			    bundle_ev_assoc_status == 0) {
@@ -2474,6 +2543,7 @@ new file mode 100644
 +								BUNDLE_LOG("wpa msg2 tx rr=%d len=%zu",
 +								    bundle_ctrl_eapol(ctrl_sess,
 +								    join_bssid, tx, total), total);
++								wpa_at = bundle_now_ms();
 +								wpa_stage = 2;
 +							}
 +						} else if ((keyinfo & 0x0080) &&
