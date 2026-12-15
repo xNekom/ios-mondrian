@@ -10,7 +10,7 @@
 # watermark; a fetch can move a ref without a commit in this file changing.
 
 base = "mondrian"
-last_review = "2026-11-28"
+last_review = "2026-12-15"
 policy = "one verdict per commit; no silent merge; no rebase of a pushed branch"
 
 [[branch]]
@@ -117,6 +117,55 @@ repo = "joranv1/ios-sailfish"
 watermark = "2026-11-28"
 verdict = "read-only"
 note = "HEIC wallpaper conversion; no licence file, reimplement rather than copy."
+
+[[donor]]
+repo = "FoXLinne/UniXNU_marble"
+url = "https://github.com/FoXLinne/UniXNU_marble"
+watermark = "609784c452"
+verdict = "read-only"
+note = "Checked 2026-12-15: head is 2026-12-14 docs(usb) commits; the Ath12kWifi tree (shim, ath11k transport, build) is vendored locally from the pre-2026-12-13 import. No code import since."
+
+[[donor]]
+repo = "qiumochen/UniXNU-zizhan"
+url = "https://github.com/qiumochen/UniXNU-zizhan"
+watermark = "b6cd989db6"
+verdict = "read-only"
+note = "Checked 2026-12-15 (head same day, Phase 76): power-button patches 0010/0048 and PongPower reads informed the kernel long-press handling; no verbatim import."
+
+[[donor]]
+repo = "YinCQL/UniXNU-picasso"
+url = "https://github.com/YinCQL/UniXNU-picasso"
+watermark = "a8916c9fd0"
+verdict = "read-only"
+note = "Checked 2026-12-15: head 2026-11-19. Its real-device HID path is the only donor evidence of a firing SpringBoard long-press recognizer; reference for the buttons service shape, no code imported yet."
+
+[[donor]]
+repo = "tddworks/baguette"
+url = "https://github.com/tddworks/baguette"
+watermark = "533c266f4e"
+verdict = "read-only"
+note = "Checked 2026-12-15 at v0.6.0: release notes are camera/remote only, buttons design unchanged from the v0.5.5 text already read. Simulator-side evidence for the buttons service shape, no import."
+
+[[donor]]
+repo = "UniXNU/UniXNU"
+url = "https://github.com/UniXNU/UniXNU"
+watermark = "46e733132a"
+verdict = "read-only"
+note = "Checked 2026-12-15: head 2026-12-12; ShengHidInput donor for the real-device HID shape. No import yet."
+
+[[donor]]
+repo = "Chengdong-Yu/pong-wifi"
+url = "https://github.com/Chengdong-Yu/pong-wifi"
+watermark = "d2e33ca6e0"
+verdict = "read-only"
+note = "Checked 2026-12-15: single 2026-11-02 import commit; superseded as a source by the zizhan tree."
+
+[[donor]]
+repo = "torvalds/linux"
+url = "https://github.com/torvalds/linux"
+watermark = "458c607"
+verdict = "taken"
+note = "Pinned v7.0.14 ath11k/mac80211/cfg80211/MHI sources vendored by tools/wifi prepare scripts; upstream Mainline recovery fixes (Bairaktaris, Griffin) are ported as fixups in tools/wifi/fix-restart-work.py with attribution."
 
 [[local]]
 branch = "fix/ios16-ring-tools"
