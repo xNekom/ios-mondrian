@@ -1942,7 +1942,14 @@ boot each, so the three columns differ only in what changed:
   Initiating coordinator accepts importance, empty ODR promises and a
   completed transfer promise with no error, yet still writes no journal
   entry and shows no icon -- the migrator's own install-options and
-  observer steps, skipped there, are apparently load-bearing. Do
+  observer steps, skipped there, are apparently load-bearing. Adding
+  them does not change the outcome (measured 2026-12-15): with a real
+  observer registered, the placeholder promise created and completed,
+  install options set (`setInstallTargetType:1`, `setLsInstallType:6`,
+  `setSystemAppInstall:YES`, `setPerformAPFSClone:NO`) and the transfer
+  promise fulfilled, every step returns no error yet no journal entry,
+  container or icon appears -- the daemon appears to ignore installs
+  from this process context entirely. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
