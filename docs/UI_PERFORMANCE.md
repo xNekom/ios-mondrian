@@ -1911,9 +1911,15 @@ boot each, so the three columns differ only in what changed:
   per-capability loop: an installation-blacklist check first, then for
   each required capability a device-value lookup (a C call with the
   capability string and a null second argument) compared for equality
-  with the required value into a mismatches dictionary. Which Gestalt
-  keys the lookup asks for is still open -- the stub symbols for those
-  calls are not in the truncated workstation cache. Do
+  with the required value into a mismatches dictionary. The lookup is
+  `MGCopyAnswer(capability, NULL)` (trampoline in libMobileGestalt,
+  followed through the DSC), and measured live through a temporary
+  SpringBoard hook probe on 2026-12-15 it answers true for `arm64`,
+  `bluetooth`, `telephony`, `accelerometer`, `gyroscope`, `gps`, `wifi`,
+  `microphone` and `arkit`, false for `nfc`, and null for `wlan` and
+  `camera`: every staged app requires only `arm64` (Measure also
+  `arkit`), so the capability check passes here and is not why nothing
+  installs. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
