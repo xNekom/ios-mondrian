@@ -130,11 +130,13 @@ Current blockers, in order:
    too (IO80211 registry published at connect time, system DORA
    observed; measured 2026-12-14). A no-reboot soak held the link about
    35 minutes with traffic both ways and no panic, then the firmware
-   crashed (`MHI_CB_EE_RDDM`); the board now rejoins on `link_lost`,
-   but the radio never finishes restarting after the crash, so
-   rescans never complete and the link stays down (measured
-   2026-12-14). Open: that recovery, the iOS `wifid` surface, and
-   camera remains absent.
+   crashed (`MHI_CB_EE_RDDM`). The crash recovery completes on the
+   dispatcher now (fixups in `tools/wifi/fix-restart-work.py` plus a
+   free-list DMA arena: two crashes in one boot recovered with the
+   link up in every sampled diag and frames growing across both, no
+   reboot; measured 2026-12-15, `docs/MONDIAN_WIRELESS.md`). Open: the
+   crash trigger itself, the intermittent worker wedge, the iOS
+   `wifid` surface, and camera remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:

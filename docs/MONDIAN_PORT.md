@@ -370,13 +370,19 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    with frames moving both ways and no panic (measured 2026-12-14),
    then the firmware crashed (`MHI_CB_EE_RDDM`, hardware restart
    requested, repeated system errors) and the station deauthenticated
-   by local choice. The board worker now rejoins on `link_lost`
-   (rescan, join and WPA cycle scheduled 8 s later, with scan/auth
-   retries; measured 2026-12-14), but the radio never finishes its
-   firmware restart after a crash: scans are accepted and never
-   complete, so the link stays down. What remains is that
-   crash/recovery below the board client, the rekey/toggle/sleep
-   checks and the iOS `wifid` surface. The vendor
+   by local choice. The crash recovery now completes on the
+   dispatcher (donor fixups in `tools/wifi/fix-restart-work.py`:
+   IO-flagged recovery queues, power-cycle before the recovery_start
+   wait, WMI held back while `ATH11K_FLAG_RECOVERY`, `CRASH_FLUSH`
+   cleared only after the rings rebuild, `support_fw_mac_sequence`
+   off for WCN6855 so mac80211 reconfigures instead of disconnecting,
+   and a free-list DMA arena so recovery cycles stop leaking ring
+   allocations): two crashes in one boot recovered with the restart
+   work completing, the link up in every sampled diag and frames
+   growing across both, no reboot (measured 2026-12-15). The board
+   rejoin on `link_lost` remains as backstop. What remains is the
+   firmware crash trigger itself, the rekey/toggle/sleep checks, the
+   intermittent worker wedge and the iOS `wifid` surface. The vendor
    configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
 10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive

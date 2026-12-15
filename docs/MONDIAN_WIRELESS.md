@@ -1672,13 +1672,27 @@ error detected`), WMI commands timed out (`failed to enable dynamic
 bw`), mac80211 deauthenticated by local choice (reason 3) and the
 board stayed at `link=0` with frozen counters: the restart path does
 not bring the station back on its own. The ten-minute duration is
-met; the no-crash-loop criterion is not. The board worker now
-schedules a rejoin on `link_lost` (measured 2026-12-14: reset the
-scan/join/WPA/board-DHCP state, rescan with retries, re-associate):
-the rejoin fires and scan requests are accepted, but after a crash
-the radio never finishes its firmware restart, `scan_done` never
-arrives and the link stays down. The stall is below the board
-client, in the ath11k restart path. The
+met; the no-crash-loop criterion is not. The recovery now completes
+on the single dispatcher stack (measured 2026-12-15; donor fixups in
+`tools/wifi/fix-restart-work.py`, applied at archive build): the
+recovery queues (`ath11k_wq`, `ath11k_aux_wq`, the QMI event queue,
+`mhi_hiprio_wq`, `qmi_msg_handler`) run as IO-completion work through
+synchronous waits, `ath11k_core_reset` power-cycles before waiting
+`recovery_start` (the two-completion rendezvous cannot ping-pong on
+one stack), WMI commands from non-restart-work senders are held back
+while `ATH11K_FLAG_RECOVERY` is set, `CRASH_FLUSH` is cleared only
+after the rings are rebuilt, `conf_mutex` is dropped across the
+reconfigure wait, and `support_fw_mac_sequence` is off for WCN6855 so
+mac80211 reconfigures the station instead of disconnecting it (the
+disconnect peer flush re-crashed the freshly restarted firmware). The
+DMA arena gained a coalescing free-list: without it the third
+recovery died with `-ENOMEM` (`reconfigure_on_crash ret=-12`) from
+leaked ring allocations. With all of that, two firmware crashes in
+one boot recovered completely (`restart_work done`, link up in every
+sampled diag, frames growing across both, no reboot); the board
+rejoin on `link_lost` remains as backstop. The crash trigger itself
+is still open, and the separate intermittent worker wedge (assoc and
+mid-traffic) still silences the worker on some boots. The
 ifnet itself is published (measured 2026-12-13: DLIL logs `ifnet_attach:
 ... interface en0 ... Proceeding` and the board logs `wifi en0
 attached`): the board registers the donor events before
