@@ -52,6 +52,16 @@ per named thread. Do not read `tools/usb-ring.py fps` as the frame rate: it
 samples eight rows over USB at about 26 Hz and only counts the rows that
 change, so it under-reports a moving animation.
 
+**Measured 2026-12-15 on the GLES window server (`mondrian_gpu_hook=1`,
+`mondrianfb_fps=1`):** Settings scrolls present 101-112/s and home-screen
+page swipes 112-119/s (`tick` mostly in the carried bucket, `vsync`
+8333 us, `intf +105..+120`, copy 1.2-3.1 ms, `gpuwait` under 1.7 ms), at
+thermal level 1 (68-72 C, domain 0 capped at 1228 MHz) -- the panel tick
+stays at 120 and the misses are the 1-13 ticks a second that find no
+finished frame, concentrated at swipe starts and settles. The idle frame
+rate is 0-1/s by design; read the meter only while the screen moves and
+always next to the `MONDRIAN THERM` level.
+
 **Every frame rate above is a throttled one, and the throttle is the first
 thing to rule out (measured 2026-12-06).** The kernel's thermal loop at 72 °C
 capped every CPU domain to row 0 (`MONDRIAN THERM: 72.0 C level 2 capped`,
