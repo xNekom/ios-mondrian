@@ -1873,6 +1873,27 @@ boot each, so the three columns differ only in what changed:
   and LaunchServices' map), so the fix is to run or seed the migrator
   (`/System/Library/DataClassMigrators/SystemAppMigrator.migrator`), not to put
   files under `/Applications`.
+  **Measured 2026-12-15: running it here installs nothing and deletes the
+  staged bundles.** Removing `LastSystemVersion` from
+  `/private/var/mobile/Library/Preferences/com.apple.migration.plist` (the
+  seed `ios-root-tweaks.py` writes) opens the DataMigration gate;
+  `MISystemAppMigrator` then empties `/private/var/staged_system_apps`
+  (valence 32 to 0) while `/Applications` keeps valence 143 and the App
+  Library still lists only the six preinstalled apps, so every install
+  failed or was capability-skipped and the staged copies were still
+  removed. DataMigration as a whole needs more than 25 minutes at the
+  progress bar on this port (aborted near 96%). Do not open the gate on a
+  flashed root until the migrator's skip/fail reason is known from its log;
+  the staged bundles survive only in the host image.
+- **Wallpapers set and render; the Settings previews do not (measured
+  2026-12-15).** Settings > Wallpaper opens, the gallery lists every
+  collection from `/Library/Wallpaper` (Emoji, Color and the still
+  Collections render real thumbnails), and picking a still, Add, then
+  "Set as Wallpaper Pair" puts it on the lock and home screens. Two holes
+  remain: the CURRENT previews in Settings > Wallpaper stay flat gray and
+  the Astronomy cards stay blank white (those two preview paths share a
+  renderer that produces nothing here), and gradients show horizontal
+  banding on screen.
 - **A switch draws its track and not its knob, and the knob is an image.**
   Measured 2026-11-20 on the Settings list (its Airplane Mode row is the first
   one on screen): the track is a plain colour layer (`bg 78788052`,
