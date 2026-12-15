@@ -380,8 +380,12 @@ build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
    allocations): two crashes in one boot recovered with the restart
    work completing, the link up in every sampled diag and frames
    growing across both, no reboot (measured 2026-12-15). The board
-   rejoin on `link_lost` remains as backstop. What remains is the
-   firmware crash trigger itself, the rekey/toggle/sleep checks, the
+   rejoin on `link_lost` remains as backstop. The board supplicant
+   also answers GTK rekey (stage-9 msg1 with the established PTK;
+   code-verified, no rekey observed in a 61-minute board-time watch).
+   What remains is the firmware crash trigger itself, the live rekey
+   observation, radio toggle and sleep/wake (no board-reachable rfkill
+   or sleep test surface yet; wake needs a physical button), the
    intermittent worker wedge and the iOS `wifid` surface. The vendor
    configuration the port must satisfy is
    `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
