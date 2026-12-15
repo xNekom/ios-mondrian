@@ -1900,7 +1900,12 @@ boot each, so the three columns differ only in what changed:
   capability-skips every app or simply never gets scheduled is still open.
   Parsing the phone's unified-log store (49 Persist `.tracev3` files with
   the Mandiant parser) shows the datamigrator and plugin wrapper spawning
-  but their own messages are DSC shared strings, unresolved offline. Do
+  but their own messages are DSC shared strings, unresolved offline. The
+  string blobs live on the phone in `/private/var/db/uuidtext/dsc/` (287
+  files, about 1.3 MB each); a blob's filename is its descriptor UUID
+  with the last byte XORed by 0xFF (measured on the blobs in the host
+  image), but no blob under the computed names for datamigrator,
+  migrationpluginwrapper, installd or MobileInstallation exists there. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
