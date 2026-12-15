@@ -1873,18 +1873,24 @@ boot each, so the three columns differ only in what changed:
   and LaunchServices' map), so the fix is to run or seed the migrator
   (`/System/Library/DataClassMigrators/SystemAppMigrator.migrator`), not to put
   files under `/Applications`.
-  **Measured 2026-12-15: running it here installs nothing and deletes the
-  staged bundles.** Removing `LastSystemVersion` from
+  **Measured 2026-12-15: DataMigration does not finish here, and the
+  migrator never installs.** Removing `LastSystemVersion` from
   `/private/var/mobile/Library/Preferences/com.apple.migration.plist` (the
-  seed `ios-root-tweaks.py` writes) opens the DataMigration gate;
-  `MISystemAppMigrator` then empties `/private/var/staged_system_apps`
-  (valence 32 to 0) while `/Applications` keeps valence 143 and the App
-  Library still lists only the six preinstalled apps, so every install
-  failed or was capability-skipped and the staged copies were still
-  removed. DataMigration as a whole needs more than 25 minutes at the
-  progress bar on this port (aborted near 96%). Do not open the gate on a
-  flashed root until the migrator's skip/fail reason is known from its log;
-  the staged bundles survive only in the host image.
+  seed `ios-root-tweaks.py` writes) opens the gate and the progress bar
+  runs. On the first run `MISystemAppMigrator` emptied
+  `/private/var/staged_system_apps` (valence 32 to 0) while
+  `/Applications` kept valence 143 and the App Library still listed only
+  the six preinstalled apps. With only Calculator restored to staged, two
+  further runs left it staged and untouched for about 110 minutes at a
+  full progress bar, and `LastSystemVersion` was never written back: the
+  migration does not complete on this port, so whether the migrator
+  capability-skips every app or simply never gets scheduled is still open.
+  Parsing the phone's unified-log store (49 Persist `.tracev3` files with
+  the Mandiant parser) shows the datamigrator and plugin wrapper spawning
+  but their own messages are DSC shared strings, unresolved offline. Do
+  not open the gate on a flashed root: it can delete the staged bundles
+  without installing anything, and the remaining copies live only in the
+  host image.
 - **Wallpapers set and render; the Settings previews do not (measured
   2026-12-15).** Settings > Wallpaper opens, the gallery lists every
   collection from `/Library/Wallpaper` (Emoji, Color and the still
