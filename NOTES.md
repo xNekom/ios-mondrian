@@ -135,8 +135,9 @@ Current blockers, in order:
    free-list DMA arena: two crashes in one boot recovered with the
    link up in every sampled diag and frames growing across both, no
    reboot; measured 2026-12-15, `docs/MONDIAN_WIRELESS.md`). Open: the
-   crash trigger itself, the intermittent worker wedge, the iOS
-   `wifid` surface, and camera remains absent.
+   crash trigger itself, the intermittent worker wedge (now watched by
+   a heartbeat watchdog that dumps the running-work stack),
+   the iOS `wifid` surface, and camera remains absent.
 2. **Audio output works for media; system sounds are the open half.** A
    patched root (the kind-1 dsc patch in the image, the HAL as its own
    `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:

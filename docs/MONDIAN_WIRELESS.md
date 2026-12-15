@@ -1701,8 +1701,14 @@ leaked ring allocations. With all of that, two firmware crashes in
 one boot recovered completely (`restart_work done`, link up in every
 sampled diag, frames growing across both, no reboot); the board
 rejoin on `link_lost` remains as backstop. The crash trigger itself
-is still open, and the separate intermittent worker wedge (assoc and
-mid-traffic) still silences the worker on some boots. The
+is still open. A board watchdog thread now watches the worker
+heartbeat: if the worker stops inside a `nw_wifi_step` for ~15 s it
+logs the step number, the shim `where` fields and the running-work
+stack (`lx_running_dump`), so a recurrence names the stuck work
+instead of looking like a silent death. In the measured watch after
+that (2026-12-15) one boot ran about 39 minutes of board time with a
+firmware crash recovered mid-watch, frames growing across it and no
+watchdog firing. The
 ifnet itself is published (measured 2026-12-13: DLIL logs `ifnet_attach:
 ... interface en0 ... Proceeding` and the board logs `wifi en0
 attached`): the board registers the donor events before
