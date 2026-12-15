@@ -1,0 +1,110 @@
+xnu 0622: irqregs ring command + IRQ line sample counters
+
+0581 made the report thread poll every 10 ms because the IRQ-gated read
+never sees GPIO21 low, but nothing could read the pad back after init:
+the boot-time dump shows the bootloader state (cfg 0x1 pull-down, intr
+0xe2 disabled) and the init then writes pull-up, after which the line
+state is invisible from the host (there is no rr handler in this kernel).
+
+mondrian_touch_irq_regs() returns the four TLMM registers of GPIO21 as
+the init left them, and the report thread now counts how often it
+samples the line low: an instantaneous read misses an assert that the
+poll read clears within the same tick, the counter does not. The gate
+reads the same sampled level, so poll and gated behaviour are unchanged.
+
+diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
+index 5ec64bf..7b75ec1 100644
+--- a/bsd/dev/mondrian_touch.c
++++ b/bsd/dev/mondrian_touch.c
+@@ -1346,12 +1346,46 @@ mondrian_touch_event_gap_report(void)
+ 	}
+ }
+ 
++/*
++ * IRQ line samples from the report thread: every pass of the drain loop
++ * reads IN_OUT once, so low/samples says whether the part ever asserts
++ * GPIO21 at the poll cadence. Exported through mondrian_touch_irq_regs()
++ * for the irqregs ring command; an instantaneous read alone misses an
++ * assert the poll read clears within the same tick.
++ */
++static uint32_t mondrian_touch_irq_samples;
++static uint32_t mondrian_touch_irq_low;
+ uint32_t
+ mondrian_touch_poll_count(void)
+ {
+ 	return mondrian_touch_polls;
+ }
+ 
++/*
++ * Live TLMM state of the IRQ pad (GPIO21) for the irqregs ring command:
++ * CFG, IN_OUT, INTR_CFG and INTR_STATUS as the init left them, plus the
++ * report thread's low-line sample count. Returns -1 before the touch
++ * start has mapped the pad.
++ */
++int
++mondrian_touch_irq_regs(uint32_t *cfg, uint32_t *inout, uint32_t *intr_cfg,
++    uint32_t *intr_status, uint32_t *low, uint32_t *samples)
++{
++	if (mondrian_touch_irq_page == 0) {
++		return -1;
++	}
++	*cfg = mondrian_tlmm_read(mondrian_touch_irq_page, MONDRIAN_TLMM_CFG);
++	*inout = mondrian_tlmm_read(mondrian_touch_irq_page,
++	    MONDRIAN_TLMM_IN_OUT);
++	*intr_cfg = mondrian_tlmm_read(mondrian_touch_irq_page,
++	    MONDRIAN_TLMM_INTR_CFG);
++	*intr_status = mondrian_tlmm_read(mondrian_touch_irq_page,
++	    MONDRIAN_TLMM_INTR_STATUS);
++	*low = mondrian_touch_irq_low;
++	*samples = mondrian_touch_irq_samples;
++	return 0;
++}
++
+ uint32_t
+ mondrian_touch_event_count(void)
+ {
+@@ -1950,9 +1984,17 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 					down = true;
+ 				}
+ 			}
+-			if (!mondrian_touch_poll && !down &&
+-			    (mondrian_tlmm_read(mondrian_touch_irq_page, MONDRIAN_TLMM_IN_OUT) & 1) != 0) {
+-				break;
++			{
++				uint32_t level = mondrian_tlmm_read(mondrian_touch_irq_page,
++				    MONDRIAN_TLMM_IN_OUT) & 1;
++
++				mondrian_touch_irq_samples++;
++				if (level == 0) {
++					mondrian_touch_irq_low++;
++				}
++				if (!mondrian_touch_poll && !down && level != 0) {
++					break;
++				}
+ 			}
+ 			(void)mondrian_goodix_read(mondrian_touch_data_addr, head, sizeof(head));
+ 			mondrian_touch_reports_read++;
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+index 4fde8b0..2f32835 100644
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -3330,6 +3330,19 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
+ 				ud_cmd_amp(so, peer, cmd);
+ 			} else if (strncmp(cmd, "tdm", 3) == 0) {
+ 				ud_cmd_tdm(so, peer, cmd);
++			} else if (strcmp(cmd, "irqregs") == 0) {
++				extern int mondrian_touch_irq_regs(uint32_t *, uint32_t *,
++				    uint32_t *, uint32_t *, uint32_t *, uint32_t *);
++				uint32_t cfg = 0, inout = 0, intrcfg = 0;
++				uint32_t intrstat = 0, low = 0, samples = 0;
++				int rc = mondrian_touch_irq_regs(&cfg, &inout,
++				    &intrcfg, &intrstat, &low, &samples);
++				char out[160];
++				int n = snprintf(out, sizeof(out),
++				    "irqregs rc=%d cfg=0x%x inout=0x%x intrcfg=0x%x intrstat=0x%x low=%u/%u\n",
++				    rc, cfg, inout, intrcfg, intrstat, low, samples);
++
++				ud_cmd_send(so, peer, out, (size_t)n);
+ 			} else if (strcmp(cmd, "gpustat") == 0) {
+ 				ud_cmd_gpustat(so, peer, cmd);
+ 			} else if (strcmp(cmd, "temp") == 0) {

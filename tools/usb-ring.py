@@ -642,7 +642,7 @@ def main():
                                  "btuart", "wififw", "wifibhi", "wifistat",
                                  "wifistage",
                                  "rf", "blkdump", "alt", "kill", "say", "fps", "del", "deltree", "ls", "wait", "pbs", "mkdir",
-                                 "amp", "tdm", "prm", "camera", "proc"))
+                                 "amp", "tdm", "prm", "camera", "proc", "irqregs"))
     parser.add_argument("args", nargs="*")
     parser.add_argument("--timeout", type=float, default=60.0,
                         help="seconds to wait for the dump (default 60)")
@@ -811,7 +811,7 @@ def main():
     if args.command in ("sr", "sw", "si", "sf", "smw", "sa", "sav", "keys", "blob",
                         "rtc", "execdeny", "gpukeep", "gpustat", "gpuperf", "temp", "tsens",
                         "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw",
-                        "spmimap", "kill", "say", "btuart", "wififw", "wifibhi", "wifistat",
+                        "spmimap", "kill", "say", "btuart", "wififw", "wifibhi", "wifistat", "irqregs",
                         "wifistage",
                         "pbs"):
         # wififw reads and uploads the AMSS image, so it answers after seconds.
