@@ -1611,6 +1611,16 @@ Four board facts cost a boot each and are the shape of the integration:
   Publishing IONetworkStack/IO80211 objects during the stage-4/assoc
   window wedges most boots at the same step; at `connect_done` it is
   stable and the system opens the stack immediately.
+- **Pin the join SSID.** The board picks the strongest non-MLO BSS by
+  default; in this environment a neighbouring AP with the same provider
+  prefix but a different PSK sometimes won, every msg2 MIC was rejected,
+  the AP deauthenticated after retries (reason 15) and the board sat in
+  its WPA stage forever (diag advancing, frames=0, so it looks like a
+  wedge but is not). The join now reads
+  `/private/var/vm/mondrian-wifi-ssid` and only considers matching BSS
+  entries (rescanning until it appears), and a 30 s msg3 timeout
+  restarts the join. Measured 2026-12-15: three consecutive boots
+  linked on the first attempt.
 - **Known issue: `msdu_done` attention drops.** ath11k warns and drops
   MSDUs whose RX attention lacks the msdu_done bit (~1290 in two
   minutes, `dp_rx.c`), while ordinary traffic still flows. The
