@@ -56,7 +56,10 @@ change, so it under-reports a moving animation.
 `mondrianfb_fps=1`):** Settings scrolls present 101-112/s and home-screen
 page swipes 112-119/s (`tick` mostly in the carried bucket, `vsync`
 8333 us, `intf +105..+120`, copy 1.2-3.1 ms, `gpuwait` under 1.7 ms), at
-thermal level 1 (68-72 C, domain 0 capped at 1228 MHz) -- the panel tick
+thermal level 1 (68-72 C, domain 0 capped at 1228 MHz); at thermal level
+0 (57.6 C, domain 0 at 1324 MHz) Settings scrolls sustained 98-116/s, the
+same range -- the governor cap is not the scroll limit at these clocks.
+The panel tick
 stays at 120 and the misses are the 1-13 ticks a second that find no
 finished frame, concentrated at swipe starts and settles. The idle frame
 rate is 0-1/s by design; read the meter only while the screen moves and
