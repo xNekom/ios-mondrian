@@ -1929,7 +1929,14 @@ boot each, so the three columns differ only in what changed:
   nothing (measured 2026-12-15): a temporary SpringBoard hook probe
   called `MIInstallerClient installURL:identity:targetingDomain:2`
   on the staged Calculator and completed with no error, yet created no
-  journal entry, no container and no icon even after a reboot. Do
+  journal entry, no container and no icon even after a reboot. The IX
+  route is equally stuck (same day): a global RestoringDemoted
+  coordinator for Calculator already exists (creator SystemAppMigrator,
+  from the aborted migrations), process-scoped creation conflicts with
+  its scope, cancel from SpringBoard fails to connect to
+  installcoordinationd, and reusing that coordinator -- importance,
+  empty ODR promises, transfer promise fulfilled -- creates no journal
+  entry and no icon either. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
