@@ -48,6 +48,12 @@ contiguous uncached DMA arena, firmware reads, the control transport
 of Consumer Power, so backboardd times it like stock iOS (tap locks,
 hold summons Siri, hold with a volume key raises the power-off slider,
 tap with volume up screenshots) instead of locking on any press
+| `0617` | the panel blank deferred to a power tap's release (<600 ms), so a
+held press no longer blacks the panel instantly and long-press gestures
+get their chance
+| `0618` | power held two seconds (without volume-up) powers off cleanly
+from the SPMI key thread (`mondrian_poweroff`), since backboardd never
+engages its long-press gestures for our HID button service
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is
