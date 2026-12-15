@@ -1,0 +1,49 @@
+xnu 0618: power held two seconds powers off cleanly
+
+Backboardd never engages its long-press gestures (Siri, and the
+power-off slider with a volume key held) for our HID button service:
+measured on device (2026-12-15), holding power with volume-down only
+lowered the volume, and holding power alone gave no slider either.
+The panel blank on tap (0617) no longer hides a held press, so the
+kernel takes the long press itself: power held for two seconds
+(without volume-up, which stays the 0533 recovery chord) calls
+mondrian_poweroff() -- root sync, log flush, USB stop, PSCI system
+off -- well before the PMIC long-press hardware reset. A tap still
+locks exactly as before.
+
+--- a/bsd/dev/mondrian_spmi.c
++++ b/bsd/dev/mondrian_spmi.c
+@@ -662,6 +662,7 @@
+ {
+ 	static int chan;
+ 	static int recovery_chord;
++	static int power_hold;
+ 	int ticks = MAX(hz / MONDRIAN_SPMI_HZ, 1);
+ 	uint8_t pon = 0, gpio = 0;
+ 	bool have = false;
+@@ -720,6 +721,25 @@
+ 		} else {
+ 			recovery_chord = 0;
+ 		}
++		/*
++		 * Power held alone (or with volume-down) for two seconds:
++		 * power off cleanly here, long before the PMIC's hardware
++		 * long-press reset. Volume-up held is the recovery chord
++		 * above and keeps its meaning. Backboardd never shows the
++		 * slider for our HID button service, and the panel blank
++		 * on tap (0617) no longer hides a held press either.
++		 */
++		if ((p & 0x80u) != 0 && (g & 1u) != 0) {
++			if (++power_hold >= 2 * MONDRIAN_SPMI_HZ) {
++				extern void mondrian_poweroff(void);
++
++				printf("MONDRIAN SPMI: power held 2s, "
++				    "powering off\n");
++				mondrian_poweroff();
++			}
++		} else {
++			power_hold = 0;
++		}
+ 		pon = p;
+ 		gpio = g;
+ 	}
