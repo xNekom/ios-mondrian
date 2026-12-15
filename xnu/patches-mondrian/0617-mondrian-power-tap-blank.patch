@@ -1,0 +1,89 @@
+xnu 0617: blank the panel on a power tap, not on the press
+
+0303 blanked the panel on the power key's down edge so the lock
+animation could not relight it. That also kills every long-press
+gesture: the panel goes black the instant the button is detected, so
+the power-off slider (side button + a volume key held) and Siri
+(side button held) can never appear, even though backboardd times the
+press correctly from the HID edges 0301 publishes. Defer the blank to
+the release when the press was short (<600 ms, a tap/lock); a held
+press is left to backboardd, which manages the panel for its own
+gestures, and the idle timer still blanks a panel iOS leaves lit.
+
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -946,6 +946,7 @@
+ 	uint64_t      fBlankFirstPresent; /* first present in the current burst */
+ 	uint32_t      fBlankPresents;     /* presents in the current burst */
+ 	bool          fBlankRequest;      /* the power key asked for black now */
++	uint64_t      fPowerDownTicks;    /* press start for the tap blank */
+ 	bool          fHoldBlank;         /* swallow the lock animation */
+ 	uint64_t      fHoldBlankUntil;
+ 	uint64_t      fWakeArmedTicks;    /* input asked for the next frame */
+@@ -1600,6 +1601,7 @@
+ 	fBlankFirstPresent = 0;
+ 	fBlankPresents = 0;
+ 	fBlankRequest = false;
++	fPowerDownTicks = 0;
+ 	fHoldBlank = false;
+ 	fHoldBlankUntil = 0;
+ 	fWakeArmedTicks = 0;
+@@ -3727,7 +3729,7 @@
+  * first frame through instead of waiting for the burst.
+  */
+ extern "C" void
+-mondrian_fb_power_key(void)
++mondrian_fb_power_press(bool down)
+ {
+ 	AppleCLCD *fb = gMondrianFB;
+ 	uint64_t arm, grace;
+@@ -3752,8 +3754,18 @@
+ 		fb->fPanelOnPending = true;
+ 		fb->fActivityTicks = mach_absolute_time() + grace;
+ 		IOLog("MONDRIAN FB: panel wake (power key)\n");
+-	} else {
+-		fb->fBlankRequest = true;
++	} else if (down) {
++		fb->fPowerDownTicks = mach_absolute_time();
++	} else if (fb->fPowerDownTicks != 0) {
++		uint64_t held_ns = 0;
++		uint64_t now = mach_absolute_time();
++
++		absolutetime_to_nanoseconds(now - fb->fPowerDownTicks, &held_ns);
++		fb->fPowerDownTicks = 0;
++		/* A tap locks (blank now); a hold belongs to backboardd's
++		 * long-press gestures, which manage the panel themselves. */
++		if (held_ns < 600000000ULL)
++			fb->fBlankRequest = true;
+ 	}
+ }
+ 
+--- a/iokit/Kernel/arm/hid/MondrianHID.cpp
++++ b/iokit/Kernel/arm/hid/MondrianHID.cpp
+@@ -1012,7 +1012,7 @@
+ 	collection->release();
+ }
+ 
+-extern "C" void mondrian_fb_power_key(void);
++extern "C" void mondrian_fb_power_press(bool down);
+ extern "C" void mondrian_fb_touch_activity(void);
+ 
+ /* key: 0 power, 1 volume up, 2 volume down, 3 home, 4/5 display brightness */
+@@ -1027,12 +1027,12 @@
+ 	};
+ 
+ 	/*
+-	 * The side button is the display-off signal this driver gets: iOS
+-	 * locks on the same press, so blank the panel now instead of waiting
+-	 * for the idle timer. The host's synthetic key takes this path too.
++	 * The panel blanks on a tap (a press released quickly); a held
++	 * press belongs to backboardd's long-press gestures, which manage
++	 * the panel themselves. The host's synthetic key takes this too.
+ 	 */
+-	if (key == 0 && down) {
+-		mondrian_fb_power_key();
++	if (key == 0) {
++		mondrian_fb_power_press(down != 0);
+ 	}
+ 	if (gSweetButtons && key >= 0 && key < (int)(sizeof(usages) / sizeof(usages[0]))) {
+ 		gSweetButtons->key(usages[key], down != 0);
