@@ -1919,7 +1919,13 @@ boot each, so the three columns differ only in what changed:
   `microphone` and `arkit`, false for `nfc`, and null for `wlan` and
   `camera`: every staged app requires only `arm64` (Measure also
   `arkit`), so the capability check passes here and is not why nothing
-  installs. Do
+  installs. Seeding alone does not fix it either (measured 2026-12-15):
+  with Calculator copied into `/Applications` and
+  `SystemAppInstallState.plist` in installd's MobileInstallation
+  directory recording it and the six preinstalled apps as state 1, the
+  file survives reboot untouched but Calculator appears nowhere -- the
+  missing piece is the LaunchServices/container registration a real
+  installd install creates. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
