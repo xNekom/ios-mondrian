@@ -173,7 +173,7 @@ diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
 new file mode 100644
 --- /dev/null
 +++ a/bsd/dev/mondrian_wifi_bundle.c
-@@ -0,0 +1,2564 @@
+@@ -0,0 +1,2566 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN WIFI: the board half of the ath11k module (Ath12kWifi).
@@ -2499,7 +2499,8 @@ new file mode 100644
 +						wpa_stage = 9;
 +					}
 +				}
-+				if ((wpa_stage == 1 || wpa_stage == 2) &&
++				if ((wpa_stage == 1 || wpa_stage == 2 ||
++			    (wpa_stage == 9 && wpa_have_ptk)) &&
 +				    bundle_rx_eapol_count != wpa_eapol_seen) {
 +					uint8_t pkt[512];
 +					size_t plen = bundle_rx_eapol_len;
@@ -2513,13 +2514,14 @@ new file mode 100644
 +						keyinfo = ((unsigned)pkt[5] << 8) | pkt[6];
 +						if ((keyinfo & 0x0080) &&
 +						    !(keyinfo & 0x0040)) {
++							if (wpa_stage == 9)
++								BUNDLE_LOG("wpa rekey msg1");
 +							const uint8_t *anonce =
 +							    pkt + 4 + 13;
 +							const uint8_t *replay =
 +							    pkt + 4 + 5;
 +
-+							if (!wpa_have_ptk ||
-+							    memcmp(anonce, wpa_anonce, 32)) {
++							if (!wpa_have_ptk) {
 +								uint8_t data[76];
 +								uint32_t rng;
 +								int i;
