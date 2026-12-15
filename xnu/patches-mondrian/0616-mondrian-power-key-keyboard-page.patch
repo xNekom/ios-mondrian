@@ -1,0 +1,27 @@
+xnu 0616: publish the side button as Keyboard Power, not Consumer Power
+
+MondrianHIDButtons published every key on the Consumer page, including the
+side button as kHIDUsage_Csmr_Power. Backboardd treats Consumer Power as an
+immediate lock action, so any side-button press turned the screen off at
+once and neither the long-press gestures (Siri, and the power-off slider
+with a volume key held) nor the screenshot chord could ever engage
+(measured 2026-12-15 on device). The stock side button is a
+Keyboard/Keypad-page Power usage (0x66), which backboardd times: tap =
+lock, hold = Siri, hold with a volume key = power-off slider, tap with
+volume up = screenshot. Publish the power key on that page/usage;
+volume and menu keys stay on the Consumer page.
+
+--- a/iokit/Kernel/arm/hid/MondrianHID.cpp
++++ b/iokit/Kernel/arm/hid/MondrianHID.cpp
+@@ -726,7 +726,10 @@ MondrianHIDButtons::key(UInt32 usage, bool down)
+ void
+ MondrianHIDButtons::key(UInt32 usage, bool down)
+ {
+-	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), kHIDPage_Consumer, usage, down);
++	UInt32 page = (usage == kHIDUsage_Csmr_Power) ?
++	    kHIDPage_KeyboardOrKeypad : kHIDPage_Consumer;
++	UInt32 u = (usage == kHIDUsage_Csmr_Power) ? kHIDUsage_KeyboardPower : usage;
++	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), page, u, down);
+ 
+ 	if (event) {
+ 		IOLog("MONDRIAN HID: key 0x%x %s (%u clients)\n", (unsigned)usage, down ? "down" : "up",
