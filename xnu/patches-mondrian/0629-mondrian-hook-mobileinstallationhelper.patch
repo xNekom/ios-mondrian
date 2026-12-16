@@ -1,0 +1,24 @@
+xnu 0629: inject the UI hook into MobileInstallationHelperService
+
+Build 0628 opened the first-unlock gate and the IX daemon now reaches
+MIInstallerClient, but every staged app fails with MIInstallerErrorDomain
+107/4 "Failed to clonefile ...Icon.png": installd delegates the actual
+staging to the helper process com.apple.MobileInstallationHelperService, which
+did not carry the hook (measured 2026-12-16: installd/installcoordinationd
+show no MIFileManager _stageURLByCopying calls; the helper has its own
+pid 177). Give it the MONDRIAN_HOOK_INSTALLD bit so the staging
+workarounds in the hook run there too.
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6248,6 +6248,10 @@
+ 	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("installcoordinationd") - 1 &&
+ 	    strncmp(name, "installcoordinationd", sizeof("installcoordinationd") - 1) == 0) {
+ 		wanted = MONDRIAN_HOOK_IXDAEMON;
++	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("com.apple.MobileInstallationHelperService") - 1 &&
++	    strncmp(name, "com.apple.MobileInstallationHelperService",
++	    sizeof("com.apple.MobileInstallationHelperService") - 1) == 0) {
++		wanted = MONDRIAN_HOOK_INSTALLD;
+ 	} else if (wanted == 0 &&
+ 	    (mondrian_name_is(name, (size_t)imgp->ip_ndp->ni_cnd.cn_namelen,
+ 	    "kbd") ||

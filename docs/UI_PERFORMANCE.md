@@ -2048,7 +2048,15 @@ boot each, so the three columns differ only in what changed:
   The phone's unified log shows that call answering `unlocked:NO` on
   every boot: `0392` split the ss flags (0x6) from sls (3) for the DER
   device state but left `kAKSGetLockState` returning sls, whose bit 2
-  is clear. `0628` returns the ss flags from selector 7 again. Do not
+  is clear. `0628` returns the ss flags from selector 7 again. With it
+  (measured 2026-12-16) every coordinator leaves state 2 and reaches
+  `installPlaceholder`; `MIInstallerClient installApplication` then
+  fails staging every app with `MIInstallerErrorDomain 107/4 Failed to
+  clonefile .../Icon.png`: the staging copy is clonefile-only (APFS),
+  the data volume is HFS+, and the copy runs in
+  `com.apple.MobileInstallationHelperService`, a separate pid that did
+  not carry the hook. `0629` injects the hook there under the installd
+  bit. Do not
   open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
