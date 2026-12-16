@@ -1,0 +1,86 @@
+xnu 0632: answer the WPA2 group-key handshake at stage 9
+
+The board supplicant's stage-9 rekey branch treated every EAPOL-Key with Ack
+set as a pairwise msg1 and answered with a pairwise msg2 (key info 0x010a,
+old SNonce), dropping to stage 2; it had no Key Type check, no GTK unwrap and
+no group msg2. A real group rekey would then time out at the AP and rely on
+the link_lost rejoin. Handle a group msg1 (Key Type bit clear, encrypted key
+data): unwrap the KDE with the KEK, install the GTK (index from the KDE), and
+answer the group msg2 (MIC and Secure, group key type, key length 0, replay
+counter and no key data) at stage 9. The pairwise msg1/msg2/msg3/msg4 path is
+unchanged. The rekey itself has not been observed live yet (docs/MONDIAN_WIRELESS.md).
+diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
+--- a/bsd/dev/mondrian_wifi_bundle.c
++++ b/bsd/dev/mondrian_wifi_bundle.c
+@@ -2336,7 +2336,70 @@
+ 					wpa_eapol_seen = bundle_rx_eapol_count;
+ 					if (plen >= 99) {
+ 						keyinfo = ((unsigned)pkt[5] << 8) | pkt[6];
+-						if ((keyinfo & 0x0080) &&
++						if (wpa_stage == 9 && wpa_have_ptk &&
++						    (keyinfo & 0x0080) &&
++						    !(keyinfo & 0x0008) &&
++						    (keyinfo & 0x1000)) {
++							size_t kdlen =
++							    ((size_t)pkt[4 + 93] << 8) |
++							    pkt[4 + 94];
++							uint8_t plain[512];
++							size_t outlen = kdlen >= 8 ? kdlen - 8 : 0;
++
++							BUNDLE_LOG("wpa group msg1 kdlen=%zu", kdlen);
++							if (kdlen >= 16 && kdlen <= sizeof(pkt) - 99 &&
++							    wpa_aes_unwrap(wpa_ptk + 16,
++							    pkt + 99, kdlen, plain, outlen) == 0) {
++								size_t off = 0;
++								int found = 0;
++								uint8_t gtk[16];
++								unsigned gtk_idx = 0;
++
++								while (off + 2 <= outlen) {
++									unsigned ilen = plain[off + 1];
++
++									if (plain[off] == 0xdd && ilen >= 22 &&
++									    off + 2 + ilen <= outlen &&
++									    plain[off + 2] == 0 &&
++									    plain[off + 3] == 0x0f &&
++									    plain[off + 4] == 0xac &&
++									    plain[off + 5] == 1) {
++										gtk_idx = plain[off + 6] & 3;
++										memcpy(gtk, plain + off + 8, 16);
++										found = 1;
++										break;
++									}
++									if (ilen == 0)
++										break;
++									off += 2 + ilen;
++								}
++								BUNDLE_LOG("wpa group gtk found=%d idx=%u",
++								    found, gtk_idx);
++								if (found) {
++									uint8_t tx[256];
++									uint8_t mic[20];
++
++									BUNDLE_LOG("wpa group set gtkey rr=%d",
++									    bundle_ctrl_key(ctrl_sess, gtk_idx, 2,
++									    join_group, gtk, 16, NULL));
++									memset(tx, 0, sizeof(tx));
++									tx[0] = 2; tx[1] = 3;
++									tx[2] = 0; tx[3] = 95;
++									tx[4] = 2;
++									tx[5] = 0x03; tx[6] = 0x02;
++									tx[7] = 0; tx[8] = 0;
++									memcpy(tx + 4 + 5, pkt + 4 + 5, 8);
++									wpa_hmac_sha1(wpa_ptk, 16, tx, 99, mic);
++									memcpy(tx + 4 + 77, mic, 16);
++									bundle_rep_eapol = -9999;
++									BUNDLE_LOG("wpa group msg2 tx rr=%d",
++									    bundle_ctrl_eapol(ctrl_sess, join_bssid, tx, 99));
++									wpa_at = bundle_now_ms();
++								}
++							} else {
++								BUNDLE_LOG("wpa group unwrap failed");
++							}
++						} else if ((keyinfo & 0x0080) &&
+ 						    !(keyinfo & 0x0040)) {
+ 							if (wpa_stage == 9)
+ 								BUNDLE_LOG("wpa rekey msg1");
