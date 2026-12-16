@@ -188,7 +188,9 @@ Current blockers, in order:
    are byte-identical, which points at the source IOSurface or its CPU
    coherence rather than a race with scanout. Wallpaper posters get a Metal
    device but `NUNIQuad renderWithCommandBuffer:` sees `cb=0` and
-   `setPaused:YES`; Safari's content stays black with `w30r` surfaces; the app
+   `setPaused:YES`; Safari renders local pages since 2026-12-16 with the
+   `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` preference
+   written into MobileSafari's container plist by the SpringBoard hook; the app
    switcher's cards are black; Photos aborts because `assetsd` dies in
    `CPSharedResourcesDirectory` (NULL path for uid 501) and then hits EMFILE
    (`docs/MONDIAN_PORT.md` section 7).

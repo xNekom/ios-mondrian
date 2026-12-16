@@ -322,7 +322,7 @@ measurement date.
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
 | Photos / assetsd | broken | app aborts; `CPSharedResourcesDirectory` NULL for uid 501; EMFILE | `docs/MONDIAN_PORT.md` | decode the lookup in the dyld cache |
-| Safari / WebKit | broken | page content black (`w30r`) | `docs/UI_PERFORMANCE.md` | clear MG cache, `CAEnableDeepFramebuffer=NO`, then BGRA tiles |
+| Safari / WebKit | works | local HTTP page and PNG render (2026-12-16); hook writes `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` to MobileSafari's plist | `docs/UI_PERFORMANCE.md` | HTTPS/internet when the Wi-Fi round trip lands |
 | Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
 | Speakers / media | partial | audible (user, 2026-12-12); default cmdline now carries `mondrianaudioprobe=2` first and both amps lock at `0x0311` (2026-12-16) | `docs/MONDIAN_AUDIO.md` | real sound request + ear check |
 | System sounds | broken | sound 1104 opens no I/O (2026-12-12); `mediaserverd` crashes twice per boot | `docs/MONDIAN_AUDIO.md` | kernel IOAudio2 devices (redfin) |
@@ -537,21 +537,23 @@ installs, its icon draws and it launches; the real bundle lives under
 (`docs/UI_PERFORMANCE.md`). Do not open the install gate on a flashed root: it
 can consume staged bundles without installing them.
 
-**Safari's page content is black.** WebKit asks for `w30r` (extended colour,
-10-bit) surfaces and the GPU process draws nothing (`0379`/`0380`; the
-`MobileGestalt` interposer is a closed path, `docs/REFERENCE_FINDINGS.md`).
-The donor fix is to reset the MobileGestalt cache after the ADT declares
-`artwork-display-gamut=sRGB`, set `CAEnableDeepFramebuffer=NO`, and serve the
-10-bit surfaces as BGRA (`ios-redfin` `sweetsurf10`, `pixel3-ios`). A local
-HTTP server on the USB host at `192.168.7.1:8000` answering `GET /?m=2` with
-200 (measured 2026-12-16, opened through `/private/var/vm/mondrian-open`)
-still left Safari's page area black, so the network path works and WebKit's
-surface drawing is the defect. A probe that mapped `w30r`/`l10r`/`w30R`/`b3a8`
-to one-plane BGRA for `com.apple.WebKit*` processes made `com.apple.WebKit.GPU`
-create BGRA surfaces (`MONDRIAN SURF: com.apple.WebKit.GPU create ... fmt
-0x42475241`, measured 2026-12-16) but the page stayed black; the probe was
-reverted. The remaining donor steps are `CAEnableDeepFramebuffer=NO` and the
-cached MobileGestalt answer (the systemgroup container is absent on this root).
+**Safari renders pages once GPU Process DOM Rendering is off (measured
+2026-12-16).** WebKit asks for `w30r` (extended colour, 10-bit) surfaces and
+`com.apple.WebKit.GPU` draws nothing when the GPU process owns DOM rendering
+(`0379`/`0380`). The Gestalt interposer is a closed path
+(`docs/REFERENCE_FINDINGS.md`). `CAEnableDeepFramebuffer=NO` in `backboardd`
+made `com.apple.WebKit.GPU` create 8-bit ARGB surfaces (`fmt 0x42475241`,
+1440x2622, bpr 5760) but the page stayed black, and the probe that remapped
+`w30r`/`l10r`/`w30R`/`b3a8` to BGRA for WebKit processes was reverted. Setting
+the experimental default `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled`
+to `false` in MobileSafari's container plist
+(`/private/var/mobile/Containers/Data/Application/<uuid>/Library/Preferences/com.apple.mobilesafari.plist`)
+made Safari render a local HTTP test page and its PNG image, with or without
+`CAEnableDeepFramebuffer=NO`. Injecting `CFPreferences` into MobileSafari
+crashed in CoreFoundation (`0393`), so the SpringBoard hook writes the key
+directly before Safari starts (`/private/var/vm/mondrian-safari-domgpu` leaves
+the default on for an A/B). The USB-host page at `http://192.168.7.1:8000/`
+is opened through `/private/var/vm/mondrian-open`.
 
 **Photos does not open: `assetsd` dies in `CPSharedResourcesDirectory`.**
 MobileSlideShow aborts at launch with `Access to the photo library is not

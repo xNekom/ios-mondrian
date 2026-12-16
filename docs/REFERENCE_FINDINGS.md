@@ -207,11 +207,14 @@ reaching these symbols in WebKit on this build. Neither `MGGetBoolAnswer` nor
 `MGCopyAnswer` is ever called, so WebKit does not get the extended-colour
 answer from MobileGestalt on this port. Do not repeat the Gestalt hook.
 
-The wider reference directory (below) shows the real fix is rendering, not
-colour negotiation: `AdyaGMD/ios-spes`, `andyleenz/pixel3-ios` and
-`NWylynko/ios-flame` render Safari pages when CoreAnimation has an EAGL/Mesa
-or Metal device, and `ios-spes` attributes working blur to a Metal allow-list
-for `backboardd`. The next step is that GPU path, not another interposer.
+The wider reference directory (below) shows `AdyaGMD/ios-spes`,
+`andyleenz/pixel3-ios` and `NWylynko/ios-flame` render Safari pages when
+CoreAnimation has an EAGL/Mesa or Metal device. On this port the black page was
+fixed on 2026-12-16 without either path: setting WebKit's experimental default
+`WebKitExperimentalUseGPUProcessForDOMRenderingEnabled` to `false` in
+MobileSafari's preferences makes the page render (see
+`docs/MONDIAN_PORT.md`). Neither the Gestalt hook nor
+`CAEnableDeepFramebuffer=NO` was needed.
 
 ## Camera — `DenialOfGravity/ios-redfin`, `EthanArbuckle/vcam-ios`
 

@@ -2891,6 +2891,19 @@ uses `LSApplicationWorkspace openURL:withOptions:`; the `UIApplication openURL:`
 variant aborted SpringBoard in a loop (sig 6, libc++abi terminate) because the
 `mondrian-open` thread is not the main thread.
 
+**Fixed 2026-12-16: turn off WebKit's GPU Process DOM Rendering.** With the
+experimental default `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled`
+set to `false` in MobileSafari's container plist, `com.apple.WebKit.GPU` creates
+8-bit `0x42475241` surfaces at 1440x2622 (bpr 5760) and Safari draws the page:
+a local page with a yellow background, text and a PNG came out fully rendered
+(`out/safari-final.png`, ring `MONDRIAN OPEN[...]: http://192.168.7.1:8000/safarip.html
+-> 1`). `CAEnableDeepFramebuffer=NO` in `backboardd` alone left the page black
+and was reverted; the BGRA remap probe was also reverted. The preference is
+written straight to the container plist from the SpringBoard hook because the
+injected `CFPreferences` call crashed MobileSafari in CoreFoundation
+(`0393`); `/private/var/vm/mondrian-safari-domgpu` keeps the old default for an
+A/B.
+
 Measured 2026-11-21: with the UI up, the Control Center (swipe from the top-right)
 draws its modules, and one state corrupts the left column — the connectivity
 platter and the two below it — with a sheared blue/cyan block that survives new
