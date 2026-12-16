@@ -3435,3 +3435,18 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    at the vsync the framebuffer already tracks (`fLastVsync`), and never copy into the buffer being
    scanned - `mondrian_scan_src0` already programs that address for direct scanout. It costs 18.4 MB
    and one address in the flip; the copy itself stays, and with it the 2.3-3.5 ms.
+
+9. **The App Library streaks are the live backdrop layer, not the panel copy (measured
+   2026-12-16).** On the default GLES boot the App Library shows horizontal streaks over
+   the lower half of its background (two captures are identical apart from the clock;
+   `fps 2` reads `0 panel changes in 2.00 s` at rest, so no swap or copy is running).
+   With `/private/var/vm/mondrian-library-substitute` present the hook painted its own
+   background layer under the library and the same screen rendered clean
+   (`out/applib-sub2.png` against `out/applib2.png`); the gradient fallback was used
+   because `/private/var/vm/mondrian-wallpaper-blur.png` was absent. The hook now paints
+   that substitute by default (`mondrian_fix_on`; a marker containing `0` restores the
+   live backdrop for an A/B), and a respring on the new hook rendered the App Library
+   clean (`out/posthook-applib.png`). The live `CABackdropLayer` blur remains the defect
+   on our GLES/Mesa renderer. Point 8's scanout race is therefore not the cause of the
+   persistent streaks; the single-buffer tear question is separate and still unmeasured
+   with a capture on the glass.

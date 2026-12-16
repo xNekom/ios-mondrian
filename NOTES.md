@@ -98,12 +98,14 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   (120 Hz). The default window server is the GLES injector
   (`mondrian_gpu_hook=1`), measured at 92-119 fps on page swipes and 101-112 on
   Settings scrolls, against about 53 fps for the Metal product
-  (`docs/UI_PERFORMANCE.md`). The panel is a single buffer copied by the CPU;
-  the corruption seen while animating (black band and streaks) is not yet
-  attributed: two captures of a static corrupt screen are byte-identical, so
-  the race against scanout is a hypothesis, not a measured cause. `skip-dealloc`
-  avoids the AegirPoster NanoUniverse SIGTRAP; the poster's command buffer is
-  still nil (`cb=0`) and the quad view paused (`docs/MONDIAN_GPU.md`).
+  (`docs/UI_PERFORMANCE.md`). The panel is a single buffer copied by the CPU.
+  The App Library's lower-half streaks are the live `CABackdropLayer` blur on
+  the GLES renderer, not the panel copy: at rest `fps 2` reads 0 panel changes
+  and the hook's substitute background renders the same screen clean
+  (measured 2026-12-16; the hook now paints it by default). The single-buffer
+  scanout tear remains unmeasured on the glass. `skip-dealloc` avoids the
+  AegirPoster NanoUniverse SIGTRAP; the poster's command buffer is still nil
+  (`cb=0`) and the quad view paused (`docs/MONDIAN_GPU.md`).
 - **Video.** `0420` loads `vpu20_4v.mbn` through PAS 9 and accepts the iris2 data path: properties on their ports, BIN/LINE/COMV/NON_COMV before `START(1)`, DPB/raw after `START(2)` (both `flags=0x1`); firmware 2.4 marks `COMV_BUFFER_COUNT`, `OPB_ENABLE` and `PARTIAL_DATA` unsupported (info only). The 128x128 HEVC Main sample parses and answers `SETTINGS_CHANGE`, but every raw buffer comes back empty (`data=0`) after the mapping, re-queue, colour-format, sample and stride probes, all measured negative (`docs/MONDIAN_VIDEO.md`); the next hypothesis is the mainline/zizhan `RESUME` on both ports.
 - **Audio: the DSP path plays, and the CPU path is the fallback (2026-12-04).**
   With the phone's own `adsp.mbn` the ADSP authenticates, PAS1 answers `rc=0`
