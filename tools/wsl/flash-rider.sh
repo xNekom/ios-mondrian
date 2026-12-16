@@ -1,23 +1,23 @@
 #!/bin/bash
 # Flash a built boot image into the iOS slot from the host fastboot, safely.
 #
-#   tools/wsl/flash-rider.sh                  # shim/out/shim-boot.img -> boot_b
+#   tools/wsl/flash-rider.sh                  # shim/out/shim-boot.img -> boot_a
 #   tools/wsl/flash-rider.sh IMAGE            # another image
 #   tools/wsl/flash-rider.sh --no-reboot      # leave the phone in fastboot
 #
 # The trap this exists for: `usbipd attach --wsl` moves the phone out of
 # Windows, and the fastboot that writes the slot is a Windows binary. A flash
 # step that runs while the device is still attached to WSL prints nothing useful
-# and exits non-zero, and the phone then boots whatever boot_b already held --
-# which reads exactly like a build that did not change anything (measured
-# 2026-12-05: two boots were diagnosed against a stale image). So this script
-# detaches the device from WSL first, waits for the bootloader to enumerate on
-# the host, and refuses to report success unless the write is in fastboot's own
-# output.
+# and exits non-zero, and the phone then boots whatever the active slot already
+# held -- which reads exactly like a build that did not change anything
+# (measured 2026-12-05: two boots were diagnosed against a stale image). So this
+# script detaches the device from WSL first, waits for the bootloader to
+# enumerate on the host, and refuses to report success unless the write is in
+# fastboot's own output.
 #
-# boot_a is never written: it keeps the stock Android escape hatch. The slot
-# must already be `b` (the shim boots slot b); `--set-active` is left to the
-# caller because a failed RAM boot needs it deliberately.
+# boot_b is Android's kernel and is never written here: the shim lives in
+# boot_a. The slot must already be `a`; `--set-active` is left to the caller
+# because a failed RAM boot needs it deliberately.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
@@ -32,7 +32,11 @@ done
 [ -f "$IMAGE" ] || { echo "flash-rider: no $IMAGE" >&2; exit 1; }
 
 FB=${FB:-/mnt/c/platform-tools/fastboot.exe}
-SLOT=${SLOT:-b}
+SLOT=${SLOT:-a}
+if [ "$SLOT" != a ]; then
+	echo "flash-rider: refusing to write boot_$SLOT: the iOS shim lives in boot_a and boot_b is Android's kernel" >&2
+	exit 1
+fi
 
 # Fastboot may be attached to WSL (a reboot through the ring leaves it that
 # way): Windows fastboot cannot see it there.

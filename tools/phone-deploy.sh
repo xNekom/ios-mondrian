@@ -83,18 +83,14 @@ install)
 	adb wait-for-device
 	BLOCK=/dev/block/by-name/boot$(slot)
 	ORIG=/data/local/tmp/boot-orig$(slot).img
-	# boot_a keeps the stock Android image; the shim boots from slot b and
-	# nothing here is allowed to break that escape hatch. To break this
-	# rule on purpose (there is no known need), set BOOT_A=1 and have a
-	# verified copy of boot_a at backup/boot_a-original.img (sha256
-	# 39a24660fe9c2ebbf3f074b783a240c0d86eaa42fc241b04394706e00bdadb74).
-	if [ "$(slot)" = "a" ]; then
-		if [ "${BOOT_A:-0}" != 1 ]; then
-			echo "rechazado: escribiria boot_a (el Android de escape). BOOT_A=1 lo permite a despropósito." >&2
-			exit 1
-		fi
+	# boot_a is the iOS shim slot; boot_b is Android's kernel and nothing here
+	# is allowed to write it. The active slot must be slot a.
+	current=$(slot)
+	if [ "$current" != "_a" ] && [ "$current" != "a" ]; then
+		echo "rechazado: el slot activo es '$current'; boot_b es el kernel de Android. Activa el slot a antes." >&2
+		exit 1
 	fi
-	# The original goes first: the boot partition is the Android one.
+	# Keep a copy of the previous image on the phone before overwriting it.
 	if ! adb shell "ls $ORIG" >/dev/null 2>&1; then
 		echo "guardando la imagen original de $BLOCK"
 		adb shell "dd if=$BLOCK of=$ORIG bs=4M"

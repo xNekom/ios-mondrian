@@ -302,6 +302,22 @@ def check_skills(verbose=False):
     return not problems, f'{count} skills', problems
 
 
+def check_slot_safety(verbose=False):
+    """R10: no first-party tool writes Android's boot_b or defaults to slot b."""
+    problems = []
+    for rel in tracked():
+        if not rel.startswith(('tools/', '.github/')) or not is_text(rel):
+            continue
+        for ln, line in enumerate(read(rel).splitlines(), 1):
+            code = line.split('#', 1)[0] if rel.endswith(('.sh', '.py')) else line
+            if re.search(r'\bflash\s+"?boot_b\b', code):
+                problems.append(f'{rel}:{ln}: flashes boot_b')
+            elif re.search(r'\bSLOT=\$\{SLOT:-b\}', code) or \
+                    re.search(r'\bSLOT=b\b', code):
+                problems.append(f'{rel}:{ln}: defaults the slot to b')
+    return not problems, 'iOS slot is boot_a; boot_b is Android', problems
+
+
 def check_patch_series(verbose=False):
     """R08: the numbers and hunk headers of the patch series hold."""
     script = os.path.join(REPO, 'tools', 'validate-repo.py')
@@ -346,6 +362,7 @@ CHECKS = {
     'R07': ('skill front matter', check_skills),
     'R08': ('patch series and tool syntax', check_patch_series),
     'R09': ('first-party tests pass', check_tests),
+    'R10': ('no tool targets Android boot_b', check_slot_safety),
 }
 
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Flash the built image into the iOS slot and reboot into it.
 #
-#   tools/wsl/flash-image.sh              # build the image, flash boot_<slot>, reboot
+#   tools/wsl/flash-image.sh              # build the image, flash boot_a, reboot
 #   tools/wsl/flash-image.sh --no-build   # flash shim/out/shim-boot.img as is
 #
 # This is the fallback when `fastboot boot` is refused. That refusal is real and
@@ -11,13 +11,17 @@
 # happened and the phone is left running boot_b -- which reads exactly like a
 # kernel that crashes on boot.
 #
-# Only the iOS slot is written. boot_a keeps stock Android, and a bad image
-# leaves fastboot working, so the way back is the same command with another
-# image.
+# Only the iOS slot is written: boot_a carries the shim that boots darwin.
+# boot_b is Android's kernel and is never written here. A bad image leaves
+# fastboot working, so the way back is the same command with another image.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 FB=${FB:-/mnt/c/platform-tools/fastboot.exe}
-SLOT=${SLOT:-b}
+SLOT=${SLOT:-a}
+if [ "$SLOT" != a ]; then
+	echo "refusing to write boot_$SLOT: the iOS shim lives in boot_a and boot_b is Android's kernel" >&2
+	exit 1
+fi
 K=xnu/out/kernel.development.mondrian
 
 if [ "${1:-}" != "--no-build" ]; then
