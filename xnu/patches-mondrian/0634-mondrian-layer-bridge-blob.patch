@@ -1,0 +1,39 @@
+xnu 0634: the kernel carries the app picture bridge as well
+
+The app picture bridge (0402) is injected into SpringBoard and every
+application as /private/var/vm/mondrian-layer-bridge.dylib, but glblob=1 only
+wrote the hook, the GL library, the injector and the probe. A fresh root or a
+cleaned /private/var/vm therefore lost the bridge silently: the app switcher's
+cards fell back to stale SplashBoard captures (a new app's card black) and
+UIKit content that the bridge converts disappeared. Carry the bridge in the
+same blob and write it once at boot like the other files, so an app always
+runs the bridge built with the kernel.
+diff --git a/bsd/dev/mondrian_ufs.c b/bsd/dev/mondrian_ufs.c
+--- a/bsd/dev/mondrian_ufs.c
++++ b/bsd/dev/mondrian_ufs.c
+@@ -1527,6 +1527,7 @@
+ static int mondrian_glblob_gl_done;
+ static int mondrian_glblob_inject_done;
+ static int mondrian_glblob_probe_done;
++static int mondrian_glblob_bridge_done;
+ static uint64_t mondrian_log_paint_chars;
+ static uint64_t mondrian_log_paint_us;
+ static uint64_t mondrian_log_paint_next_log;
+@@ -2181,8 +2182,16 @@
+ 		    mondrian_glblob_one("/private/var/vm/mondrian-probe.dylib",
+ 		    mondrian_probe_dylib, mondrian_probe_dylib_len) == 0;
+ 	}
++	if (!mondrian_glblob_bridge_done) {
++		mondrian_glblob_bridge_done =
++		    mondrian_layer_bridge_dylib_len == 0 ||
++		    mondrian_glblob_one("/private/var/vm/mondrian-layer-bridge.dylib",
++		    mondrian_layer_bridge_dylib,
++		    mondrian_layer_bridge_dylib_len) == 0;
++	}
+ 	if (mondrian_glblob_hook_done && mondrian_glblob_gl_done &&
+-	    mondrian_glblob_inject_done && mondrian_glblob_probe_done) {
++	    mondrian_glblob_inject_done && mondrian_glblob_probe_done &&
++	    mondrian_glblob_bridge_done) {
+ 		mondrian_glblob_pending = 0;
+ 	}
+ #endif

@@ -497,12 +497,12 @@ MONDRIAN = Board(
              # crash reporter counts, so the list is a net loss now that the
              # UI runs; keep it as a switch and leave it off.
              'mondriankill=none '
-             # glblob=1: the kernel carries the UI hook and the CoreAnimation
-             # dylibs and writes them into /private/var/vm at boot, so a hook
-             # change costs one kernel build and one `fastboot boot` instead of
-             # a userdata flash. Without it the boot silently runs the copy the
-             # previous boot left there (the existence check cannot tell them
-             # apart).
+             # glblob=1: the kernel carries the UI hook, the app picture bridge
+             # (0634) and the CoreAnimation dylibs and writes them into
+             # /private/var/vm at boot, so a hook/bridge change costs one kernel
+             # build and one `fastboot boot` instead of a userdata flash. Without
+             # it the boot silently runs the copy the previous boot left there
+             # (the existence check cannot tell them apart).
              # No mondrianreset token: the kernel's default is no timer
              # reset to fastboot, and the boot line is at its ceiling.
              'glblob=1'),

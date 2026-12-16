@@ -298,14 +298,32 @@ say "building $KERNEL_CONFIG $MACHINE on $XNU_TAG (log: $LOG)"
 		( source tools/wsl/env-ios.sh >/dev/null 2>&1 && bash tools/gpu/build.sh out/gpu ) ||
 			say "warning: the GL library did not rebuild; the kernel keeps the old copy"
 	fi
+	# The app picture bridge (0402) is delivered the same way: glblob=1
+	# refreshes /private/var/vm/mondrian-layer-bridge.dylib at boot, so an app
+	# or SpringBoard never runs a stale bridge and a clean root does not lose
+	# the app switcher's cards after a fresh boot. 0264's blob only carried
+	# the hook, GL and injector until the bridge joined it (0633).
+	if [ -f out/gpu/mondrian-layer-bridge.dylib ] &&
+	    [ tools/mondrian-layer-bridge.m -nt out/gpu/mondrian-layer-bridge.dylib ]; then
+		(
+			env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+				HOME="$HOME" \
+				bash tools/build-mondrian-layer-bridge.sh \
+				out/gpu/mondrian-layer-bridge.dylib
+		) || say \
+			"warning: the layer bridge did not rebuild; the kernel keeps the old copy"
+	fi
 	if [ -f out/gpu/mondrian-gl.dylib ] && [ -f out/gpu/mondrian-inject.dylib ]; then
 		probe=()
 		[ -f out/gpu/mondrian-probe.dylib ] &&
 			probe=(out/gpu/mondrian-probe.dylib)
+		bridge=()
+		[ -f out/gpu/mondrian-layer-bridge.dylib ] &&
+			bridge=(--bridge out/gpu/mondrian-layer-bridge.dylib)
 		if [ -f out/gpu/mondrian-ui-hook.dylib ]; then
 			python3 tools/gen-glblob.py "$XNU/bsd/dev" \
 				out/gpu/mondrian-gl.dylib out/gpu/mondrian-inject.dylib \
-				out/gpu/mondrian-ui-hook.dylib "${probe[@]}"
+				out/gpu/mondrian-ui-hook.dylib "${probe[@]}" "${bridge[@]}"
 		else
 			# Say it out loud: without the blob the kernel writes nothing and
 			# the device keeps loading whatever /private/var/vm holds from an
@@ -315,7 +333,8 @@ say "building $KERNEL_CONFIG $MACHINE on $XNU_TAG (log: $LOG)"
 			say "         carries no hook and the device will run the stale"
 			say "         /private/var/vm copy (tools/build-mondrian-ui-hook.sh)"
 			python3 tools/gen-glblob.py "$XNU/bsd/dev" \
-				out/gpu/mondrian-gl.dylib out/gpu/mondrian-inject.dylib
+				out/gpu/mondrian-gl.dylib out/gpu/mondrian-inject.dylib "" \
+				"${bridge[@]}"
 		fi
 	else
 		# Measured 2026-12-16: a missing mondrian-gl.dylib made this block

@@ -17,3 +17,4 @@
 0331  # never created
 0345  # deleted in 515a015 (the fb double buffer was dropped)
 0348  # never created; 0347 is the amp-clusters change and 0349 follows
+0633  # deleted: the fb double-buffer prototype flickered between lock screen and SpringBoard

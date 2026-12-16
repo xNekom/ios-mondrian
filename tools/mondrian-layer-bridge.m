@@ -67,6 +67,7 @@ static void bridge_chain_line(const char *what);
 static void bridge_chain_dump(const char *tag, CGImageRef image);
 static void bridge_capture_check(void);
 static void bridge_app_snapshot_watch(void);
+static void bridge_app_snapshot_tick(void);
 
 /* Prefix for a dump made from a named checkpoint, so a picture converted from
  * the cache can be told from one converted on its way to a layer. */
@@ -1336,6 +1337,14 @@ bridge_app_image_for(const char *bid)
 				return bridge_app_snaps[i].image;
 			}
 		}
+		/*
+		 * A named app with no app snapshot keeps its own server image.
+		 * Falling back to the last app picture put Photos' snapshot on
+		 * Safari's card (measured 2026-12-16: only Photos had a PNG, so
+		 * the first card patched drew Photos). The fallback is for a card
+		 * whose view chain and queue gave no bundle id at all.
+		 */
+		return NULL;
 	}
 	return bridge_last_app_image;
 }
@@ -1959,7 +1968,7 @@ bridge_app_window(void)
 }
 
 static void
-bridge_app_snapshot(void)
+bridge_app_snapshot(int report)
 {
 	id window = bridge_app_window();
 	id image, data;
@@ -1974,7 +1983,9 @@ bridge_app_snapshot(void)
 	int fd;
 
 	if (window == nil) {
-		bridge_chain_line("APPSNAP no window");
+		if (report) {
+			bridge_chain_line("APPSNAP no window");
+		}
 		return;
 	}
 	{
@@ -2034,10 +2045,53 @@ bridge_app_snapshot(void)
 		(void)write(fd, bytes, length);
 		close(fd);
 	}
-	snprintf(line, sizeof(line),
-	    "APPSNAP %s drew %d %.0fx%.0f png %lu", bid, (int)drew,
-	    (double)bounds.size.width, (double)bounds.size.height, length);
-	bridge_chain_line(line);
+	if (report) {
+		snprintf(line, sizeof(line),
+		    "APPSNAP %s drew %d %.0fx%.0f png %lu", bid, (int)drew,
+		    (double)bounds.size.width, (double)bounds.size.height,
+		    length);
+		bridge_chain_line(line);
+	}
+}
+
+/*
+ * The switcher asks for a card's snapshot the moment it opens, and a
+ * noninteractive activation (the ring's trigger) completes that request in
+ * SpringBoard before the app has processed WillResignActive and written its
+ * PNG; the card then keeps the server's black placeholder. Keep the PNG fresh
+ * while the app is foreground so the first request already finds it. Every
+ * two seconds is cheap relative to a frame here and leaves the resign-active
+ * write to capture the exact final state.
+ */
+static void
+bridge_app_snapshot_tick(void)
+{
+	static unsigned tick;
+	Class app_cls;
+	id app;
+	long state;
+
+	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") == 0) {
+		return;
+	}
+	if (++tick % 4 != 0) {
+		return;
+	}
+	app_cls = objc_getClass("UIApplication");
+	if (app_cls == Nil) {
+		return;
+	}
+	app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls,
+	    sel_registerName("sharedApplication"));
+	if (app == nil) {
+		return;
+	}
+	state = ((long (*)(id, SEL))objc_msgSend)(app,
+	    sel_registerName("applicationState"));
+	if (state != 0) {		/* UIApplicationStateActive */
+		return;
+	}
+	bridge_app_snapshot(0);
 }
 
 static void
@@ -2067,7 +2121,7 @@ bridge_app_snapshot_watch(void)
 	}
 	handler = ^(id note) {
 		(void)note;
-		bridge_app_snapshot();
+		bridge_app_snapshot(1);
 	};
 	((id (*)(id, SEL, id, id, id, void (^)(id)))objc_msgSend)(center,
 	    sel_registerName("addObserverForName:object:queue:usingBlock:"),
@@ -2166,6 +2220,7 @@ bridge_deep_start(void)
 	dispatch_source_set_event_handler(bridge_timer, ^{
 		bridge_deep_probe();
 		bridge_switch_test();
+		bridge_app_snapshot_tick();
 	});
 	dispatch_resume(bridge_timer);
 }
@@ -2234,6 +2289,13 @@ bridge_snap_from_app(id request)
 		bridge_patch_fail("no utf8", NULL);
 		return nil;
 	}
+	/*
+	 * Note the app in request order whether or not its PNG is on disk:
+	 * card layers are matched by consuming this queue in order, so a
+	 * missing PNG's entry must still advance the queue or the next card
+	 * takes the wrong app's picture.
+	 */
+	bridge_card_note(utf8);
 	snprintf(path_bytes, sizeof(path_bytes),
 	    "/private/var/mobile/Library/Preferences/"
 	    "mondrian-app-snap-%s.png", utf8);
@@ -2271,7 +2333,6 @@ bridge_snap_from_app(id request)
 		}
 		bridge_last_app_image = CGImageRetain(filled);
 		bridge_remember_app_image(utf8, filled);
-		bridge_card_note(utf8);
 		made = ((id (*)(id, SEL))objc_msgSend)((id)xb,
 		    sel_registerName("alloc"));
 		made = ((id (*)(id, SEL, CGImageRef, CGFloat, int))objc_msgSend)(
@@ -3159,9 +3220,16 @@ bridge_snapshot_hooks(void)
 	static bool hooked;
 	static bool told;
 
+	/*
+	 * The switcher's snapshot cache hooks are on by default: the server's
+	 * own snapshot is the broken path on this port, and without these hooks
+	 * SpringBoard never calls bridge_snap_from_app() to substitute the app's
+	 * PNG, leaving every card black. `mondrian-snap-off` restores the old
+	 * behaviour for an A/B in one boot.
+	 */
 	if (hooked || getprogname() == NULL ||
 	    strcmp(getprogname(), "SpringBoard") != 0 ||
-	    !bridge_file_on("/private/var/vm/mondrian-snap-probe")) {
+	    bridge_file_on("/private/var/vm/mondrian-snap-off")) {
 		return;
 	}
 	{
@@ -3216,7 +3284,7 @@ bridge_fbs_hooks(void)
 	static bool hooked;
 	static bool told;
 
-	if (hooked || !bridge_file_on("/private/var/vm/mondrian-snap-probe")) {
+	if (hooked || bridge_file_on("/private/var/vm/mondrian-snap-off")) {
 		return;
 	}
 	{

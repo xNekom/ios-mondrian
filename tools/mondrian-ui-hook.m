@@ -13904,30 +13904,47 @@ mondrian_sound_bridge_install(void)
 	mondrian_probe_fmt("MONDRIAN SND: interposer %p\n", lib);
 }
 
+/*
+ * SpringBoard draws the status bar and the lock screen itself, and it is the
+ * one injected image that receives the hook *instead of* the app bridge:
+ * 0402's branch only runs for a process the mask does not already claim, and
+ * SpringBoard is bit 4. Every CGImage SpringBoard sets -- the battery outline,
+ * the lock screen's legibility pictures -- therefore takes the broken CGImage
+ * road while the same picture inside an app draws. Load the bridge here as
+ * well; its constructor defers until CALayer is up, and QTMovie/CA are up
+ * before any status bar exists.
+ *
+ * Photos (MobileSlideShow) is claimed the same way (mask bit 0x100) and its
+ * constructor returns early through the probe branch, so it calls this helper
+ * before that return. Without the bridge's app-side snapshot watcher the
+ * switcher's Photos card has no app picture and renders only the layers the
+ * broken server snapshot sees (measured 2026-12-16: black grid).
+ */
+static void
+mondrian_picture_bridge_load(void)
+{
+	const char *prog = getprogname();
+	void *bridge;
+	char line[160];
+
+	if (prog == NULL ||
+	    !((strcmp(prog, "SpringBoard") == 0 &&
+	    access("/private/var/vm/mondrian-layer-bridge.dylib", R_OK) == 0) ||
+	    strcmp(prog, "MobileSlideShow") == 0)) {
+		return;
+	}
+	bridge = dlopen("/private/var/vm/mondrian-layer-bridge.dylib", RTLD_NOW);
+	snprintf(line, sizeof(line), "MONDRIAN UI: picture bridge %s in %s\n",
+	    bridge != NULL ? "loaded" : "dlopen failed", prog);
+	say(line);
+}
+
 static void
 load_gpu_test(void)
 {
 	void *handle;
 
-	/*
-	 * SpringBoard draws the status bar and the lock screen itself, and it is
-	 * the one injected image that receives the hook *instead of* the app
-	 * bridge: 0402's branch only runs for a process the mask does not already
-	 * claim, and SpringBoard is bit 4. Every CGImage SpringBoard sets -- the
-	 * battery outline, the lock screen's legibility pictures -- therefore
-	 * takes the broken CGImage road while the same picture inside an app
-	 * draws. Load the bridge here as well; its constructor defers until
-	 * CALayer is up, and QTMovie/CA are up before any status bar exists.
-	 */
-	if (strcmp(getprogname(), "SpringBoard") == 0 &&
-	    access("/private/var/vm/mondrian-layer-bridge.dylib", R_OK) == 0) {
-		void *bridge = dlopen("/private/var/vm/mondrian-layer-bridge.dylib",
-		    RTLD_NOW);
-
-		say(bridge != NULL ?
-		    "MONDRIAN UI: picture bridge in SpringBoard\n" :
-		    "MONDRIAN UI: picture bridge dlopen failed\n");
-	}
+	mondrian_picture_bridge_load();
 	/*
 	 * The CoreAnimation-on-GLES path (docs/COREANIMATION_GLES.md). The
 	 * injector's constructor does nothing outside backboardd, so loading it
@@ -20686,7 +20703,18 @@ mondrian_layer_contents_get(id self, SEL cmd)
 			const char *base = strrchr(info.dli_fname, '/');
 			const char *name = base != NULL ? base + 1 : info.dli_fname;
 
-			if (strcmp(name, "QuartzCore") == 0) {
+			/*
+			 * The bridge wraps this getter when both dylibs land in the
+			 * same process (SpringBoard, MobileSlideShow). Its getter is
+			 * the one QuartzCore calls, and it asks us for the layer's
+			 * contents first; answering a rebuilt CGImage here makes the
+			 * bridge convert that picture into a second surface, which
+			 * comes out black (measured 2026-12-16: the switcher's card
+			 * surface was filled from CARD but rendered black). Hand the
+			 * bridge the real surface too.
+			 */
+			if (strcmp(name, "QuartzCore") == 0 ||
+			    strcmp(name, "mondrian-layer-bridge.dylib") == 0) {
 				return real;
 			}
 		}
@@ -21884,6 +21912,10 @@ mondrian_install_ui_hooks(void)
 		}
 	}
 	mondrian_haptic_bridge();
+	if (getprogname() != NULL &&
+	    strcmp(getprogname(), "MobileSlideShow") == 0) {
+		mondrian_picture_bridge_load();
+	}
 	if (getprogname() != NULL &&
 	    strcmp(getprogname(), "containermanagerd") == 0) {
 		pthread_t stagedthread;
