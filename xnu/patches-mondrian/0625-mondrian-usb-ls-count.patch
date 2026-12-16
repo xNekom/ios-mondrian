@@ -1,0 +1,58 @@
+xnu 0625: usb ls optional count argument
+
+`ls <path>` listed at most 24 entries with no way to page past them,
+which hides most of a 319-entry directory (the DSC blob store under
+/private/var/db/uuidtext/dsc, measured 2026-12-16). `ls <path> <max>`
+now lists up to max entries (clamped to 4096); paths are not expected
+to contain spaces on this channel, and a non-numeric tail keeps the
+old behaviour.
+
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -3219,9 +3219,44 @@
+ 			} else if (strncmp(cmd, "ls ", 3) == 0) {
+ 				extern int mondrian_hfs_list(const char *, int);
+ 				char ans[96];
++				char pathbuf[256];
++				const char *arg = cmd + 3;
++				const char *sp = strrchr(arg, ' ');
++				size_t plen;
++				int max = 24;
+ 				int err, len;
+ 
+-				err = mondrian_hfs_list(cmd + 3, 24);
++				/*
++				 * Optional trailing count, `ls <path> <max>`: the
++				 * fixed 24 hid most of a 319-entry directory (the
++				 * DSC blob store) with no way to page past it
++				 * (measured 2026-12-16). Paths on this channel
++				 * carry no spaces; a non-numeric tail keeps the
++				 * old behaviour.
++				 */
++				plen = strlen(arg);
++				if (sp != NULL && sp[1] >= '0' && sp[1] <= '9') {
++					const char *q = sp + 1;
++					int value = 0;
++					int valid = 1;
++
++					while (*q >= '0' && *q <= '9') {
++						value = value * 10 + (*q++ - '0');
++					}
++					if (*q != '\0') {
++						valid = 0;
++					}
++					if (valid && value > 0) {
++						max = value > 4096 ? 4096 : value;
++						plen = (size_t)(sp - arg);
++					}
++				}
++				if (plen >= sizeof(pathbuf)) {
++					plen = sizeof(pathbuf) - 1;
++				}
++				memcpy(pathbuf, arg, plen);
++				pathbuf[plen] = '\0';
++				err = mondrian_hfs_list(pathbuf, max);
+ 				len = snprintf(ans, sizeof(ans), "ls %d\n", err);
+ 				ud_cmd_send(so, peer, ans, (size_t)len);
+ 			} else if (strncmp(cmd, "deltree", 7) == 0) {
