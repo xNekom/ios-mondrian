@@ -328,7 +328,7 @@ measurement date.
 | System sounds | broken | sound 1104 opens no I/O (2026-12-12); `mediaserverd` crashes twice per boot | `docs/MONDIAN_AUDIO.md` | kernel IOAudio2 devices (redfin) |
 | Microphone / receiver | blocked | needs the LPASS SWR master and WCD938x | `docs/MONDIAN_AUDIO.md` | SWR master, then capture graph |
 | Haptics | blocked | `0x4e=0xe0` (SoundWire); SPMI silent to the hand | `docs/MONDIAN_POWER.md` | SWR haptics DAC stream |
-| Wi-Fi | partial | 39 min soak, one firmware crash recovered (2026-12-15); no ICMP/TCP round trip; rekey reply wrong; Settings shows Off | `docs/MONDIAN_WIRELESS.md` | group rekey fix, Apple80211 surface |
+| Wi-Fi | partial | 39 min soak, one firmware crash recovered (2026-12-15); `0632` group rekey handler (initial join re-verified 2026-12-16, live rekey unobserved); no ICMP/TCP round trip; Settings shows Off | `docs/MONDIAN_WIRELESS.md` | live rekey test, Apple80211 surface |
 | Bluetooth | partial | LE scan and PC-initiated pairing; `bluetoothd` SIGABRT twice per boot; no A2DP | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
 | Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
 | Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |

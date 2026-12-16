@@ -1720,20 +1720,27 @@ and attaches an Ethernet ifnet named `en` with `IFNET_INIT_NX_NOAUTO`,
 the WIFI subfamily and a BPF tap. The worker stops after two consecutive
 `EXECENV=3` reads so a crash loop cannot flood the ring.
 
-**The group rekey reply is not implemented (read 2026-12-16).** In `0615`,
-the stage-9 path (`0615:2515-2590`) gives any frame with Ack set and Install
-clear a pairwise msg2 (keyinfo `0x010a`, old SNonce) and drops back to stage 2.
-There is no Key Type check, no GTK unwrap and no group msg2. A real rekey is
-therefore expected to time out at the AP and rely on the `link_lost` rejoin
-backstop. It has never been observed live: a 61-minute board-time watch saw no
-rekey. Fix this before measuring with a short AP GTK interval.
+**The group rekey reply is implemented in `0632` (read 2026-12-16).** `0615`
+gave any stage-9 frame with Ack set and Install clear a pairwise msg2
+(keyinfo `0x010a`, old SNonce) and dropped back to stage 2: no Key Type check,
+no GTK unwrap and no group msg2. `0632` handles a group msg1 (Key Type bit
+clear, encrypted key data): it unwraps the KDE with the KEK, installs the GTK
+at the index from the KDE and answers the group msg2 (MIC and Secure, group
+key type, key length 0, the incoming replay counter, no key data) while
+staying at stage 9. The initial WPA2 join was re-verified on the `0632` kernel
+(2026-12-16): `wpa psk loaded`, `wpa msg2 tx rr=0`, `wpa msg3 mic_ok=1`,
+`wpa gtk found=1 idx=1`, `ptkey rr=0`, `gtkey rr=0`, `msg4 tx rr=0`,
+`port rr=0`. A live group rekey has still not been observed (a 61-minute
+board-time watch saw none), so the new branch is read-verified only; measure
+it with a short AP GTK interval when the router allows it.
 
 ## What is next
 
 Wi-Fi, in order:
-- Fix the group rekey path above, then prove an ICMP echo and a TCP/TLS round
-  trip both ways; about 1290 `msdu_done` drops were counted in two minutes
-  (2026-12-14) and need explanation.
+- Prove a live group rekey with the `0632` handler (short AP GTK interval), then
+  prove an ICMP echo and a TCP/TLS round trip both ways; about 1290
+  `msdu_done` drops were counted in two minutes (2026-12-14) and need
+  explanation.
 - Find the firmware crash trigger (`MHI_CB_EE_RDDM`); recovery already works
   twice in one boot and the watchdog dumps a stuck worker.
 - Implement the Apple80211 surface `wifid` matches (kernel ioctl handler plus

@@ -172,9 +172,9 @@ Current blockers, in order:
    firmware crash (`MHI_CB_EE_RDDM`) recovered without a reboot (donor fixups in
    `tools/wifi/fix-restart-work.py` plus a free-list DMA arena). Open: no ICMP
    or TCP round trip is demonstrated (only L2 frames and gateway ARP; about
-   1290 `msdu_done` drops in two minutes); the GTK rekey reply in stage 9 sends
-   a pairwise msg2 and never unwraps the group key (read from `0615`; never
-   observed live); the firmware crash cause; the occasional worker wedge (a
+   1290 `msdu_done` drops in two minutes); `0632` now answers the WPA2 group
+   msg1/msg2 at stage 9 (initial join re-verified 2026-12-16; a live rekey is
+   still unobserved); the firmware crash cause; the occasional worker wedge (a
    heartbeat watchdog dumps its stack); the iOS `wifid` surface (Settings shows
    Wi-Fi Off); radio toggle; and sleep/wake, which needs a suspend path.
 3. **UI: 120 Hz and the display corruption are unresolved.** The GLES window
