@@ -2014,7 +2014,22 @@ boot each, so the three columns differ only in what changed:
   called zero times. The migrator's own CreatingProcess coordinator
   owns the job (the probe's request gets IX code 46), consumes the
   staged bundle and leaves the daemon moving its staging pieces, so
-  the stall is before any installd call. Do not open the gate on a flashed root: it
+  the stall is before any installd call. The daemon binary itself
+  (`InstallCoordination.framework/Support/installcoordinationd`, 897 KB)
+  has `IXSCoordinatedAppInstall` with the phase methods
+  (`_onQueue_acquireAssertionAndDoInstall`, `_onQueue_doInstall`,
+  `_onQueue_installPlaceholder`,
+  `_limitedConcurrency_installApplication:isPlaceholder:options:retries:error:`,
+  `_finishAppInstallAtURL:result:recordPromise:error:`,
+  `_onQueue_fireObserversForClient:`, `IXSTerminationAssertion`).
+  Hooking those inside the daemon on a plain DM boot (no probe) shows
+  only `_onQueue_updateLoadingProgress` (66 enters) and
+  `_onQueue_fireObserversForClient:` (33) across four coordinators over
+  four minutes; no coordinator ever enters an assertion, doInstall,
+  installPlaceholder, installApplication or finish method. The staged
+  bundle stays untouched (valence 1), PromiseStaging gains three dirs,
+  the journal stays 0: the migrator's own job never gets past the
+  loading phase, so the daemon never attempts the install. Do not open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
