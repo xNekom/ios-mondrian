@@ -321,7 +321,7 @@ measurement date.
 | App switcher | broken | black cards; synthetic swipes never open it | `docs/MONDIAN_PORT.md` | open via switcher selector, capture surface |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
-| Photos / assetsd | broken | app aborts; `CPSharedResourcesDirectory` NULL for uid 501; EMFILE; lookup decoded in AppSupport `0x1914d1998` (env var, then `getpwuid`) | `docs/MONDIAN_PORT.md` | answer `IPHONE_SHARED_RESOURCES_DIRECTORY` or `getpwuid(501)->pw_dir` |
+| Photos / assetsd | partial | `assetsd` survives and creates `PhotoData/Photos.sqlite` via the hook's `IPHONE_SHARED_RESOURCES_DIRECTORY` (2026-12-16); Photos app aborts in `PhotosUICore` on `numberOfSections == 1` | `docs/MONDIAN_PORT.md` | curated data source / empty library or import asset |
 | Safari / WebKit | works | local HTTP page and PNG render (2026-12-16); hook writes `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` to MobileSafari's plist | `docs/UI_PERFORMANCE.md` | HTTPS/internet when the Wi-Fi round trip lands |
 | Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
 | Speakers / media | partial | audible (user, 2026-12-12); default cmdline now carries `mondrianaudioprobe=2` first and both amps lock at `0x0311` (2026-12-16) | `docs/MONDIAN_AUDIO.md` | real sound request + ear check |
@@ -555,7 +555,7 @@ directly before Safari starts (`/private/var/vm/mondrian-safari-domgpu` leaves
 the default on for an A/B). The USB-host page at `http://192.168.7.1:8000/`
 is opened through `/private/var/vm/mondrian-open`.
 
-**Photos does not open: `assetsd` dies in `CPSharedResourcesDirectory`.**
+**Photos: `assetsd` runs, the app aborts in `PhotosUICore` (2026-12-16).**
 MobileSlideShow aborts at launch with `Access to the photo library is not
 allowed until the photo library is obtainable` (PhotoLibraryServices). A
 message to `com.apple.photos.service` makes launchd exec `assetsd`, which then
@@ -578,10 +578,46 @@ cached path dictionary keyed by uid, then uses the environment variable
 `IPHONE_SHARED_RESOURCES_DIRECTORY` if set, else `getpwuid(uid)` and its
 `pw_dir` field (`+0x30`), and caches the result; if all three are missing it
 logs `Returning NULL path from CPSharedResourcesDirectory for uid %d` and
-returns NULL. The next fixes to test are giving the `com.apple.assetsd` job
-`IPHONE_SHARED_RESOURCES_DIRECTORY` (launchd environment), or answering
-`getpwuid(501)` with a `pw_dir` (the stock lookup goes through the missing
-opendirectoryd).
+returns NULL. The hook now sets `IPHONE_SHARED_RESOURCES_DIRECTORY=/private/var/mobile`
+in `assetsd` before its constructor returns; `assetsd` logs
+`MONDRIAN ASSETSD: IPHONE_SHARED_RESOURCES_DIRECTORY=/private/var/mobile`,
+stays alive, and creates `/private/var/mobile/Media/PhotoData/Photos.sqlite`
+(the SIGABRT loop is gone).
+
+Photos still does not draw its UI. With the cache below in place and the
+diagnostic library swizzles off, MobileSlideShow reaches
+`-[PXCuratedLibraryViewModel initWithPhotoLibrary:...]` and aborts:
+`NSInternalInconsistencyException: Invalid parameter not satisfying:
+assetsDataSourceManager.dataSource.numberOfSections == 1` in
+`-[PXZoomableInlineHeadersDataSourceManager initWithAssetsDataSourceManager:]`.
+At that point `+[PHPhotoLibrary authorizationStatus]` is 3 (authorized through
+the hook) and `+[PHAsset fetchAssetsWithOptions:]` returns 0 assets. Whether
+the curated data source returns 0 sections because the library is empty or
+because its system library URL is unresolvable is the next question; the next
+test is importing one asset or logging `dataSource.numberOfSections`.
+`PLPhotoLibraryPathManager systemLibraryURLIfResolvable` answers nil while
+`isSystemLibraryURLDefined` answers 1, and
+`+[PHPhotoLibrary setSystemPhotoLibraryURL:error:]` for
+`/private/var/mobile/Media/PhotoData` answers `PHPhotosErrorDomain 5404
+(PHPhotosErrorNoPermission)` from a spawned helper.
+
+Two diagnostic traps were removed along the way: swizzling
+`-[PLPhotoLibraryPathManager setOrCompareLibraryURL:]` ran an all-classes
+`objc_getClassList` walk from a PhotoLibraryServices worker while the main
+thread was starting UIKit, and the two deadlocked in
+`px_photoLibrary`'s `os_unfair_lock` and UIFoundation's `dispatch_once`;
+and `mondrian_pl_init_log` treats the `const char *name` argument as an
+`NSString`, crashing `+[PLPhotoLibrary newPhotoLibraryWithName:...]`. The
+library hooks are now behind `/private/var/vm/mondrian-photoprobe`.
+
+Photos also waits in `MCCopyCheckpointValue` for
+`com.apple.mobilecheckpoint.checkpointd` when
+`/private/var/mobile/Library/Caches/Checkpoint.plist` is absent.
+`libMobileCheckpoint` accepts the cache only when its mtime equals
+`/System/Library/CoreServices/Checkpoint.xml`'s; copying the XML to the cache
+path and setting the mtime equal lets it read `ImageSpecifications` without
+the daemon (checkpointd is running but did not reply). That cache is not yet
+seeded by the hook and a root rebuild loses it.
 
 **The app switcher's cards are black.** The kernel's exec hook logs
 `MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but the stock 16.7.16

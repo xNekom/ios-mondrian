@@ -191,8 +191,10 @@ Current blockers, in order:
    `setPaused:YES`; Safari renders local pages since 2026-12-16 with the
    `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` preference
    written into MobileSafari's container plist by the SpringBoard hook; the app
-   switcher's cards are black; Photos aborts because `assetsd` dies in
-   `CPSharedResourcesDirectory` (NULL path for uid 501) and then hits EMFILE
+   switcher's cards are black. `assetsd` survives since the hook sets
+   `IPHONE_SHARED_RESOURCES_DIRECTORY` and creates
+   `Media/PhotoData/Photos.sqlite` (2026-12-16), but Photos aborts in
+   PhotosUICore with `dataSource.numberOfSections == 1`
    (`docs/MONDIAN_PORT.md` section 7).
 4. **Haptics: the LRA is silent because the PM8350B is in SoundWire mode.**
    `HAP_CFG_SWR_ACCESS` (`0x4e`) reads `0xe0`; every SPMI play, including the
