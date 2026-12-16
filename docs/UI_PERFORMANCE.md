@@ -2040,9 +2040,16 @@ boot each, so the three columns differ only in what changed:
   promise -- then releases the coordinator (setObserver:nil); it goes on
   to create 33 placeholder coordinators and 197 transfer promises for
   the other staged apps. So the daemon receives complete promises and
-  still spins in loading progress; its own state (coordinator fields
-  appInstallState/placeholderInstallState, promise delegate callbacks)
-  is the next place to look. Do not open the gate on a flashed root: it
+  still spins in loading progress. The daemon binary answers why
+  (measured 2026-12-16): `-[IXSCoordinatedAppInstall state]` returns
+  WaitingForFirstUnlock (2) whenever `_MKBDeviceUnlockedSinceBoot()`
+  is not 1, and `_onQueue_checkState` does nothing for state 2, so no
+  coordinator reaches acquireAssertion/installPlaceholder/doInstall.
+  The phone's unified log shows that call answering `unlocked:NO` on
+  every boot: `0392` split the ss flags (0x6) from sls (3) for the DER
+  device state but left `kAKSGetLockState` returning sls, whose bit 2
+  is clear. `0628` returns the ss flags from selector 7 again. Do not
+  open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
