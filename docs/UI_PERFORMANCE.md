@@ -2061,8 +2061,11 @@ boot each, so the three columns differ only in what changed:
   which had come from `mondrian-metal: no device for AegirPoster`.
   With Turnip present the extension instead stops inside startup and is
   killed by launchd with `extension check-in timeout` before printing
-  `mondrian-metal: device open` (measured 2026-12-16); the Astronomy cards
-  stay blank white; NUNIAegirRenderer never gets its device.
+  `mondrian-metal: device open` (measured 2026-12-16; repeated with and
+  without the `mondrian-gpu-log` trigger, pids up to 540): the extension
+  logs `loaded into AegirPoster` and stops before MTLCreateSystemDefaultDevice
+  is reached, and no `device "Turnip"` line appears in the ring; the Astronomy
+  cards stay blank white; NUNIAegirRenderer never gets its device.
   The CURRENT previews stay flat gray and the Color preview still bands.
 - **A switch draws its track and not its knob, and the knob is an image.**
   Measured 2026-11-20 on the Settings list (its Airplane Mode row is the first
