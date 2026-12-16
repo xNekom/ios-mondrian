@@ -1,0 +1,21 @@
+xnu 0621: buttons service transport CoreDevice
+
+The remaining service-shape difference from Baguette's proven
+mainScreenButtons service (primary Telephony 0x0B/0x01, vendor/product
+0, built-in -- adopted in 0620, still no gesture on device): its
+Transport is "CoreDevice", ours inherited "SPU" from the base class.
+SpringBoard takes long-press button gestures only from a service of
+that shape; transport is one of the classified properties. Override
+getTransport() in MondrianHIDButtons only (touch and other services
+keep theirs), so the next on-device hold test isolates this variable.
+
+--- a/iokit/Kernel/arm/hid/MondrianHID.cpp
++++ b/iokit/Kernel/arm/hid/MondrianHID.cpp
+@@ -340,6 +340,7 @@
+ 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Telephony; }
+ 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Csmr_ConsumerControl; }
+ 	virtual UInt32 getVendorID() APPLE_KEXT_OVERRIDE { return 0; }
++	virtual OSString *getTransport() APPLE_KEXT_OVERRIDE { return OSString::withCString("CoreDevice"); }
+ 	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 0; }
+ private:
+ 	static void testFired(OSObject *owner, IOTimerEventSource *sender);

@@ -1,0 +1,57 @@
+xnu 0620: buttons service shape the gesture arbiter recognises
+
+SpringBoard takes long-press button gestures (Siri, the power-off
+slider, screenshot) only from a service of a specific shape, measured
+by Baguette on the simulator/Duo stack and corroborated by UniXNU
+picasso, whose SpringBoard long-press recognizer demonstrably fires
+through a real-device HID path: primary usage page 0x0B (Telephony),
+usage 0x01, built-in, vendor/product 0, and the built-in flag set on
+every event. Our MondrianHIDButtons declared Consumer/ConsumerControl
+with vendor 0x05ac/product 1 and never set the built-in field --
+enough for tap-lock and volume (handled generically), never enough
+for the arbiter (measured 2026-12-15: holds engaged nothing).
+Adopt the measured shape; event usages stay Consumer 0x30/0xE9/0xEA.
+Also gate the 0618 kernel power-off behind mondrianpowerhold (default
+on) so gesture tests are not pre-empted at two seconds.
+
+--- a/iokit/Kernel/arm/hid/MondrianHID.cpp
++++ b/iokit/Kernel/arm/hid/MondrianHID.cpp
+@@ -337,9 +337,10 @@
+ 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ 	void key(UInt32 usage, bool down);
+ protected:
+-	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Consumer; }
++	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Telephony; }
+ 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Csmr_ConsumerControl; }
+-	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 1; }
++	virtual UInt32 getVendorID() APPLE_KEXT_OVERRIDE { return 0; }
++	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 0; }
+ private:
+ 	static void testFired(OSObject *owner, IOTimerEventSource *sender);
+ 	static void wakeFired(OSObject *owner, IOTimerEventSource *sender);
+@@ -729,6 +730,7 @@
+ 	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), kHIDPage_Consumer, usage, down);
+ 
+ 	if (event) {
++		event->setIntegerValue(kIOHIDEventFieldIsBuiltIn, 1);
+ 		IOLog("MONDRIAN HID: key 0x%x %s (%u clients)\n", (unsigned)usage, down ? "down" : "up",
+ 		    _clients ? _clients->getCount() : 0);
+ 		dispatchEvent(event);
+--- a/bsd/dev/mondrian_spmi.c
++++ b/bsd/dev/mondrian_spmi.c
+@@ -730,7 +730,14 @@
+ 		 * on tap (0617) no longer hides a held press either.
+ 		 */
+ 		if ((p & 0x80u) != 0 && (g & 1u) != 0) {
+-			if (++power_hold >= 2 * MONDRIAN_SPMI_HZ) {
++			static int powerhold_gate = -1;
++
++			if (powerhold_gate < 0) {
++				int v = 1;
++
++				powerhold_gate = (PE_parse_boot_argn("mondrianpowerhold", &v, sizeof(v)) && v == 0) ? 0 : 1;
++			}
++			if (powerhold_gate && ++power_hold >= 2 * MONDRIAN_SPMI_HZ) {
+ 				extern void mondrian_poweroff(void);
+ 
+ 				printf("MONDRIAN SPMI: power held 2s, "

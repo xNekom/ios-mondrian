@@ -1,0 +1,30 @@
+xnu 0609: the PCM test samples the pads with signal in the ring
+
+Measured 2026-12-12 on the CPU audio image with the bridge playing a 1 kHz tone:
+the node consumed frames (`tdm pcm in 25077857 out 25074201`) and the AW88261
+pair had the bit clock locked (`PLL locked to the bit clock`) with 3.6 V rails,
+yet `amp rd 0x34 0x24` (ISNDAT) and `0x35 0x24` read 0x0000: no data reaches the
+amplifiers. The only pad sample in the ring is the boot-time one, which runs on
+silence and therefore cannot tell a dead data pin from a silent one.
+
+0609 samples the pads right after `tdm pcm test` injects its 440 Hz frames, so
+one command answers whether the soft TDM drives data0/data1 at all.
+
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+index a134e58..f92a796 100644
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -1750,6 +1750,13 @@ mondrian_audio_soft_pcm_test(uint32_t seconds)
+ 		delay(n * 1000000u / 48000u);
+ 	}
+ 	audio_log("pcm test: %u frames injected", done);
++	/*
++	 * Sample the pads with signal still in the ring: the boot-time sample
++	 * runs on silence, so a flat data line there says nothing (measured
++	 * 2026-12-12: ISNDAT 0x0000 on both AW88261 while the node consumed
++	 * 25 M frames). This one runs right after the injection.
++	 */
++	mondrian_audio_sample_pads("after pcm test");
+ 	mondrian_log_flush_now();
+ }
+ 
