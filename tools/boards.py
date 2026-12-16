@@ -401,7 +401,7 @@ MONDRIAN = Board(
              # fps 92-115 (peak 115), against 53 for the Metal product, so it is
              # the default. `mondrianmetalui=1` in its place selects the Metal
              # path (docs/UI_PERFORMANCE.md item 7).
-             'mondrian_ui_hook=3358 mondrian_gpu_hook=1 mondriankeepawake=1 '
+             'mondrian_ui_hook=52511 mondrian_gpu_hook=1 mondriankeepawake=1 '
              # `mondrianmetalca=1` names this port's CoreAnimation plug-in
              # bundle (MondrianMetal.bundle, 0567/0571) in IOAcceleratorES'
              # `MetalPluginClassName`. Measured 2026-12-05: QuartzCore reads it,

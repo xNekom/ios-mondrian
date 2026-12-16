@@ -18892,11 +18892,128 @@ static const struct mondrian_interpose mondrian_lexrel_interpose = {
  * from the tuple for the reason written above `mondrian_sbx_path`: dlsym on an
  * interposed symbol answers with the replacement.
  */
+
+
+/*
+ * Recursive byte copy used by the MobileInstallation staging workarounds
+ * below: the data volume is HFS+, so the APFS-only clone paths fail
+ * (measured 2026-12-16: MIInstallerErrorDomain 107/4 "Failed to
+ * clonefile" for every staged app). This yields the same staged tree.
+ */
+static int
+mondrian_clone_copy(const char *src, const char *dst, int flags)
+{
+	struct stat st;
+
+	if (lstat(src, &st) != 0) {
+		return -1;
+	}
+	if (S_ISDIR(st.st_mode)) {
+		DIR *dir = opendir(src);
+		struct dirent *entry;
+		int rc = 0;
+
+		if (dir == NULL) {
+			return -1;
+		}
+		if (mkdir(dst, 0777) != 0 && errno != EEXIST) {
+			closedir(dir);
+			return -1;
+		}
+		while ((entry = readdir(dir)) != NULL) {
+			char child_src[1024], child_dst[1024];
+			int n1, n2;
+
+			if (strcmp(entry->d_name, ".") == 0 ||
+			    strcmp(entry->d_name, "..") == 0) {
+				continue;
+			}
+			n1 = snprintf(child_src, sizeof(child_src), "%s/%s", src,
+			    entry->d_name);
+			n2 = snprintf(child_dst, sizeof(child_dst), "%s/%s", dst,
+			    entry->d_name);
+			if (n1 < 0 || n1 >= (int)sizeof(child_src) ||
+			    n2 < 0 || n2 >= (int)sizeof(child_dst) ||
+			    mondrian_clone_copy(child_src, child_dst, flags) != 0) {
+				rc = -1;
+				break;
+			}
+		}
+		closedir(dir);
+		if (rc == 0) {
+			(void)chmod(dst, st.st_mode & 07777);
+		}
+		return rc;
+	}
+	if (S_ISLNK(st.st_mode) && (flags & 1) == 0) {
+		char target[1024];
+		ssize_t n = readlink(src, target, sizeof(target) - 1);
+
+		if (n < 0) {
+			return -1;
+		}
+		target[n] = 0;
+		if (symlink(target, dst) != 0) {
+			return -1;
+		}
+		return 0;
+	}
+	if (S_ISREG(st.st_mode)) {
+		int in = open(src, O_RDONLY);
+		int out;
+		char buf[65536];
+
+		if (in < 0) {
+			return -1;
+		}
+		out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+		if (out < 0) {
+			close(in);
+			return -1;
+		}
+		for (;;) {
+			ssize_t n = read(in, buf, sizeof(buf));
+			ssize_t off = 0;
+
+			if (n < 0) {
+				close(in);
+				close(out);
+				unlink(dst);
+				return -1;
+			}
+			if (n == 0) {
+				break;
+			}
+			while (off < n) {
+				ssize_t w = write(out, buf + off, (size_t)(n - off));
+
+				if (w <= 0) {
+					close(in);
+					close(out);
+					unlink(dst);
+					return -1;
+				}
+				off += w;
+			}
+		}
+		(void)fchmod(out, st.st_mode & 07777);
+		close(in);
+		if (close(out) != 0) {
+			unlink(dst);
+			return -1;
+		}
+		return 0;
+	}
+	errno = ENOTSUP;
+	return -1;
+}
+
 __attribute__((used, section("__DATA,__interpose")))
 static const struct mondrian_interpose mondrian_throw_interpose = {
 	(const void *)mondrian_throw,
 	(const void *)objc_exception_throw,
 };
+
 
 /*
  * The check that kills assetsd, read off the binary:
@@ -21151,12 +21268,251 @@ mondrian_haptic_bridge(void)
 	}
 }
 
+
+
+static void
+mondrian_chown_tree(const char *path)
+{
+	struct stat st;
+
+	if (lstat(path, &st) != 0) {
+		return;
+	}
+	(void)chown(path, 501, 501);
+	if (S_ISDIR(st.st_mode)) {
+		DIR *dir = opendir(path);
+		struct dirent *entry;
+
+		(void)chmod(path, 0777);
+		if (dir == NULL) {
+			return;
+		}
+		while ((entry = readdir(dir)) != NULL) {
+			char child[1024];
+			int n;
+
+			if (strcmp(entry->d_name, ".") == 0 ||
+			    strcmp(entry->d_name, "..") == 0) {
+				continue;
+			}
+			n = snprintf(child, sizeof(child), "%s/%s", path,
+			    entry->d_name);
+			if (n >= 0 && n < (int)sizeof(child)) {
+				mondrian_chown_tree(child);
+			}
+		}
+		closedir(dir);
+	} else if (S_ISREG(st.st_mode)) {
+		(void)chmod(path, 0666);
+	}
+}
+
+static void *
+mondrian_staged_fix_thread(void *unused)
+{
+	(void)unused;
+	mondrian_chown_tree("/private/var/staged_system_apps");
+	return NULL;
+}
+
+
+/*
+ * MobileInstallation's staging copy: installd and its helper process stage
+ * every app with clone mode (APFS-only), which fails on this HFS+ data
+ * volume (measured 2026-12-16: MIFileManager _stageURLByCopying and
+ * _copyItemAtURL:...alwaysClone:). The libc interposes never fire because
+ * the shared-cache binds skip them, so swizzle MIFileManager instead:
+ * clear alwaysClone, and replace the per-item staging copy with a byte
+ * copy plus the requested ownership.
+ */
+static id mondrian_mi_orig_copyitem;
+
+static BOOL
+mondrian_mi_copyitem(id self, SEL cmd, id src, id dst, BOOL fail_missing,
+    BOOL always_clone, BOOL ignore_errors, id *error)
+{
+	return ((BOOL (*)(id, SEL, id, id, BOOL, BOOL, BOOL, id *))
+	    mondrian_mi_orig_copyitem)(self, cmd, src, dst, fail_missing, NO,
+	    ignore_errors, error);
+}
+
+static id mondrian_mi_orig_stage_copying;
+
+static int
+mondrian_mi_tree_has_symlink(const char *path)
+{
+	struct stat st;
+	DIR *dir;
+	struct dirent *entry;
+	int found = 0;
+
+	if (lstat(path, &st) != 0) {
+		return 0;
+	}
+	if (S_ISLNK(st.st_mode)) {
+		return 1;
+	}
+	if (!S_ISDIR(st.st_mode) || (dir = opendir(path)) == NULL) {
+		return 0;
+	}
+	while (!found && (entry = readdir(dir)) != NULL) {
+		char child[1024];
+		int n;
+
+		if (strcmp(entry->d_name, ".") == 0 ||
+		    strcmp(entry->d_name, "..") == 0) {
+			continue;
+		}
+		n = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+		if (n >= 0 && n < (int)sizeof(child)) {
+			found = mondrian_mi_tree_has_symlink(child);
+		}
+	}
+	closedir(dir);
+	return found;
+}
+
+static const char *
+mondrian_mi_url_path(id url)
+{
+	SEL sel_path = sel_registerName("path");
+	id path;
+
+	if (url == nil ||
+	    !((BOOL (*)(id, SEL, SEL))objc_msgSend)(url,
+	    sel_registerName("respondsToSelector:"), sel_path)) {
+		return NULL;
+	}
+	path = ((id (*)(id, SEL))objc_msgSend)(url, sel_path);
+	return path != nil ? ((const char *(*)(id, SEL))objc_msgSend)(path,
+	    sel_registerName("UTF8String")) : NULL;
+}
+
+static void
+mondrian_mi_chown_tree(const char *path, unsigned long uid, unsigned long gid)
+{
+	struct stat st;
+	DIR *dir;
+	struct dirent *entry;
+
+	if (lstat(path, &st) != 0) {
+		return;
+	}
+	(void)lchown(path, (uid_t)uid, (gid_t)gid);
+	if (!S_ISDIR(st.st_mode) || (dir = opendir(path)) == NULL) {
+		return;
+	}
+	while ((entry = readdir(dir)) != NULL) {
+		char child[1024];
+		int n;
+
+		if (strcmp(entry->d_name, ".") == 0 ||
+		    strcmp(entry->d_name, "..") == 0) {
+			continue;
+		}
+		n = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+		if (n >= 0 && n < (int)sizeof(child)) {
+			mondrian_mi_chown_tree(child, uid, gid);
+		}
+	}
+	closedir(dir);
+}
+
+static BOOL
+mondrian_mi_stage_copying(id self, SEL cmd, id src_url, id item_name,
+    id staging_dir, unsigned long staging_mode, unsigned long uid,
+    unsigned long gid, BOOL *has_symlink, id *error)
+{
+	const char *src = mondrian_mi_url_path(src_url);
+	const char *dir = mondrian_mi_url_path(staging_dir);
+	const char *item = item_name != nil ?
+	    ((const char *(*)(id, SEL))objc_msgSend)(item_name,
+	    sel_registerName("UTF8String")) : NULL;
+	char dst[1024];
+	int n, rc;
+
+	(void)self;
+	(void)cmd;
+	(void)staging_mode;
+	if (src == NULL || dir == NULL || item == NULL) {
+		if (error != NULL) {
+			*error = nil;
+		}
+		return NO;
+	}
+	n = snprintf(dst, sizeof(dst), "%s/%s", dir, item);
+	if (n < 0 || n >= (int)sizeof(dst)) {
+		if (error != NULL) {
+			*error = nil;
+		}
+		return NO;
+	}
+	rc = mondrian_clone_copy(src, dst, 0);
+	if (rc != 0) {
+		int saved = errno;
+
+		if (error != NULL) {
+			SEL sel_err = sel_registerName("errorWithDomain:code:userInfo:");
+			Class cls = objc_getClass("NSError");
+
+			*error = cls != Nil ?
+			    ((id (*)(id, SEL, id, long, id))objc_msgSend)(cls, sel_err,
+			    @"NSPOSIXErrorDomain", (long)saved, nil) : nil;
+		}
+		return NO;
+	}
+	mondrian_mi_chown_tree(dst, uid, gid);
+	if (has_symlink != NULL) {
+		*has_symlink = mondrian_mi_tree_has_symlink(dst) != 0;
+	}
+	return YES;
+}
+
+static void *
+mondrian_mi_hooks_thread(void *unused)
+{
+	int i;
+
+	(void)unused;
+	for (i = 0; i < 200; i++) {
+		if (objc_getClass("MIFileManager") != Nil) {
+			break;
+		}
+		usleep(100000);
+	}
+	mondrian_wrap("MIFileManager",
+	    "_copyItemAtURL:toURL:failIfSrcMissing:alwaysClone:ignoreErrors:error:",
+	    (IMP)mondrian_mi_copyitem, &mondrian_mi_orig_copyitem);
+	mondrian_wrap("MIFileManager",
+	    "_stageURLByCopying:toItemName:inStagingDir:stagingMode:settingUID:gid:hasSymlink:error:",
+	    (IMP)mondrian_mi_stage_copying, &mondrian_mi_orig_stage_copying);
+	return NULL;
+}
+
 __attribute__((constructor))
 static void
 mondrian_install_ui_hooks(void)
 {
 	console_fd = open("/dev/console", O_WRONLY | O_NOCTTY);
 	mondrian_haptic_bridge();
+	if (getprogname() != NULL &&
+	    strcmp(getprogname(), "containermanagerd") == 0) {
+		pthread_t stagedthread;
+
+		if (pthread_create(&stagedthread, NULL, mondrian_staged_fix_thread,
+		    NULL) == 0) {
+			(void)pthread_detach(stagedthread);
+		}
+	}
+	if (getprogname() != NULL &&
+	    (strcmp(getprogname(), "installd") == 0 ||
+	    strstr(getprogname(), "MobileInstallationHelper") != NULL)) {
+		pthread_t mithread;
+
+		if (pthread_create(&mithread, NULL, mondrian_mi_hooks_thread, NULL) == 0) {
+			(void)pthread_detach(mithread);
+		}
+	}
 	/*
 	 * The icons daemon is the one process whose own wait is invisible to the
 	 * fixed watch: it has no window yet, and lsd's only worker never returns
