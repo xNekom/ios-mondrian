@@ -1,0 +1,45 @@
+xnu 0623: ui-hook mask bit for migrationpluginwrapper
+
+Bit 0x2000 of mondrian_ui_hook, unused until now, injects the UI hook
+into migrationpluginwrapper -- the process DataMigration's plugin
+wrapper runs in, and therefore the only context whose IX installs the
+daemon acts on (measured 2026-12-16: from SpringBoard every step
+succeeds silently, from containermanagerd the IX connection is
+refused outright). Off unless the bit is set in the boot argument.
+
+The image name may carry the bundle-id prefix
+(com.apple.migrationpluginwrapper, as the exec and AMFI logs print
+it), so the branch matches the suffix after a dot and logs the name
+it matched: with the exact-name match the first wrapper boot showed
+an exec and no hook at all.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 71e2f68..71c7e43 100755
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5669,6 +5669,7 @@ bad:
+  */
+ #define MONDRIAN_HOOK_METAL             0x200
+ #define MONDRIAN_HOOK_COLOR             0x1000
++#define MONDRIAN_HOOK_WRAPPER           0x2000
+ 
+ /*
+  * Every app in /Applications (0x400): the one thing an app needs is the
+@@ -6228,6 +6229,17 @@ mondrian_ui_hook_env(struct image_params *imgp, char *env, size_t size)
+ 	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("xpcproxy") - 1 &&
+ 	    strncmp(name, "xpcproxy", sizeof("xpcproxy") - 1) == 0) {
+ 		wanted = MONDRIAN_HOOK_XPCPROXY;
++	} else if (imgp->ip_ndp->ni_cnd.cn_namelen >= sizeof("migrationpluginwrapper") - 1 &&
++	    strncmp(name + imgp->ip_ndp->ni_cnd.cn_namelen -
++	    (sizeof("migrationpluginwrapper") - 1), "migrationpluginwrapper",
++	    sizeof("migrationpluginwrapper") - 1) == 0 &&
++	    (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("migrationpluginwrapper") - 1 ||
++	    name[imgp->ip_ndp->ni_cnd.cn_namelen -
++	    sizeof("migrationpluginwrapper")] == '.')) {
++		printf("MONDRIAN HOOK: wrapper target \"%.*s\" len %lu\n",
++		    (int)imgp->ip_ndp->ni_cnd.cn_namelen, name,
++		    (unsigned long)imgp->ip_ndp->ni_cnd.cn_namelen);
++		wanted = MONDRIAN_HOOK_WRAPPER;
+ 	} else if (wanted == 0 &&
+ 	    (mondrian_name_is(name, (size_t)imgp->ip_ndp->ni_cnd.cn_namelen,
+ 	    "kbd") ||
