@@ -606,6 +606,56 @@ mondrian_heap_texture(id self, SEL _cmd, id descriptor)
  * through the IOGPU path this port lacks, so the layer takes this port's device
  * instead: -init fills an unset device and -setDevice: refuses nil.
  */
+static IMP mondrian_orig_layer_next_drawable;
+static unsigned mondrian_layer_drawable_calls;
+static unsigned mondrian_layer_drawable_nil;
+
+static id
+mondrian_layer_next_drawable(id self, SEL _cmd)
+{
+	id drawable = ((id (*)(id, SEL))mondrian_orig_layer_next_drawable)(self, _cmd);
+
+	mondrian_layer_drawable_calls++;
+	if (drawable == nil) {
+		mondrian_layer_drawable_nil++;
+	}
+	if (mondrian_layer_drawable_calls <= 12 ||
+	    (mondrian_layer_drawable_calls % 100) == 0) {
+		mondrian_metal_say("mondrian-metal: nextDrawable #%u -> %s (nil %u)\n",
+		    mondrian_layer_drawable_calls,
+		    drawable != nil ? "drawable" : "nil",
+		    mondrian_layer_drawable_nil);
+	}
+	return drawable;
+}
+
+static IMP mondrian_orig_layer_set_bounds;
+static IMP mondrian_orig_layer_set_drawable_size;
+static IMP mondrian_orig_layer_set_contents_scale;
+
+static void
+mondrian_layer_set_bounds(id self, SEL _cmd, CGRect bounds)
+{
+	((void (*)(id, SEL, CGRect))mondrian_orig_layer_set_bounds)(self, _cmd, bounds);
+	mondrian_metal_say("mondrian-metal: layer setBounds x=%.1f y=%.1f w=%.1f h=%.1f\n",
+	    bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+}
+
+static void
+mondrian_layer_set_drawable_size(id self, SEL _cmd, CGSize size)
+{
+	((void (*)(id, SEL, CGSize))mondrian_orig_layer_set_drawable_size)(self, _cmd, size);
+	mondrian_metal_say("mondrian-metal: layer setDrawableSize w=%.1f h=%.1f\n",
+	    size.width, size.height);
+}
+
+static void
+mondrian_layer_set_contents_scale(id self, SEL _cmd, CGFloat scale)
+{
+	((void (*)(id, SEL, CGFloat))mondrian_orig_layer_set_contents_scale)(self, _cmd, scale);
+	mondrian_metal_say("mondrian-metal: layer setContentsScale %.2f\n", (double)scale);
+}
+
 static IMP mondrian_orig_layer_init;
 static IMP mondrian_orig_layer_init_with;
 static IMP mondrian_orig_layer_set_device;
@@ -682,6 +732,24 @@ mondrian_metal_watch_layers(void)
 	if ((method = class_getInstanceMethod(cls, @selector(setDevice:))) != NULL) {
 		mondrian_orig_layer_set_device = method_getImplementation(method);
 		method_setImplementation(method, (IMP)mondrian_layer_set_device);
+	}
+	if (getprogname() != NULL && strstr(getprogname(), "AegirPoster") != NULL) {
+		if ((method = class_getInstanceMethod(cls, @selector(setBounds:))) != NULL) {
+			mondrian_orig_layer_set_bounds = method_getImplementation(method);
+			method_setImplementation(method, (IMP)mondrian_layer_set_bounds);
+		}
+		if ((method = class_getInstanceMethod(cls, @selector(setDrawableSize:))) != NULL) {
+			mondrian_orig_layer_set_drawable_size = method_getImplementation(method);
+			method_setImplementation(method, (IMP)mondrian_layer_set_drawable_size);
+		}
+		if ((method = class_getInstanceMethod(cls, @selector(setContentsScale:))) != NULL) {
+			mondrian_orig_layer_set_contents_scale = method_getImplementation(method);
+			method_setImplementation(method, (IMP)mondrian_layer_set_contents_scale);
+		}
+	}
+	if ((method = class_getInstanceMethod(cls, @selector(nextDrawable))) != NULL) {
+		mondrian_orig_layer_next_drawable = method_getImplementation(method);
+		method_setImplementation(method, (IMP)mondrian_layer_next_drawable);
 	}
 }
 
