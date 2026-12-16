@@ -1951,11 +1951,34 @@ boot each, so the three columns differ only in what changed:
   container or icon appears -- the daemon appears to ignore installs
   from this process context entirely. From containermanagerd (root,
   hook mask bit 1, measured 2026-12-16) the same flow cannot even
-  connect to installcoordinationd (NSCocoa 4097): the migrator's own
-  process context is the missing piece. Do
-  not open the gate on a flashed root: it can delete the staged bundles
-  without installing anything, and the remaining copies live only in the
-  host image.
+  connect to installcoordinationd (NSCocoa 4097). From the migrator's
+  own context (hook mask bit 0x2000, patch 0623: the image name is
+  `com.apple.migrationpluginwrapper`, so the match takes the suffix
+  after the dot and logs it) the daemon does act, and the measured
+  sequence is now complete (2026-12-16): the migrator parks Calculator
+  in a global RestoringDemoted job (IX code 46 blocks process-scoped
+  creation; that flow only installs a demoted placeholder -- a user-data
+  promise, no asset transfer -- so cancel it with
+  `cancelForReason:client:error:`), then runs install-or-update
+  (Initiating coordinator, placeholder install type 6, transfer promise
+  over the staged bundle, install options target type 1 / LS type 6 /
+  system-app install / no APFS clone, transfer complete). With the full
+  observer protocol registered from the start, the first synchronous
+  setter after registration deadlocks (at `setInitialODR`, at the
+  placeholder factory, from a bare thread and from the main queue
+  alike); complete every setter under a minimal observer first, then
+  swap in the full observer (the `coordinatorShouldBegin*` gatekeepers)
+  and the daemon executes. Execution then fails at the daemon's rename
+  of the staged bundle into its PromiseStaging directory with EACCES:
+  the image-created `staged_system_apps` tree is root-owned and the
+  daemon is not. Making it world-writable from containermanagerd fixes
+  the rename -- the migrator then moves the bundle itself and staged
+  empties -- but installd still never installs: no journal entry, no
+  app container, no icon (Calculator absent from App Library's
+  Utilities, measured 2026-12-16). The remaining wall is inside
+  installd's hop, not IX. Do not open the gate on a flashed root: it
+  can delete the staged bundles without installing anything, and the
+  remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
   2026-12-15).** Settings > Wallpaper opens, the gallery lists every
   collection from `/Library/Wallpaper` (Emoji, Color and the still
