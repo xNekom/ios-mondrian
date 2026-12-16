@@ -6172,7 +6172,7 @@ mondrian_send(id object, const char *selector)
  * `AppIcon60x60@2x.png` straight out of its bundle, which is the artwork the
  * pipeline is failing to produce.
  */
-#define MONDRIAN_ICON_VIEWS 8
+#define MONDRIAN_ICON_VIEWS 64
 
 static id mondrian_live_views[MONDRIAN_ICON_VIEWS];
 static id mondrian_live_objects[MONDRIAN_ICON_VIEWS];
