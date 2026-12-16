@@ -1986,7 +1986,14 @@ boot each, so the three columns differ only in what changed:
   denied` (183 times per boot, root-owned tree vs the wrapper's user).
   No rename or PromiseStaging line exists in the daemon logs at any
   level (the failure returns over XPC only), and installd's own lines
-  still sit in the unfetched subcache blobs. Do not open the gate on a flashed root: it
+  still sit in the unfetched subcache blobs. Restoring the complete
+  staged bundle (18 files plus the 41 empty `.lproj` directories; the
+  migrator-moved copy in PromiseStaging is already gone -- 521 staging
+  dirs scanned, no `Calculator.app` among them) and opening the gate
+  again does not make the migrator install it either: the bar advances
+  to ~97% over ~27 minutes while staged, journal and PromiseStaging
+  stay untouched (measured 2026-12-16). The job the daemon executed in
+  December was the probe's, not the migrator's. Do not open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
