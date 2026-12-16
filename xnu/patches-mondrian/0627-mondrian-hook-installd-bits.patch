@@ -1,0 +1,35 @@
+xnu 0627: ui-hook mask bits for installd and installcoordinationd
+
+Bits 0x4000/0x8000 inject the UI hook into installd and
+installcoordinationd so the IX daemon's rename into PromiseStaging
+and its MobileInstallation install hop can be traced from inside
+those processes (measured 2026-12-16: the daemon accepts the full
+install flow and consumes the staged bundle, yet installd shows no
+journal entry -- the drop happens between the two and leaves no
+daemon log line). Off unless the bits are set.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5670,6 +5670,8 @@
+ #define MONDRIAN_HOOK_METAL             0x200
+ #define MONDRIAN_HOOK_COLOR             0x1000
+ #define MONDRIAN_HOOK_WRAPPER           0x2000
++#define MONDRIAN_HOOK_INSTALLD          0x4000
++#define MONDRIAN_HOOK_IXDAEMON          0x8000
+ 
+ /*
+  * Every app in /Applications (0x400): the one thing an app needs is the
+@@ -6240,6 +6242,12 @@
+ 		    (int)imgp->ip_ndp->ni_cnd.cn_namelen, name,
+ 		    (unsigned long)imgp->ip_ndp->ni_cnd.cn_namelen);
+ 		wanted = MONDRIAN_HOOK_WRAPPER;
++	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("installd") - 1 &&
++	    strncmp(name, "installd", sizeof("installd") - 1) == 0) {
++		wanted = MONDRIAN_HOOK_INSTALLD;
++	} else if (imgp->ip_ndp->ni_cnd.cn_namelen == sizeof("installcoordinationd") - 1 &&
++	    strncmp(name, "installcoordinationd", sizeof("installcoordinationd") - 1) == 0) {
++		wanted = MONDRIAN_HOOK_IXDAEMON;
+ 	} else if (wanted == 0 &&
+ 	    (mondrian_name_is(name, (size_t)imgp->ip_ndp->ni_cnd.cn_namelen,
+ 	    "kbd") ||
