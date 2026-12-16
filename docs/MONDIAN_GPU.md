@@ -1287,7 +1287,13 @@ built for an immediate-mode GPU without tile memory.
   Measured after `0349`, with no ring command at all, the same swipe produces
   55-58 fps with 599 of 600 frames ending on a P core.
   The cost is that there is no down-vote: the GPU stays at 900 MHz while the
-  UI idles. A quiet-period timer is the missing half.
+  UI idles. `0631` adds the quiet-period half: after one second without a
+  submission the framebuffer's vsync tick sends the idle vote (index 2,
+  285 MHz), and the next submission raises index 13 again before its doorbell
+  (`gpuidle=0` keeps the fixed vote). Measured on a normal boot 2026-12-16:
+  `MONDRIAN GPU: active vote 13 (900 MHz) acked`, `MONDRIAN GPU: idle vote 2
+  (285 MHz)` and back to active on a swipe, with no stall; the GX/IFPC
+  collapse and a power measurement remain open.
   `gpustat` prints the accounting behind the clock (`gpuacct`: submissions,
   dwords, fence waits and their time, doorbell to fence summed against the wall
   clock), which is how "the GPU is 14% busy" and "the frame is still 19 ms" can

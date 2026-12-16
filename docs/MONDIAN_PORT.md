@@ -311,7 +311,7 @@ measurement date.
 | USB / ring | works | ECM gadget enumerates cold (2026-12-03); locking with the power key detaches USB (2026-12-02) | `NOTES.md` | re-test lock after `0617` |
 | Panel: corruption | broken | persistent black band and streaks; two captures byte-identical (2026-12-11) | `docs/UI_PERFORMANCE.md` | IOSurface cache coherency check |
 | Fluency / 120 Hz | partial | GLES 112-119 fps swipes, 101-112 Settings (2026-12-15); 10-11 fps at 72 C; Metal 53 fps | `docs/UI_PERFORMANCE.md` | thermal policy steps |
-| GPU power / heat | broken | fixed 900 MHz, no GX collapse or IFPC | `docs/MONDIAN_GPU.md` | idle down-vote, then IFPC |
+| GPU power / heat | partial | `0631` votes 900 MHz on work and 285 MHz after 1 s quiet (2026-12-16); no GX collapse or IFPC | `docs/MONDIAN_GPU.md` | IFPC/GX collapse, power measurement |
 | Touch | works | polling default; IRQ gate proven with a real finger (2026-12-16); latency unmeasured | `docs/MONDIAN_TOUCH.md` | poll vs gate A/B |
 | Buttons | partial | tap and volume work; long-press never engages; `0621` untested | `0616`-`0621` headers | boot `0621`, user holds keys |
 | Brightness | partial | manual slider via DCS `0x51` (2026-12-02); auto needs SLPI ALS | `docs/MONDIAN_POWER.md` | SLPI sensor path |

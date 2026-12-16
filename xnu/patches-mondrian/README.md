@@ -73,6 +73,7 @@ engages its long-press gestures for our HID button service
 | `0628` | `aks_get_lock_state` returns the `ss` flags so the first-unlock gate opens |
 | `0629` | inject the UI hook into `MobileInstallationHelperService` so the HFS+ copy path is fixed |
 | `0630` | `wfile` accepts spaces in the path |
+| `0631` | the GPU drops to the idle OPP (index 2, 285 MHz) after a quiet second and raises the active vote before the next submission (`gpuidle=0` disables) |
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is
