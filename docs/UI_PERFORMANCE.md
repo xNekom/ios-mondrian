@@ -1976,7 +1976,13 @@ boot each, so the three columns differ only in what changed:
   empties -- but installd still never installs: no journal entry, no
   app container, no icon (Calculator absent from App Library's
   Utilities, measured 2026-12-16). The remaining wall is inside
-  installd's hop, not IX. Do not open the gate on a flashed root: it
+  installd's hop, not IX. Unified logs do not resolve it yet: in the
+  2026-12-15 archive every installcoordinationd/installd line is an
+  unresolved shared string, and fetching the missing per-library
+  uuidtext tables (seven libraries plus the InstallCoordination,
+  MobileInstallation and InstalledContentLibrary UUIDs, which have no
+  uuidtext of their own) changes nothing -- the phone's DSC descriptor
+  blobs are the missing piece (measured 2026-12-16). Do not open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
