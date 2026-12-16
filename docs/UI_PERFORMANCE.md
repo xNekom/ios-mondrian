@@ -2029,7 +2029,20 @@ boot each, so the three columns differ only in what changed:
   installPlaceholder, installApplication or finish method. The staged
   bundle stays untouched (valence 1), PromiseStaging gains three dirs,
   the journal stays 0: the migrator's own job never gets past the
-  loading phase, so the daemon never attempts the install. Do not open the gate on a flashed root: it
+  loading phase, so the daemon never attempts the install. The client
+  side is NOT what is missing (measured 2026-12-16 with the same
+  wrappers in migrationpluginwrapper): the migrator itself runs the
+  whole coordinator setup for the first app (Calculator) -- setObserver,
+  importance 3, initial ODR promises, two completed transfer promises
+  for placeholder pieces, setPlaceholderPromise, placeholder config
+  complete, a transfer promise over the staged bundle, setAppAssetPromise
+  (YES), setInstallOptions (YES), setComplete:YES on that transfer
+  promise -- then releases the coordinator (setObserver:nil); it goes on
+  to create 33 placeholder coordinators and 197 transfer promises for
+  the other staged apps. So the daemon receives complete promises and
+  still spins in loading progress; its own state (coordinator fields
+  appInstallState/placeholderInstallState, promise delegate callbacks)
+  is the next place to look. Do not open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
