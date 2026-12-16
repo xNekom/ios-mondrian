@@ -321,7 +321,7 @@ measurement date.
 | App switcher | broken | black cards; synthetic swipes never open it | `docs/MONDIAN_PORT.md` | open via switcher selector, capture surface |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
-| Photos / assetsd | works | `assetsd` up, `PhotoData/Photos.sqlite` created; hook persists system library bookmark and seeds Checkpoint cache; Photos opens What's New then empty Library (2026-12-16) | `docs/MONDIAN_PORT.md` | import a photo and verify tile/viewer |
+| Photos / assetsd | works | one imported 800x600 asset shows its 4-quadrant tile and the viewer draws it (2026-12-16); assetsd/bookmark/checkpoint fixes | `docs/MONDIAN_PORT.md` | multi-asset/albums; PhotosFileProvider |
 | Safari / WebKit | works | local HTTP page and PNG render (2026-12-16); hook writes `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` to MobileSafari's plist | `docs/UI_PERFORMANCE.md` | HTTPS/internet when the Wi-Fi round trip lands |
 | Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
 | Speakers / media | partial | audible (user, 2026-12-12); default cmdline now carries `mondrianaudioprobe=2` first and both amps lock at `0x0311` (2026-12-16) | `docs/MONDIAN_AUDIO.md` | real sound request + ear check |
@@ -603,10 +603,25 @@ in the hook now:
   `+[PLPhotoLibrary newPhotoLibraryWithName:...]`. Both stay off unless
   `/private/var/vm/mondrian-photoprobe` exists.
 
-The library has 0 assets and the import path (`PHAssetCreationRequest` via the
-shared `PHPhotoLibrary`) is still to be verified; `PhotosFileProvider` and
-Phone still fail. `docs/REFERENCE_PORTS.md` records that `ios-apollo` also leaves
-`assetsd` dying with SIGABRT.
+**Photos import, tile and viewer (2026-12-16).** Importing one 800x600 test
+image after the bookmark fix works when it runs in the MobileSlideShow
+constructor, before the app flips into multi-library mode:
+`PHPhotoLibrary sharedPhotoLibrary performChanges:` with
+`PHAssetChangeRequest creationRequestForAssetFromImageAtFileURL:`
+(`MONDRIAN SEEDPHOTO[...]: success 1 error -`; the hook gates it on
+`/private/var/vm/mondrian-seedphoto`). The app's older background import
+thread fails with `Calling single library mode API while in multi library
+mode` once the flip has happened. The Library tile and viewer first drew black
+even though the hook's surface held the picture (`MONDRIAN LAYER[...]: 800x600
+as surface ... drew 49/49`): the hook's own `-contents` getter answered every
+caller with the rebuilt CGImage, so QuartzCore's commit sent a picture and
+backboardd created its own `fmt 0x0` surface and left it zero. Returning the
+held surface to a QuartzCore caller (the same split
+`tools/mondrian-layer-bridge.m` makes) makes the Library tile and the viewer
+draw the four quadrants (`out/photos-grid-fixed1.png`,
+`out/photos-viewer-fixed1.png`). `PhotosFileProvider` and Phone still fail.
+`docs/REFERENCE_PORTS.md` records that `ios-apollo` also leaves `assetsd`
+dying with SIGABRT.
 
 **The app switcher's cards are black.** The kernel's exec hook logs
 `MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but the stock 16.7.16

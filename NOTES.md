@@ -194,8 +194,10 @@ Current blockers, in order:
    switcher's cards are black. Photos opens its empty Library since 2026-12-16:
    the hook gives `assetsd` `IPHONE_SHARED_RESOURCES_DIRECTORY`, persists the
    system library bookmark (`PLLibraryBookmarkManager`) and seeds the
-   MobileCheckpoint cache (`docs/MONDIAN_PORT.md` section 7); importing an
-   asset is still unverified.
+   MobileCheckpoint cache (`docs/MONDIAN_PORT.md` section 7). One imported
+   800x600 asset shows its tile and viewer since 2026-12-16; the hook's
+   `-contents` getter now returns the surface to QuartzCore so the commit does
+   not zero-copy a CGImage.
 4. **Haptics: the LRA is silent because the PM8350B is in SoundWire mode.**
    `HAP_CFG_SWR_ACCESS` (`0x4e`) reads `0xe0`; every SPMI play, including the
    exact LineageOS replay, is silent to the hand (`docs/MONDIAN_POWER.md`).
