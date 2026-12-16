@@ -1976,13 +1976,17 @@ boot each, so the three columns differ only in what changed:
   empties -- but installd still never installs: no journal entry, no
   app container, no icon (Calculator absent from App Library's
   Utilities, measured 2026-12-16). The remaining wall is inside
-  installd's hop, not IX. Unified logs do not resolve it yet: in the
-  2026-12-15 archive every installcoordinationd/installd line is an
-  unresolved shared string, and fetching the missing per-library
-  uuidtext tables (seven libraries plus the InstallCoordination,
-  MobileInstallation and InstalledContentLibrary UUIDs, which have no
-  uuidtext of their own) changes nothing -- the phone's DSC descriptor
-  blobs are the missing piece (measured 2026-12-16). Do not open the gate on a flashed root: it
+  installd's hop, not IX. Unified logs now resolve the wrapper side
+  (measured 2026-12-16): fetching the phone's main DSC string blob
+  (4301 ranges; the InstallCoordination and MobileInstallation entries
+  live in it, not in per-library uuidtext) and re-parsing shows every
+  DataMigration boot's wrapper failing to delete the staged bundle
+  entry by entry -- `_removefile_error_callback: removefile hit error
+  for /private/var/staged_system_apps/Calculator.app/... : Permission
+  denied` (183 times per boot, root-owned tree vs the wrapper's user).
+  No rename or PromiseStaging line exists in the daemon logs at any
+  level (the failure returns over XPC only), and installd's own lines
+  still sit in the unfetched subcache blobs. Do not open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
