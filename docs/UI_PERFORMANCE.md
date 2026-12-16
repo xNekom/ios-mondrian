@@ -3446,7 +3446,9 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    because `/private/var/vm/mondrian-wallpaper-blur.png` was absent. The hook now paints
    that substitute by default (`mondrian_fix_on`; a marker containing `0` restores the
    live backdrop for an A/B), and a respring on the new hook rendered the App Library
-   clean (`out/posthook-applib.png`). The live `CABackdropLayer` blur remains the defect
-   on our GLES/Mesa renderer. Point 8's scanout race is therefore not the cause of the
-   persistent streaks; the single-buffer tear question is separate and still unmeasured
-   with a capture on the glass.
+   clean (`out/posthook-applib.png`). After staging `/private/var/vm/mondrian-wallpaper-blur.png`
+   (the host blur of the stock still) the same substitute shows the clean blurred
+   wallpaper behind the cards (`out/posthook-applib3.png`). The live `CABackdropLayer`
+   blur remains the defect on our GLES/Mesa renderer. Point 8's scanout race is therefore
+   not the cause of the persistent streaks; the single-buffer tear question is separate
+   and still unmeasured with a capture on the glass.
