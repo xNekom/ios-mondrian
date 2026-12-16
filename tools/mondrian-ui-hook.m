@@ -20669,6 +20669,28 @@ mondrian_layer_contents_get(id self, SEL cmd)
 	CGImageRef picture = NULL;
 	bool rebuilt = false;
 
+	/*
+	 * CoreAnimation's commit must see the surface the layer holds, not the
+	 * CGImage rebuilt for UIKit: answering the commit with a picture made
+	 * the render server create its own format-less, zero surface for it
+	 * (Photos tile/viewer drew black, measured 2026-12-16). The separate
+	 * app bridge already splits on this caller; the hook's own swizzle in
+	 * MobileSlideShow has to agree when both are loaded.
+	 */
+	if (real != nil && CFGetTypeID((CFTypeRef)real) == IOSurfaceGetTypeID()) {
+		void *caller = __builtin_return_address(0);
+		Dl_info info;
+
+		if (caller != NULL && dladdr(caller, &info) != 0 &&
+		    info.dli_fname != NULL) {
+			const char *base = strrchr(info.dli_fname, '/');
+			const char *name = base != NULL ? base + 1 : info.dli_fname;
+
+			if (strcmp(name, "QuartzCore") == 0) {
+				return real;
+			}
+		}
+	}
 	if (real != nil && CFGetTypeID((CFTypeRef)real) == IOSurfaceGetTypeID()) {
 		IOSurfaceRef surface = (IOSurfaceRef)real;
 
@@ -20833,7 +20855,7 @@ mondrian_layer_contents(id self, SEL cmd, id contents)
 						mondrian_image_remember(image,
 						    surface);
 					}
-					if (mondrian_layer_made++ < 8) {
+					if (mondrian_layer_made++ < 64) {
 						/*
 						 * `drew N/49` is the half that
 						 * was missing: a surface with
@@ -21651,6 +21673,90 @@ mondrian_safari_dom_pref(void)
 }
 
 /*
+ * One-shot asset import for the empty photo library. Photos flips into
+ * multi-library mode shortly after launch; after that the shared-library API
+ * throws `Calling single library mode API while in multi library mode` on a
+ * background thread and kills the app, so the import has to finish in the
+ * constructor, before UIApplicationMain and the app's multi-library flip.
+ * Gated by /private/var/vm/mondrian-seedphoto.
+ */
+static void
+mondrian_seed_photo(void)
+{
+	static int done;
+	Class ph;
+	Class request;
+	id shared;
+	NSURL *source;
+	NSString *tmp;
+	dispatch_semaphore_t sem;
+	__block int finished = 0;
+	long waited;
+
+	if (done || access("/private/var/vm/mondrian-seedphoto", F_OK) != 0) {
+		return;
+	}
+	done = 1;
+	ph = objc_getClass("PHPhotoLibrary");
+	request = objc_getClass("PHAssetChangeRequest");
+	if (ph == Nil || request == Nil) {
+		say("MONDRIAN SEEDPHOTO: PhotoKit absent\n");
+		return;
+	}
+	source = [NSURL fileURLWithPath:
+	    @"/private/var/vm/mondrian-photo.png"];
+	tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+	    @"mondrian-photo.png"];
+	if (tmp != nil) {
+		NSFileManager *fm = [NSFileManager defaultManager];
+
+		[fm removeItemAtPath:tmp error:NULL];
+		if ([fm copyItemAtPath:[source path] toPath:tmp error:NULL]) {
+			source = [NSURL fileURLWithPath:tmp];
+		}
+	}
+	shared = ((id (*)(id, SEL))objc_msgSend)((id)ph,
+	    sel_registerName("sharedPhotoLibrary"));
+	if (shared == nil) {
+		say("MONDRIAN SEEDPHOTO: shared nil\n");
+		return;
+	}
+	sem = dispatch_semaphore_create(0);
+	@try {
+		[shared performChanges:^{
+			((id (*)(id, SEL, id))objc_msgSend)((id)request,
+			    sel_registerName(
+			    "creationRequestForAssetFromImageAtFileURL:"),
+			    source);
+		} completionHandler:^(BOOL success, NSError *error) {
+			char line[300];
+
+			snprintf(line, sizeof(line),
+			    "MONDRIAN SEEDPHOTO[%d]: success %d error %s\n",
+			    getpid(), success ? 1 : 0,
+			    error != nil ? [[error description] UTF8String] : "-");
+			say(line);
+			finished = 1;
+			dispatch_semaphore_signal(sem);
+		}];
+	} @catch (NSException *e) {
+		char line[300];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN SEEDPHOTO[%d]: threw %s: %s\n", getpid(),
+		    [[e name] UTF8String], [[e reason] UTF8String]);
+		say(line);
+		finished = 1;
+	}
+	waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+	    10000000000LL));
+	if (!finished) {
+		say("MONDRIAN SEEDPHOTO: timeout\n");
+	}
+	(void)waited;
+}
+
+/*
  * libMobileCheckpoint treats /private/var/mobile/Library/Caches/Checkpoint.plist
  * as valid only when its mtime equals /System/Library/CoreServices/Checkpoint.xml.
  * Without it, MCCopyCheckpointValue waits on checkpointd forever for a
@@ -21887,6 +21993,10 @@ mondrian_install_ui_hooks(void)
 	    (getprogname() != NULL && strcmp(getprogname(), "SpringBoard") == 0)) {
 		mondrian_install_privacy_hook();
 		mondrian_install_library_hook();
+		if (getprogname() != NULL &&
+		    strcmp(getprogname(), "MobileSlideShow") == 0) {
+			mondrian_seed_photo();
+		}
 		/*
 		 * The status probe asks tccd for the real verdict, and on this port a
 		 * process tccd will not answer for waits forever: measured
