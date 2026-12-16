@@ -337,7 +337,13 @@ MONDRIAN = Board(
     # measures 93-94 fps on the home-screen pages against 81-87 with
     # `glenv=FD_MESA_DEBUG=nobin`, which stays the fallback: a boot that parks
     # the SQE or draws 50+ ms frames is a binning fault (docs/MONDIAN_GPU.md).
-    cmdline=('debug=0xc serial=0 cpus=8 cpufreq=2 usb=2 keepsyms=1 '
+    # `mondrianaudioprobe=2` goes first: the payload builder refuses a line
+    # over 607 bytes and appends `mondriantime`, and the CPU audio path needs
+    # this token first to map the pads and prepare the AW88261 pair
+    # (`docs/MONDIAN_AUDIO.md`). `serial=0` and `keepsyms=1` are dropped to
+    # keep the board line at the same length (599 bytes).
+    cmdline=('mondrianaudioprobe=2 '
+             'debug=0xc cpus=8 cpufreq=2 usb=2 '
              'rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 '
              'wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 '
              'wdt=-1 mondrianfb_noconsole=1 '
@@ -436,8 +442,10 @@ MONDRIAN = Board(
              # `adspkeepgraph=1` makes the DSP the TDM frame's owner: the
              # device graph starts, the AW88261 pair locks to its clock and
              # the HAL's PCM ring is re-queued to the sink (0561-0563,
-             # measured 2026-12-04). The CPU-clocked fallback is
-             # `adspnograph=1 adspsoft=1 adspsoftpcm=1` with the graph off.
+             # measured 2026-12-04). The CPU-clocked path
+             # (`adspnograph=1 adspsoft=1 adspsoftpcm=1`) is the default and
+             # needs `mondrianaudioprobe=2` at the front of the line (above);
+             # without it the node logs `the pair did not start`.
              'mondrianadsp=1 adspnograph=1 adspsoft=1 adspsoftpcm=1 '
              # bluetoothd only evaluates a serial transport when it has a local
              # Bluetooth address, and the address comes from the preference it
