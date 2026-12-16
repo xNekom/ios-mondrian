@@ -322,7 +322,7 @@ measurement date.
 | Photos / assetsd | broken | app aborts; `CPSharedResourcesDirectory` NULL for uid 501; EMFILE | `docs/MONDIAN_PORT.md` | decode the lookup in the dyld cache |
 | Safari / WebKit | broken | page content black (`w30r`) | `docs/UI_PERFORMANCE.md` | clear MG cache, `CAEnableDeepFramebuffer=NO`, then BGRA tiles |
 | Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
-| Speakers / media | partial | audible (user, 2026-12-12); default cmdline runs the CPU path without `mondrianaudioprobe=2` | `docs/MONDIAN_AUDIO.md` | fix default cmdline |
+| Speakers / media | partial | audible (user, 2026-12-12); default cmdline now carries `mondrianaudioprobe=2` first and both amps lock at `0x0311` (2026-12-16) | `docs/MONDIAN_AUDIO.md` | real sound request + ear check |
 | System sounds | broken | sound 1104 opens no I/O (2026-12-12); `mediaserverd` crashes twice per boot | `docs/MONDIAN_AUDIO.md` | kernel IOAudio2 devices (redfin) |
 | Microphone / receiver | blocked | needs the LPASS SWR master and WCD938x | `docs/MONDIAN_AUDIO.md` | SWR master, then capture graph |
 | Haptics | blocked | `0x4e=0xe0` (SoundWire); SPMI silent to the hand | `docs/MONDIAN_POWER.md` | SWR haptics DAC stream |
@@ -593,8 +593,9 @@ registers and restart the pair on the first write, and `0564` logs the PCM peak
 not needed. The 2026-11-27 boot used the same frame; a December detour through a
 two-slot I2S endpoint answered `apm speaker config` status=3.
 
-The CPU-clocked frame remains the fallback: `adspnograph=1 adspsoft=1
-adspsoftpcm=1` keeps the node and the GLINK up without the graph. Its gate was
+The CPU-clocked frame is the default path (`adspnograph=1 adspsoft=1
+adspsoftpcm=1` with `mondrianaudioprobe=2` first in `tools/boards.py`): it keeps
+the node and the GLINK up without the graph. Its gate was
 the frame width, not the tone: with the stock four-slot TDM the pair receives
 zeros, and `0610`/`0611` make 128 bits the default so the amplifiers lock
 (`0x0311`) and the speaker plays — audible and user-confirmed on 2026-12-12

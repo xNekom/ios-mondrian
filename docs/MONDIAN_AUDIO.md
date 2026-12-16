@@ -174,7 +174,11 @@ the DSP graph here should target (`docs/ANDROID_VENDOR_MAP.md`).
 CPU path needs `mondrianaudioprobe=2`, the token that maps the pads and
 prepares the AW88261 pair; without it `mondrian_audio_soft_start()` answers
 `ENOENT` and `amp start` prints `2`, which is why `tdm pcm` stays at zero on
-the deployment boot even though the HAL writes 96,000 frames into the node.
+a deployment boot even though the HAL writes 96,000 frames into the node.
+The board default now carries `mondrianaudioprobe=2` first (`tools/boards.py`,
+600 bytes; the deployment line is 601 with `mondriantime`), and the 2026-12-16
+boot log shows `0x34`/`0x35` both at `0x0311` with zero `the pair did not
+start` lines. A real sound request and the user's ear are still the open check.
 **Put that token first in the line**: the payload builder appends
 `mondriantime=<epoch>` and, when the line is too long, the tail is what gets
 lost (measured 2026-12-11: with the token last the kernel never saw it and the

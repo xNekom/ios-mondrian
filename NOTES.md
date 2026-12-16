@@ -137,12 +137,13 @@ Current blockers, in order:
    `adspkeepgraph=1` the DSP graph plays, and the CPU path with
    `mondrianaudioprobe=2` plays a WAV through the aggregate (369465 frames,
    both AW88261 at `0x0311`, user-confirmed audible; `docs/MONDIAN_AUDIO.md`).
-   The board cmdline runs the CPU path (`adspsoft`) without
-   `mondrianaudioprobe=2`, so a default boot never maps the pads and is silent
-   (`docs/MONDIAN_AUDIO.md`, "Two audio paths"). With the aggregate held,
-   `AudioServicesPlaySystemSound(1104)` still produces no `start io`, and the
-   aggregate's `HALS_MetaManager` inserts a NULL key (two
-   `CoreFoundation+0x7ab64` crashes per boot). The next route is the kernel's
+   The board cmdline now carries `mondrianaudioprobe=2` first on the CPU path
+   (`adspsoft`), and the 2026-12-16 boot logs both AW88261 parts at `0x0311`
+   with zero `the pair did not start` lines; the earlier default boot was
+   silent because the token was missing (`docs/MONDIAN_AUDIO.md`, "Two audio
+   paths"). With the aggregate held, `AudioServicesPlaySystemSound(1104)` still
+   produces no `start io`, and the aggregate's `HALS_MetaManager` inserts a
+   NULL key (two `CoreFoundation+0x7ab64` crashes per boot). The next route is the kernel's
    IOAudio2 devices (`Speaker`, `Hawking`, `Actuator`, `Codec`) with Apple's
    VirtualAudio live, as `ios-redfin` does, plus the LPASS SWR master for the
    microphone and the haptics DAC (`docs/REFERENCE_FINDINGS.md`).
