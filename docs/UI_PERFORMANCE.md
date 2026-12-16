@@ -2391,6 +2391,13 @@ boot each, so the three columns differ only in what changed:
   `isEnabled` before treating the silence as a UI bug.
   The home screen draws its icons, labels, the Messages badge, the Search pill
   and the dock; the Photos widget shows iOS's own "No content available".
+  **The icon walk kept only 8 SBIconViews (measured 2026-12-16).** The hook's
+  `MONDRIAN_ICON_VIEWS` cap stopped the home-screen walk at 8 icons, so only
+  those got the bundle-artwork view and the rest stayed label-only. Raising the
+  cap to 64 paints every page-1 icon and the dock (`out/icons-64b.png`:
+  FaceTime, Photos, Mail, Notes, Clock, News, TV, Podcasts, App Store, Maps,
+  Health, Settings and the dock now draw); Calendar, Reminders and Wallet still
+  show a label only and need their bundle artwork checked.
 - **A UISwitch draws in Settings and in another app, in both states
   (2026-11-22).** The bridge's switch test (`/private/var/vm/mondrian-switch-test`,
   armed with `tools/wsl/switch-apps.sh`) adds an off and an on `UISwitch` to the first

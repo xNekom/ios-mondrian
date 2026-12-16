@@ -317,6 +317,7 @@ measurement date.
 | Brightness | partial | manual slider via DCS `0x51` (2026-12-02); auto needs SLPI ALS | `docs/MONDIAN_POWER.md` | SLPI sensor path |
 | Lock screen / vibrancy | partial | clock painted by the hook; portals draw nothing | `docs/UI_PERFORMANCE.md` | re-measure on GLES |
 | Wallpapers | partial | stills work; previews gray, Astronomy white, banding; poster `cb=0`, `setPaused:YES` | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_GPU.md` | CK probe + XR10/queue logging |
+| Home icons | partial | icon walk cap 8 -> 64 paints page-1 icons and dock; Calendar, Reminders, Wallet still label-only (2026-12-16) | `docs/UI_PERFORMANCE.md` | check those bundles' artwork |
 | App switcher | broken | black cards; synthetic swipes never open it | `docs/MONDIAN_PORT.md` | open via switcher selector, capture surface |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |

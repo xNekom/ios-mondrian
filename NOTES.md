@@ -107,7 +107,10 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   (120 Hz). The default window server is the GLES injector
   (`mondrian_gpu_hook=1`), measured at 92-119 fps on page swipes and 101-112 on
   Settings scrolls, against about 53 fps for the Metal product
-  (`docs/UI_PERFORMANCE.md`). The panel is a single buffer copied by the CPU.
+  (`docs/UI_PERFORMANCE.md`). The hook's icon walk capped at 8 views, so only
+  those icons got bundle artwork; raising the cap to 64 paints page-1 icons and
+  the dock, with Calendar, Reminders and Wallet still label-only (measured
+  2026-12-16). The panel is a single buffer copied by the CPU.
   The App Library's lower-half streaks are the live `CABackdropLayer` blur on
   the GLES renderer, not the panel copy: at rest `fps 2` reads 0 panel changes
   and the hook's substitute background renders the same screen clean
