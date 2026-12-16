@@ -11484,10 +11484,13 @@ mondrian_library_step(void)
 			painted += mondrian_library_paint(window, 0, "LibraryPodFolderView",
 			    mondrian_library_image());
 		}
-		if (substitute && mondrian_wallpaper_image() != NULL) {
-			painted += mondrian_library_paint(window, 0, "SBRootFolderView",
-			    mondrian_wallpaper_image());
-		}
+		/*
+		 * Do not paint SBRootFolderView with the staged still: when the
+		 * substitute became the default this covered the user's own
+		 * wallpaper (the Pride wallpaper came back as the staged Clownfish
+		 * still, measured 2026-12-16). Only the App Library folder view gets
+		 * the library background.
+		 */
 		{
 			unsigned cards = 0;
 
