@@ -2002,7 +2002,19 @@ boot each, so the three columns differ only in what changed:
   bundle itself (staged empties, one new PromiseStaging dir while the
   job runs, then the staging copy is deleted with the job). Either way
   installd shows nothing: no journal entry at any poll, no app
-  container, no icon after reboot (Utilities unchanged). Do not open the gate on a flashed root: it
+  container, no icon after reboot (Utilities unchanged). Tracing from
+  inside both daemons (patch 0627: hook bits 0x4000/0x8000, mask
+  60703) shows the hop itself (2026-12-16): installcoordinationd's
+  `IXFileManager _moveItemAtURL:...` moves ~880 PromiseStaging entries
+  in 8 minutes, every one succeeding, and its `MIInstallerClient`
+  never runs: the only install entry point there is
+  `installURL:identity:targetingDomain:withOptions:returningResultInfo:completion:`
+  (`v60@0:8@16@24Q32@40B48@?52`, void, domain Q, options, BOOL, block;
+  the `options:` spelling does not exist on the class), and it is
+  called zero times. The migrator's own CreatingProcess coordinator
+  owns the job (the probe's request gets IX code 46), consumes the
+  staged bundle and leaves the daemon moving its staging pieces, so
+  the stall is before any installd call. Do not open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
