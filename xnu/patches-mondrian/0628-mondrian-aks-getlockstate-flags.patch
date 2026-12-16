@@ -1,0 +1,30 @@
+xnu 0628: aks_get_lock_state returns the ss flags, not sls
+
+0392 split MONDRIAN_AKS_LOCK_STATE (the ss flags, 0x4) into
+MONDRIAN_AKS_STATE_FLAGS (0x6, ss) and MONDRIAN_AKS_LOCK_STATE (3, sls)
+for the DER device state, but kAKSGetLockState kept returning
+MONDRIAN_AKS_LOCK_STATE. MobileKeyBag's MKBDeviceUnlockedSinceBoot
+returns bit 2 of that scalar, so it answered NO on every boot
+(measured in the unified log: "MKBDeviceUnlockedSinceBoot returned
+ret:0, unlocked:NO"), and IXSCoordinatedAppInstall state() therefore
+stayed WaitingForFirstUnlock: no coordinator ever reached
+_onQueue_acquireAssertionAndInstallPlaceholder or _onQueue_doInstall,
+which is why no staged app installs. Return the flags (bit 1 no
+passcode, bit 2 unlocked since boot) from selector 7 again.
+diff --git a/iokit/Kernel/arm/MondrianKeyStore.cpp b/iokit/Kernel/arm/MondrianKeyStore.cpp
+--- a/iokit/Kernel/arm/MondrianKeyStore.cpp
++++ b/iokit/Kernel/arm/MondrianKeyStore.cpp
+@@ -374,7 +374,12 @@
+ 			ret = kIOReturnBadArgument;
+ 			break;
+ 		}
+-		args->scalarOutput[0] = MONDRIAN_AKS_LOCK_STATE;
++		/* aks_get_lock_state returns the ss flags (bit 2: unlocked since
++		 * boot), not the sls lock state 0392 put in the DER device state:
++		 * returning LOCK_STATE (3) there made MKBDeviceUnlockedSinceBoot
++		 * answer NO, which pinned every IX coordinator in
++		 * WaitingForFirstUnlock. */
++		args->scalarOutput[0] = MONDRIAN_AKS_STATE_FLAGS;
+ 		args->scalarOutputCount = 1;
+ 		break;
+ 	case kAKSNotifyStateIsSet:
