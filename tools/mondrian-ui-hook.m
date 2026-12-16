@@ -21650,6 +21650,67 @@ mondrian_safari_dom_pref(void)
 	closedir(dir);
 }
 
+/*
+ * libMobileCheckpoint treats /private/var/mobile/Library/Caches/Checkpoint.plist
+ * as valid only when its mtime equals /System/Library/CoreServices/Checkpoint.xml.
+ * Without it, MCCopyCheckpointValue waits on checkpointd forever for a
+ * checkpointd that does not answer on this root (measured 2026-12-16); copy the
+ * XML once with the same mtime so PhotoLibraryServicesCore can read
+ * ImageSpecifications offline.
+ */
+static void
+mondrian_checkpoint_cache(void)
+{
+	static const char *const xml =
+	    "/System/Library/CoreServices/Checkpoint.xml";
+	static const char *const cache =
+	    "/private/var/mobile/Library/Caches/Checkpoint.plist";
+	static const char *const tmp =
+	    "/private/var/mobile/Library/Caches/Checkpoint.plist.tmp";
+	struct stat sx, sc;
+	FILE *in, *out;
+	char buf[16384];
+	size_t n;
+	struct timespec ts[2];
+
+	if (stat(xml, &sx) != 0) {
+		return;
+	}
+	if (stat(cache, &sc) == 0 &&
+	    sc.st_mtimespec.tv_sec == sx.st_mtimespec.tv_sec &&
+	    sc.st_mtimespec.tv_nsec == sx.st_mtimespec.tv_nsec) {
+		return;
+	}
+	in = fopen(xml, "rb");
+	if (in == NULL) {
+		return;
+	}
+	out = fopen(tmp, "wb");
+	if (out == NULL) {
+		fclose(in);
+		return;
+	}
+	while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		if (fwrite(buf, 1, n, out) != n) {
+			fclose(in);
+			fclose(out);
+			unlink(tmp);
+			return;
+		}
+	}
+	fclose(in);
+	fclose(out);
+	(void)chmod(tmp, 0644);
+	if (rename(tmp, cache) != 0) {
+		unlink(tmp);
+		return;
+	}
+	ts[0] = sx.st_atimespec;
+	ts[1] = sx.st_mtimespec;
+	(void)utimensat(AT_FDCWD, cache, ts, 0);
+	say("MONDRIAN CHECKPOINT: cache seeded\n");
+}
+
 __attribute__((constructor))
 static void
 mondrian_install_ui_hooks(void)
@@ -21668,6 +21729,53 @@ mondrian_install_ui_hooks(void)
 	    getenv("IPHONE_SHARED_RESOURCES_DIRECTORY") == NULL) {
 		setenv("IPHONE_SHARED_RESOURCES_DIRECTORY", "/private/var/mobile", 1);
 		say("MONDRIAN ASSETSD: IPHONE_SHARED_RESOURCES_DIRECTORY=/private/var/mobile\n");
+	}
+	if (getprogname() != NULL && strcmp(getprogname(), "assetsd") == 0) {
+		mondrian_checkpoint_cache();
+	}
+	/*
+	 * A fresh root has no PLLibraryBookmarkManager entry for the system photo
+	 * library. PhotoKit then builds a PXPhotoKitAssetsDataSource with zero
+	 * sections and MobileSlideShow aborts in PhotosUICore on
+	 * `dataSource.numberOfSections == 1`. Only assetsd may call
+	 * PLLibraryBookmarkManager (it asserts PLIsReallyAssetsd), so persist the
+	 * system library path and store the security-scoped bookmark for Media
+	 * here, once per assetsd start (measured 2026-12-16: the app then opens
+	 * What's New and the empty Library screen).
+	 */
+	if (getprogname() != NULL && strcmp(getprogname(), "assetsd") == 0) {
+		Class core = objc_getClass("PLPhotoLibraryPathManagerCore");
+		Class bmcls = objc_getClass("PLLibraryBookmarkManager");
+		SEL persist = sel_registerName("_persistSystemPhotoLibraryPath:");
+		SEL nameurl = sel_registerName("systemLibraryURLIfResolvable");
+		id bm = nil;
+
+		if (core != Nil && class_getClassMethod(core, persist) != NULL) {
+			((void (*)(id, SEL, id))objc_msgSend)((id)core, persist,
+			    @"/private/var/mobile/Media/PhotoData");
+			mondrian_probe_fmt(
+			    "MONDRIAN ASSETSD: library url %s\n",
+			    ((id (*)(id, SEL))objc_msgSend)((id)core, nameurl) != nil ?
+			    [[((id (*)(id, SEL))objc_msgSend)((id)core, nameurl)
+			    absoluteString] UTF8String] : "(nil)");
+		}
+		if (bmcls != Nil && class_getClassMethod(bmcls,
+		    sel_registerName("sharedBookmarkManager")) != NULL) {
+			NSURL *media = [NSURL fileURLWithPath:
+			    @"/private/var/mobile/Media" isDirectory:YES];
+			SEL store = sel_registerName(
+			    "_storeSecurityScopedURL:pathKey:");
+
+			bm = ((id (*)(id, SEL))objc_msgSend)((id)bmcls,
+			    sel_registerName("sharedBookmarkManager"));
+			if (bm != nil && class_getInstanceMethod(bmcls,
+			    store) != NULL) {
+				((void (*)(id, SEL, id, id))objc_msgSend)(bm,
+				    store, media, @"/var/mobile/Media");
+				((void (*)(id, SEL, id, id))objc_msgSend)(bm,
+				    store, media, @"/private/var/mobile/Media");
+			}
+		}
 	}
 	mondrian_haptic_bridge();
 	if (getprogname() != NULL &&
