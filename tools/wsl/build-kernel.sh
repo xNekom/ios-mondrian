@@ -317,6 +317,13 @@ say "building $KERNEL_CONFIG $MACHINE on $XNU_TAG (log: $LOG)"
 			python3 tools/gen-glblob.py "$XNU/bsd/dev" \
 				out/gpu/mondrian-gl.dylib out/gpu/mondrian-inject.dylib
 		fi
+	else
+		# Measured 2026-12-16: a missing mondrian-gl.dylib made this block
+		# skip gen-glblob without a word and the kernel kept the previous
+		# header's dylibs and hook (the old hook still ran the live backdrop).
+		say "warning: out/gpu/mondrian-gl.dylib or mondrian-inject.dylib is missing;"
+		say "         gen-glblob was skipped and the kernel keeps the previous"
+		say "         embedded dylibs and UI hook (see docs/MONDIAN_GPU.md)."
 	fi
 	say "make installhdrs"
 	mk installhdrs ARCH_CONFIGS="ARM64" -j"$JOBS"
