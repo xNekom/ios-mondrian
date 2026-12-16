@@ -1,0 +1,23 @@
+xnu 0624: usb wfile path buffer 96 -> 256
+
+The ring wfile command delivered 0 bytes for every path longer than
+95 chars, which excludes all system-group container paths (the
+installcoordinationd container prefix alone is 99 chars before the
+file name). Measured 2026-12-16 while copying Calculator.app into
+the IX daemon's PromiseStaging parent: mkdir at 132 chars worked,
+wfile of the bundle files delivered nothing. 256 covers the deepest
+container paths this port writes; the length check already uses
+sizeof.
+
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2732,7 +2732,7 @@
+ static vm_size_t ud_wfile_cap;
+ static uint32_t ud_wfile_len;
+ static uint32_t ud_wfile_got;
+-static char     ud_wfile_path[96];
++static char     ud_wfile_path[256];
+ static int      ud_wfile_active;
+ 
+ static void
