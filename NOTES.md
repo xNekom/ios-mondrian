@@ -190,8 +190,10 @@ Current blockers, in order:
    device but `NUNIQuad renderWithCommandBuffer:` sees `cb=0` and
    `setPaused:YES`; Safari renders local pages since 2026-12-16 with the
    `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` preference
-   written into MobileSafari's container plist by the SpringBoard hook; the app
-   switcher's cards are black. Photos opens its empty Library since 2026-12-16:
+   written into MobileSafari's container plist by the SpringBoard hook; app
+   switcher cards carry the apps' snapshots since 2026-12-17 (bridge carried by
+   glblob `0634`, snapshot hooks on by default, hook getter passes surfaces
+   through to the bridge). Photos opens its empty Library since 2026-12-16:
    the hook gives `assetsd` `IPHONE_SHARED_RESOURCES_DIRECTORY`, persists the
    system library bookmark (`PLLibraryBookmarkManager`) and seeds the
    MobileCheckpoint cache (`docs/MONDIAN_PORT.md` section 7). One imported

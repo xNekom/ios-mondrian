@@ -318,7 +318,7 @@ measurement date.
 | Lock screen / vibrancy | partial | clock painted by the hook; portals draw nothing | `docs/UI_PERFORMANCE.md` | re-measure on GLES |
 | Wallpapers | partial | stills work; previews gray, Astronomy white, banding; poster `cb=0`, `setPaused:YES` | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_GPU.md` | CK probe + XR10/queue logging |
 | Home icons | partial | icon walk cap 8 -> 64 paints page-1 icons and dock; Calendar, Reminders, Wallet still label-only (2026-12-16) | `docs/UI_PERFORMANCE.md` | check those bundles' artwork |
-| App switcher | broken | black cards; synthetic swipes never open it | `docs/MONDIAN_PORT.md` | open via switcher selector, capture surface |
+| App switcher | works | opens noninteractively via the hook; app-snapshot card substitution works after `0634` + hook getter fix (2026-12-17) | `docs/MONDIAN_PORT.md` | refresh cards for all apps; measure scroll after fix |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
 | Photos / assetsd | works | one imported 800x600 asset shows its 4-quadrant tile and the viewer draws it (2026-12-16); assetsd/bookmark/checkpoint fixes | `docs/MONDIAN_PORT.md` | multi-asset/albums; PhotosFileProvider |
@@ -623,19 +623,54 @@ draw the four quadrants (`out/photos-grid-fixed1.png`,
 `docs/REFERENCE_PORTS.md` records that `ios-apollo` also leaves `assetsd`
 dying with SIGABRT.
 
-**The app switcher's cards are black.** The kernel's exec hook logs
-`MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but the stock 16.7.16
-IPSW carries no `snapshottool` either: the card is filled by SpringBoard's own
-snapshot service and the black body is the capture or its surface. The snapshot
-surfaces exist (1080x2400 BGRA, 10 371 072 bytes each, ids 221-229, and a
-1380x1812 card) and the question is what fills them. The switcher opens
-noninteractively on `SBMainSwitcherControllerCoordinator` with
+**The app switcher's cards carry each app's own picture (2026-12-17).** The
+switcher opens noninteractively on `SBMainSwitcherControllerCoordinator` with
 `-activateMainSwitcherNoninteractivelyWithSource:animated:` (source 0,
-animated YES, `B28@0:8q16B24`); `-handleHomeButtonDoublePress` fires but leaves
-the home screen. The donor suspect is IOSurface read coherence (`ios-redfin`
-`sweet_surf_coh`): a CPU read lock that neither waits for the GPU write nor
-invalidates the cache (see `docs/UI_PERFORMANCE.md`, the identical corrupted
-captures).
+animated YES, `B28@0:8q16B24`; a marker rename in
+`/private/var/vm/mondrian-switcher` is the trigger). The kernel's exec hook
+still logs `MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but stock
+16.7.16 has no `snapshottool` either: the card is the bridge's app snapshot.
+
+The gaps that broke the card path after a fresh root:
+- The app picture bridge (`0402`) is delivered by hand into
+  `/private/var/vm/mondrian-layer-bridge.dylib`, and `glblob=1` did not carry
+  it. A boot without that file silently injects no bridge (the ring says
+  `stays clean, no bridge in /private/var/vm`), so SpringBoard and the apps
+  have neither the app-side snapshot watcher nor the card substitution. `0634`
+  now carries the bridge in the blob and writes it once at boot.
+- Photos (MobileSlideShow) is claimed by the UI hook (mask bit `0x100`) rather
+  than the app bridge, and its constructor returns through the probe branch
+  before `load_gpu_test()` runs. The hook now loads the bridge for Photos
+  early, so Photos writes its app snapshot on resign active and on a 2-second
+  foreground timer (`APPSNAP com.apple.mobileslideshow drew 1 480x1067 png
+  ...`).
+- `bridge_snapshot_hooks` / `bridge_fbs_hooks` were gated behind the
+  `mondrian-snap-probe` experiment marker. They are on by default now
+  (`/private/var/vm/mondrian-snap-off` restores the old behaviour). SpringBoard
+  then substitutes the app picture for the server snapshot
+  (`CACHE patched com.apple.mobileslideshow XBApplicationSnapshotImage 480x1067`)
+  and card layers get the filled picture (`CARD com.apple.mobileslideshow filled
+  1080x2400`).
+- The switcher's snapshot request can finish in SpringBoard before the app has
+  handled `WillResignActive` and written its PNG, leaving the first-open card
+  on the server's black placeholder. The bridge now writes the app PNG from its
+  two-second main-queue timer while the app is active as well, so the first
+  request finds an existing picture.
+- Cards are matched to apps by snapshot-request order. The queue used to note
+  only apps whose PNG existed, and a named app with no PNG fell back to the
+  last app picture, putting Photos' snapshot on Safari's card. Every request
+  now advances the queue whether or not its PNG exists, and a named app with
+  no PNG keeps its own server image.
+
+The hook and the bridge both swizzle `-[CALayer contents]` in SpringBoard and
+Photos. The bridge's getter wraps the hook's, and the hook rebuilt a CGImage
+for every caller that was not QuartzCore; the bridge therefore received a
+picture for the card surface, converted it into a second surface, and the card
+drew black. The hook now hands the real surface to a
+`mondrian-layer-bridge.dylib` caller too. With the fixes a normal boot draws
+the Photos card from the app's own snapshot
+(`out/switcher-boot-firstopen.png`, `out/ring-switcher-firstopen.txt`, kernel
+build of 2026-12-17), and Settings and Safari keep their snapshots.
 
 ### 8. Video, HEVC and audio
 
@@ -774,7 +809,7 @@ ones:
 | `mondrianwifi=1` | run the W1 worker: PCIe0 rails, clocks, PHY and link, the BAR and SMMU windows, and the BHI/MHI probe. Without it no Wi-Fi hardware is touched (`docs/MONDIAN_WIRELESS.md`) |
 | `mondrianwifistack=1` | hand the live link to the ath11k module (`0615`) instead of the hand-rolled W6 loader; the module's own `MONDRIAN WIFI` lines carry its progress and `wifistat` reads the BHI/MHI registers |
 | `mondrian_gpu_hook=1` | bit 2 of `mondrian_ui_hook` hands `backboardd` `/private/var/vm/mondrian-inject.dylib` instead of the hook, the only configuration in which CoreAnimation can pick its GLES renderer (`0344`); without the blob backboardd is left alone |
-| `glblob=1` | write the kernel's embedded GL, injector and UI-hook dylibs into `/private/var/vm` at mount; `kern_exec` prefers them, so a userland change needs one kernel build, not a userdata flash |
+| `glblob=1` | write the kernel's embedded GL, injector, UI-hook and app picture bridge (`0634`) dylibs into `/private/var/vm` at mount; `kern_exec` prefers them, so a userland change needs one kernel build, not a userdata flash |
 | `mondrianunlock=1` | the hook unlocks the lock screen and re-requests it every minute |
 | `mondrianautolock=86400` | writes the root's `SBLockScreenAutoLockTime`; a root flash loses the preference and iOS falls back to 30 s, which blanks the panel and disables the digitizer mid-test (measured 2026-12-03) |
 | `mondriankeepawake=0` | the hook stops holding `UIApplication`'s idle timer down (it does that every two seconds on purpose: the first time iOS blanked the display by itself the frames never came back). One boot with it off is how the idle path gets watched |

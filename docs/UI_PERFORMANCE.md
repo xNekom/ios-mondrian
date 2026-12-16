@@ -2316,14 +2316,24 @@ boot each, so the three columns differ only in what changed:
   Messages, Safari) draws every card with its own app, and
   `CARD <bundle> filled 1080x2400` names the join in the chain log. A dylib
   reload is a reboot plus `tools/wsl/cycle.sh --no-build` (`respring` leaves the
-  panel black, see the trap below); the uploaded dylib and the
-  `mondrian-snap-probe` marker survive the reboot, so the bridge reloads
-  without another upload. The display is still not a substitute for the
-  snapshot: `CARenderServerRenderDisplay` from the bridge returns black.
-  `mondrian-snap-probe` mode `2` prints the layer class, `contextID` and the
-  surface, and `/private/var/vm/mondrian-dump-picture` writes a quarter-scale
-  copy of a picture too large for the ring (`tools/card-surface-map.py` measures
-  its box and colours).
+  panel black, see the trap below). Since 2026-12-17 the bridge travels in the
+  kernel blob (`0634`, along with the hook) and the snapshot hooks are on by
+  default (`/private/var/vm/mondrian-snap-off` is the A/B), so a fresh root
+  does not lose the cards. MobileSlideShow gets the bridge from the UI hook
+  (its constructor returns through the probe branch before the end of the
+  constructor), and the hook's `-contents` getter returns the raw surface to a
+  `mondrian-layer-bridge.dylib` caller as well as QuartzCore: without that the
+  bridge converted a rebuilt CGImage into a second, black card surface. The
+  app PNG is also written every two seconds while an app is active, because a
+  noninteractive switcher open requests the snapshot before the app handles
+  `WillResignActive`; and the request-order queue advances for every request
+  (named apps with no PNG no longer fall back to another app's picture). The
+  display is still not a substitute for the snapshot:
+  `CARenderServerRenderDisplay` from the bridge returns black (diagnostic
+  marker `mondrian-snap-probe` mode `2` prints the layer class, `contextID`
+  and the surface, and `/private/var/vm/mondrian-dump-picture` writes a
+  quarter-scale copy of a picture too large for the ring;
+  `tools/card-surface-map.py` measures its box and colours).
   Frame rate with the pictures in place: **24 fps steady** for eight drag
   seconds, `submits: 17 a frame, 5366 us a frame inside them`,
   `copy avg 1.9-2.2 ms` (measured 2026-11-24, the kernel that writes back only
