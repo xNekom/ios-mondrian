@@ -1949,7 +1949,10 @@ boot each, so the three columns differ only in what changed:
   `setSystemAppInstall:YES`, `setPerformAPFSClone:NO`) and the transfer
   promise fulfilled, every step returns no error yet no journal entry,
   container or icon appears -- the daemon appears to ignore installs
-  from this process context entirely. Do
+  from this process context entirely. From containermanagerd (root,
+  hook mask bit 1, measured 2026-12-16) the same flow cannot even
+  connect to installcoordinationd (NSCocoa 4097): the migrator's own
+  process context is the missing piece. Do
   not open the gate on a flashed root: it can delete the staged bundles
   without installing anything, and the remaining copies live only in the
   host image.
