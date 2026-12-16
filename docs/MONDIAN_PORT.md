@@ -321,7 +321,7 @@ measurement date.
 | App switcher | broken | black cards; synthetic swipes never open it | `docs/MONDIAN_PORT.md` | open via switcher selector, capture surface |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
-| Photos / assetsd | partial | `assetsd` survives and creates `PhotoData/Photos.sqlite` via the hook's `IPHONE_SHARED_RESOURCES_DIRECTORY` (2026-12-16); Photos app aborts in `PhotosUICore` on `numberOfSections == 1` | `docs/MONDIAN_PORT.md` | curated data source / empty library or import asset |
+| Photos / assetsd | works | `assetsd` up, `PhotoData/Photos.sqlite` created; hook persists system library bookmark and seeds Checkpoint cache; Photos opens What's New then empty Library (2026-12-16) | `docs/MONDIAN_PORT.md` | import a photo and verify tile/viewer |
 | Safari / WebKit | works | local HTTP page and PNG render (2026-12-16); hook writes `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` to MobileSafari's plist | `docs/UI_PERFORMANCE.md` | HTTPS/internet when the Wi-Fi round trip lands |
 | Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
 | Speakers / media | partial | audible (user, 2026-12-12); default cmdline now carries `mondrianaudioprobe=2` first and both amps lock at `0x0311` (2026-12-16) | `docs/MONDIAN_AUDIO.md` | real sound request + ear check |
@@ -555,69 +555,58 @@ directly before Safari starts (`/private/var/vm/mondrian-safari-domgpu` leaves
 the default on for an A/B). The USB-host page at `http://192.168.7.1:8000/`
 is opened through `/private/var/vm/mondrian-open`.
 
-**Photos: `assetsd` runs, the app aborts in `PhotosUICore` (2026-12-16).**
-MobileSlideShow aborts at launch with `Access to the photo library is not
-allowed until the photo library is obtainable` (PhotoLibraryServices). A
-message to `com.apple.photos.service` makes launchd exec `assetsd`, which then
-dies; its crash log names `Returning NULL path from
-CPSharedResourcesDirectory for uid 501`, and after a spawn storm a second
-crash adds `couldn't dlopen libobjc-trampolines.dylib ... errno=24` (EMFILE).
-`CPSharedResourcesDirectory` lives in `AppSupport.framework` and is not an
-exported symbol, so interposing it by name aborts dyld; the interpose was
-removed. The passwd database is the stock 20H392 one (`mobile` is uid 501), and
-the stock 20H392 IPSW carries no `opendirectoryd` or
-`com.apple.opendirectoryd.plist` at all, so restoring it from the IPSW is not a
-path. `PhotosFileProvider` and Phone still fail.
-`docs/REFERENCE_PORTS.md` records that `ios-apollo` also leaves `assetsd`
-dying with SIGABRT.
+**Photos opens the empty Library (2026-12-16).** Four pieces are needed, all
+in the hook now:
 
-Measured by disassembling the extracted `AppSupport.framework`
-(`tools/dsc-image.py /root/dsccache AppSupport`): the lookup is the function at
-`0x1914d1998` (`__TEXT+0x3998`). It takes the uid, checks a lock-protected
-cached path dictionary keyed by uid, then uses the environment variable
-`IPHONE_SHARED_RESOURCES_DIRECTORY` if set, else `getpwuid(uid)` and its
-`pw_dir` field (`+0x30`), and caches the result; if all three are missing it
-logs `Returning NULL path from CPSharedResourcesDirectory for uid %d` and
-returns NULL. The hook now sets `IPHONE_SHARED_RESOURCES_DIRECTORY=/private/var/mobile`
-in `assetsd` before its constructor returns; `assetsd` logs
-`MONDRIAN ASSETSD: IPHONE_SHARED_RESOURCES_DIRECTORY=/private/var/mobile`,
-stays alive, and creates `/private/var/mobile/Media/PhotoData/Photos.sqlite`
-(the SIGABRT loop is gone).
+- **`assetsd` and `CPSharedResourcesDirectory`.** The daemon died in a spawn
+  loop with `Returning NULL path from CPSharedResourcesDirectory for uid 501`
+  (`Access to the photo library is not allowed until the photo library is
+  obtainable` in MobileSlideShow), and later hit EMFILE. The lookup is
+  `AppSupport.framework` `__TEXT+0x3998`: uid -> cached path dictionary -> the
+  environment variable `IPHONE_SHARED_RESOURCES_DIRECTORY` -> `getpwuid(uid)`
+  `pw_dir` -> NULL. `CPSharedResourcesDirectory` is not exported, so
+  interposing it aborts dyld and the stock IPSW has no opendirectoryd. The hook
+  sets `IPHONE_SHARED_RESOURCES_DIRECTORY=/private/var/mobile` in `assetsd`;
+  `assetsd` logs `MONDRIAN ASSETSD: IPHONE_SHARED_RESOURCES_DIRECTORY=...`,
+  stays alive and creates `Media/PhotoData/Photos.sqlite`.
+- **The system library bookmark.** With no `PLLibraryBookmarkManager` entry for
+  the system library, PhotoKit built `PXPhotoKitAssetsManager`'s data source
+  with `numberOfSections 0` and MobileSlideShow aborted in PhotosUICore on
+  `assetsDataSourceManager.dataSource.numberOfSections == 1`
+  (`-[PXZoomableInlineHeadersDataSourceManager initWithAssetsDataSourceManager:]`).
+  `PLLibraryBookmarkManager` asserts `PLIsReallyAssetsd`, so only `assetsd` can
+  store the bookmark; `systemLibraryURLIfResolvable` is a
+  `PLPhotoLibraryPathManagerCore` class method (not on
+  `PLPhotoLibraryPathManager`). The hook, in `assetsd`, calls
+  `+[PLPhotoLibraryPathManagerCore _persistSystemPhotoLibraryPath:]/private/var/mobile/Media/PhotoData`
+  and `-[PLLibraryBookmarkManager _storeSecurityScopedURL:pathKey:]` for
+  `/private/var/mobile/Media` under the `/var/mobile/Media` and
+  `/private/var/mobile/Media` path keys. The data source then reports one
+  empty section (0 assets) and the app opens its What's New screen, then the
+  Library tab with `No Photos or Videos` (`out/photos-clean-final2.png`).
+  `+[PHPhotoLibrary setSystemPhotoLibraryURL:error:]` from app/helper code
+  answers `PHPhotosErrorDomain 5404` (`MissingEntitlements`), so the bookmark
+  is the supported path here.
+- **The checkpoint cache.** With no
+  `/private/var/mobile/Library/Caches/Checkpoint.plist`, PhotoLibraryServicesCore
+  blocked in `MCCopyCheckpointValue` waiting for `checkpointd` (running, never
+  replies). `libMobileCheckpoint` considers the cache valid only when its mtime
+  equals `/System/Library/CoreServices/Checkpoint.xml`; the hook now copies the
+  XML into the cache with that mtime when `assetsd` starts (`MONDRIAN
+  CHECKPOINT: cache seeded`), so a rebuilt root needs no manual staging.
+- **Diagnostics kept out of the working path.** Swizzling
+  `-[PLPhotoLibraryPathManager setOrCompareLibraryURL:]` ran an all-classes
+  `objc_getClassList` walk from a PhotoLibraryServices worker while UIKit was
+  starting and deadlocked in `px_photoLibrary`'s `os_unfair_lock` and
+  UIFoundation's `dispatch_once`; `mondrian_pl_init_log` treated the
+  `const char *name` argument as an `NSString` and crashed
+  `+[PLPhotoLibrary newPhotoLibraryWithName:...]`. Both stay off unless
+  `/private/var/vm/mondrian-photoprobe` exists.
 
-Photos still does not draw its UI. With the cache below in place and the
-diagnostic library swizzles off, MobileSlideShow reaches
-`-[PXCuratedLibraryViewModel initWithPhotoLibrary:...]` and aborts:
-`NSInternalInconsistencyException: Invalid parameter not satisfying:
-assetsDataSourceManager.dataSource.numberOfSections == 1` in
-`-[PXZoomableInlineHeadersDataSourceManager initWithAssetsDataSourceManager:]`.
-At that point `+[PHPhotoLibrary authorizationStatus]` is 3 (authorized through
-the hook) and `+[PHAsset fetchAssetsWithOptions:]` returns 0 assets. Whether
-the curated data source returns 0 sections because the library is empty or
-because its system library URL is unresolvable is the next question; the next
-test is importing one asset or logging `dataSource.numberOfSections`.
-`PLPhotoLibraryPathManager systemLibraryURLIfResolvable` answers nil while
-`isSystemLibraryURLDefined` answers 1, and
-`+[PHPhotoLibrary setSystemPhotoLibraryURL:error:]` for
-`/private/var/mobile/Media/PhotoData` answers `PHPhotosErrorDomain 5404
-(PHPhotosErrorNoPermission)` from a spawned helper.
-
-Two diagnostic traps were removed along the way: swizzling
-`-[PLPhotoLibraryPathManager setOrCompareLibraryURL:]` ran an all-classes
-`objc_getClassList` walk from a PhotoLibraryServices worker while the main
-thread was starting UIKit, and the two deadlocked in
-`px_photoLibrary`'s `os_unfair_lock` and UIFoundation's `dispatch_once`;
-and `mondrian_pl_init_log` treats the `const char *name` argument as an
-`NSString`, crashing `+[PLPhotoLibrary newPhotoLibraryWithName:...]`. The
-library hooks are now behind `/private/var/vm/mondrian-photoprobe`.
-
-Photos also waits in `MCCopyCheckpointValue` for
-`com.apple.mobilecheckpoint.checkpointd` when
-`/private/var/mobile/Library/Caches/Checkpoint.plist` is absent.
-`libMobileCheckpoint` accepts the cache only when its mtime equals
-`/System/Library/CoreServices/Checkpoint.xml`'s; copying the XML to the cache
-path and setting the mtime equal lets it read `ImageSpecifications` without
-the daemon (checkpointd is running but did not reply). That cache is not yet
-seeded by the hook and a root rebuild loses it.
+The library has 0 assets and the import path (`PHAssetCreationRequest` via the
+shared `PHPhotoLibrary`) is still to be verified; `PhotosFileProvider` and
+Phone still fail. `docs/REFERENCE_PORTS.md` records that `ios-apollo` also leaves
+`assetsd` dying with SIGABRT.
 
 **The app switcher's cards are black.** The kernel's exec hook logs
 `MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but the stock 16.7.16
