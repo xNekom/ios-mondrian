@@ -2073,7 +2073,15 @@ boot each, so the three columns differ only in what changed:
   (SIGTRAP, the NanoUniverse teardown path in MONDIAN_GPU.md), and the
   next launches fall into a loop of `extension check-in timeout` (pids
   up to 308); the Astronomy gallery cards stay blank white and opening
-  the card shows only a dimmed sheet. An earlier boot with
+  the card shows only a dimmed sheet. Hooking NUNIAstronomyVistaView's
+  dealloc in `tools/gpu/mondrian_inject.c` (the dylib actually injected
+  into poster extensions; the UI hook is not) and skipping the original
+  when `/private/var/vm/mondrian-wp-skip-dealloc` exists removes both
+  the SIGTRAP and the timeout loop (measured 2026-12-16): AegirPoster
+  logs `vista dealloc enter` then `skipped` 8 times in a launch, keeps
+  running, and the Featured Astronomy card draws a black band across
+  its top while the rest stays white; the other Astronomy cards stay
+  white. An earlier boot with
   Turnip pushed mid-session (after many no-device crashes) showed the
   extension stopping after `loaded into AegirPoster` before `device open`
   and timing out on every launch; that was the dirty-session state, not
