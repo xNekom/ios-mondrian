@@ -1,0 +1,48 @@
+xnu 0626: hfs ls pagination does not lose records
+
+The ring ls stopped after 32 entries on a 319-entry directory
+(measured 2026-12-16 on /private/var/db/uuidtext/dsc): each batch
+read 4096 bytes but returned at most 8 records, then resumed at the
+end of the read, discarding the records in between, and a record
+that did not fit reset the offset to the buffer start. Resume at
+the first unreturned record instead, and size the batch/buffer so
+one directory read covers a few hundred short names.
+
+diff --git a/bsd/mondrian_hfs/core/hfs_vfsops.c b/bsd/mondrian_hfs/core/hfs_vfsops.c
+--- a/bsd/mondrian_hfs/core/hfs_vfsops.c
++++ b/bsd/mondrian_hfs/core/hfs_vfsops.c
+@@ -274,9 +274,9 @@
+ };
+ 
+ #define MONDRIAN_TREE_MAX   64
+-#define MONDRIAN_TREE_BATCH 8
++#define MONDRIAN_TREE_BATCH 640
+ #define MONDRIAN_TREE_PATH  448
+-#define MONDRIAN_TREE_BUFSZ 4096
++#define MONDRIAN_TREE_BUFSZ 32768
+ #define MONDRIAN_TREE_VALENCE 100000
+ /* two `struct hfs_stddotentry` (12 bytes each) precede the first `struct dirent` */
+ #define MONDRIAN_TREE_DOTS    24
+@@ -377,8 +377,8 @@
+ 
+ 		if (de->d_reclen < MONDRIAN_DIRENT_MIN ||
+ 		    pos + de->d_reclen > total) {
+-			/* Ask again from the same offset rather than guess. */
+-			*next = off;
++			/* Ask again from the unfitted record, not the buffer start. */
++			*next = off + pos;
+ 			break;
+ 		}
+ 		if (de->d_namlen > 0 && de->d_namlen <= NAME_MAX &&
+@@ -392,6 +392,11 @@
+ 		}
+ 		pos += de->d_reclen;
+ 	}
++	if (count == MONDRIAN_TREE_BATCH) {
++		/* Records past the batch still sit in the buffer: resume at the
++		 * first unreturned one, not at the end of the read. */
++		*next = off + pos;
++	}
+ 	return count;
+ }
+ 
