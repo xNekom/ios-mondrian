@@ -2053,7 +2053,17 @@ boot each, so the three columns differ only in what changed:
   remain: the CURRENT previews in Settings > Wallpaper stay flat gray and
   the Astronomy cards stay blank white (those two preview paths share a
   renderer that produces nothing here), and gradients show horizontal
-  banding on screen.
+  banding on screen. On the 11:00 clean boot the image's
+  `/private/var/vm` was also missing `libvulkan_freedreno.dylib` (Turnip)
+  and `mondrian-wallpaper.png`: pushing both (`tools/install-mondrian-metal.sh`
+  artifacts, verified by read-back) removes the AegirPoster nil-insert
+  crash (`- [__NSArrayM insertObject:atIndex:]: object cannot be nil`),
+  which had come from `mondrian-metal: no device for AegirPoster`.
+  With Turnip present the extension instead stops inside startup and is
+  killed by launchd with `extension check-in timeout` before printing
+  `mondrian-metal: device open` (measured 2026-12-16); the Astronomy cards
+  stay blank white; NUNIAegirRenderer never gets its device.
+  The CURRENT previews stay flat gray and the Color preview still bands.
 - **A switch draws its track and not its knob, and the knob is an image.**
   Measured 2026-11-20 on the Settings list (its Airplane Mode row is the first
   one on screen): the track is a plain colour layer (`bg 78788052`,
