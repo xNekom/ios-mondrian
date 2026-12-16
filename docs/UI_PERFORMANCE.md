@@ -2059,14 +2059,24 @@ boot each, so the three columns differ only in what changed:
   artifacts, verified by read-back) removes the AegirPoster nil-insert
   crash (`- [__NSArrayM insertObject:atIndex:]: object cannot be nil`),
   which had come from `mondrian-metal: no device for AegirPoster`.
-  With Turnip present the extension instead stops inside startup and is
-  killed by launchd with `extension check-in timeout` before printing
-  `mondrian-metal: device open` (measured 2026-12-16; repeated with and
-  without the `mondrian-gpu-log` trigger, pids up to 540): the extension
-  logs `loaded into AegirPoster` and stops before MTLCreateSystemDefaultDevice
-  is reached, and no `device "Turnip"` line appears in the ring; the Astronomy
-  cards stay blank white; NUNIAegirRenderer never gets its device.
-  The CURRENT previews stay flat gray and the Color preview still bands.
+  In a clean boot with Turnip present the extension does reach the
+  device: the ring shows `mondrian-metal: device "Turnip Adreno (TM) 725"
+  for AegirPoster` (measured 2026-12-16). Without the `mondrian-gpu-log`
+  trigger it then dies on the nil insert again; with the trigger present
+  from boot the provider hooks `NUNIAegirRenderer` (`AegirRenderer device
+  nil (-)` then `AegirRenderer device replaced`), makes 85 buffers and 3
+  surfaces with zero `NSInvalidArgumentException` (the provider also
+  logs refusals for `gpuCoreCount`, `maxVertexAmplificationCount`,
+  `maxComputeThreadgroupMemory`, `isLargeMRTSupported`,
+  `supportsComputeCompressedTextureWrite`, `supportsConditionalLoadStore`).
+  The second/third launches then fall into a loop of `extension check-in
+  timeout` (pids up to 308), the Astronomy gallery cards stay blank white
+  and opening the card shows only a dimmed sheet. An earlier boot with
+  Turnip pushed mid-session (after many no-device crashes) showed the
+  extension stopping after `loaded into AegirPoster` before `device open`
+  and timing out on every launch; that was the dirty-session state, not
+  the missing-Turnip one. The CURRENT previews stay flat gray and the
+  Color preview still bands.
 - **A switch draws its track and not its knob, and the knob is an image.**
   Measured 2026-11-20 on the Settings list (its Airplane Mode row is the first
   one on screen): the track is a plain colour layer (`bg 78788052`,
