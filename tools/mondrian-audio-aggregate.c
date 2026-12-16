@@ -268,15 +268,14 @@ ioproc(AudioObjectID dev, const void *now, const void *in, const void *in_time,
 
 		for (k = 0; k < frames; k++) {
 			/*
-			 * A sine, not a square: a square at any level is a buzzer
-			 * and says nothing about the path's quality. 1 kHz at -12
-			 * dBFS, one step per output frame at 48 kHz.
+			 * Idle is silence. The 1 kHz test tone that used to live
+			 * here played at every boot whenever the bridge was not
+			 * rendering a request, and on 2026-12-12 it was audible
+			 * often enough that the phone had to be stopped by hand.
+			 * The ring's own `tdm tone` and `tdm pcm test` are the
+			 * loud bring-up paths now.
 			 */
-			phase += 2 * 3.14159265f * 1000.0f / 48000.0f;
-			if (phase > 6.2831853f) {
-				phase -= 6.2831853f;
-			}
-			p[k] = (int16_t)(28000.0f * __builtin_sinf(phase));
+			p[k] = 0;
 		}
 	}
 	return 0;
