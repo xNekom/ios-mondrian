@@ -528,12 +528,11 @@ tick still loses its down event (`docs/MONDIAN_TOUCH.md`).
 
 The firmware package is read from the 64 blocks in front of the log ring at the
 end of the **root partition**; in the dual-boot layout that is `darwin`
-(`PART=darwin tools/flash-touch-firmware.sh ...`). Measured 2026-12-10: the part
-loads the firmware (`firmware 225232 bytes, 7 sections`) but GPIO21 never goes
-low, so the IRQ-gated report read sees nothing and the digitizer is silent;
-`0581` makes the report thread read every 10 ms by default and the physical
-touch works (`mondriantouchpoll=0` restores the gate). The IRQ pad's pull/edge
-is the open question, not the part.
+(`PART=darwin tools/flash-touch-firmware.sh ...`). Measured 2026-12-16: GPIO21
+asserts low on contact and the line-gated read (`mondriantouchpoll=0`) delivers
+physical touch (`irqregs` low count frozen idle, +942 for one held finger;
+`docs/MONDIAN_TOUCH.md`). `0581` keeps the 10 ms poll as the default until a
+latency/FPS A/B says otherwise.
 
 ### 5. The buttons and the battery
 

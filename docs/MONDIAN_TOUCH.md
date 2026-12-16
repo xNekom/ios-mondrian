@@ -383,21 +383,20 @@ The ring then says `firmware ...` only when the blob is found.
   no display, so the touch never becomes a `UITouch`. The symptom is a
   working report path (`MONDRIAN HID: touch 0 down at ...` in the ring,
   `touch 16-22/s` in the fps line) with no reaction on screen.
-- **The IRQ line never asserts on this boot, so the driver polls (measured
-  2026-12-10).** With the firmware loaded from `darwin` the part answers the
-  report block and a physical touch works only when the report thread reads it
-  every 10 ms; GPIO21 stays high, so the IRQ-gated read (`IN_OUT & 1`) returns
-  no report and the digitizer looks dead. `0581` makes the poll the default
-  (`mondriantouchpoll=0` restores the gate). The vendor's Android sees the same
-  reports through the IRQ, so the open question is the pad's pull/edge
-  configuration (the init reads `cfg 0x1 io 0x0 intr 0xe2/0`), not the part.
-  Measured 2026-12-15 with `0622` (`irqregs`): after init the pad reads
-  `cfg 0x3` (pull-up, as written), `inout 0x1` idle, `intrcfg 0xe2` still
-  the bootloader value (no interrupt is ever enabled or registered). The
-  report thread sampled the line low 2 of 16388 passes in poll mode; in
-  gated mode (`mondriantouchpoll=0`) it sampled 536 lows early and then
-  none, so the part asserts the line only rarely at this cadence and the
-  pull/edge configuration is not what keeps it high.
+- **The IRQ pad asserts low on contact and the gated read delivers physical
+  touch (measured 2026-12-16).** With `mondriantouchpoll=0` the report thread
+  still wakes every tick, samples `IN_OUT` and reads the controller only when
+  the line is low or a contact is down; `0622` (`irqregs`) counts those
+  samples (`low/samples`, pad `cfg 0x3` pull-up, idle `inout 0x1`, `intrcfg
+  0xe2` still the bootloader value — no GIC interrupt is registered, the gate
+  is the sampled level). Idle, the low count is frozen (669 over thousands of
+  samples in one boot); a held finger raised it by 942 in that boot and it
+  froze again on release, and the same boot's finger navigation reached
+  Settings > Accessibility > Side Button. An earlier poll-default conclusion
+  ("the gated read never sees the line low", 2026-12-10) is superseded by
+  this measurement: do not reintroduce it. `0581` still makes the 10 ms poll
+  the default and `mondriantouchpoll=0` the gate; whether the gate becomes
+  the default needs a latency/FPS A/B, not another assertion test.
 - **The TLMM bit layout is the sm8450 one**, not the msm8998 one: mux in bits
   2-4, pull in bits 0-1 (0 none, 1 down, 3 up), drive in bits 6-8, output
   enable in bit 9 (`pinctrl-sm8450.c`'s `PINGROUP`). Inside `IN_OUT`, bit 0 is
