@@ -1,0 +1,45 @@
+xnu 0630: wfile accepts spaces in the path
+
+The wfile parser ended the path at the first whitespace, so restoring
+staged system bundles failed for every file whose name has a space
+(Books.app/BookSnapshots.momd/BookSnapshots 3.mom, measured
+2026-12-16 while restoring ios-root.raw's staged_system_apps): wfile
+opened the truncated prefix and the upload was refused. The length is
+always the last token, so take the path from line+5 to the last space
+(trimmed) and parse the length from there.
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2741,6 +2741,7 @@
+ 	char out[160];
+ 	const char *path = line + 5;
+ 	const char *p;
++	const char *end;
+ 	uint32_t len = 0;
+ 	size_t path_len;
+ 	int n;
+@@ -2748,10 +2749,22 @@
+ 	while (*path == ' ' || *path == '\t') {
+ 		path++;
+ 	}
+-	for (p = path; *p != 0 && *p != ' ' && *p != '\t'; p++) {
+-		;
++	/*
++	 * The length is the last token; the path itself may contain spaces
++	 * (Books.app's "BookSnapshots 3.mom" files, measured 2026-12-16).
++	 * Previously the path ended at the first space, so wfile asked for
++	 * a file at the truncated prefix and every such upload failed.
++	 */
++	end = line + strlen(line);
++	p = end;
++	while (p > path && p[-1] != ' ' && p[-1] != '\t') {
++		p--;
+ 	}
+ 	path_len = (size_t)(p - path);
++	while (path_len > 0 && (path[path_len - 1] == ' ' ||
++	    path[path_len - 1] == '\t')) {
++		path_len--;
++	}
+ 	if (path_len == 0 || path_len >= sizeof(ud_wfile_path)) {
+ 		n = snprintf(out, sizeof(out), "wfile needs a path\n");
+ 		ud_cmd_send(so, to, out, (size_t)n);
