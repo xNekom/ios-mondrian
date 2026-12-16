@@ -541,7 +541,11 @@ can consume staged bundles without installing them.
 `MobileGestalt` interposer is a closed path, `docs/REFERENCE_FINDINGS.md`).
 The donor fix is to reset the MobileGestalt cache after the ADT declares
 `artwork-display-gamut=sRGB`, set `CAEnableDeepFramebuffer=NO`, and serve the
-10-bit surfaces as BGRA (`ios-redfin` `sweetsurf10`, `pixel3-ios`).
+10-bit surfaces as BGRA (`ios-redfin` `sweetsurf10`, `pixel3-ios`). A local
+HTTP server on the USB host at `192.168.7.1:8000` answering `GET /?m=2` with
+200 (measured 2026-12-16, opened through `/private/var/vm/mondrian-open`)
+still left Safari's page area black, so the network path works and WebKit's
+surface drawing is the defect.
 
 **Photos does not open: `assetsd` dies in `CPSharedResourcesDirectory`.**
 MobileSlideShow aborts at launch with `Access to the photo library is not
