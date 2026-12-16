@@ -3463,3 +3463,18 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    GLES/Mesa renderer. Point 8's scanout race is therefore not the cause of the
    persistent streaks; the single-buffer tear question is separate and still unmeasured
    with a capture on the glass.
+
+10. **The double-buffer prototype alternated frames and was removed (measured 2026-12-16).**
+    A second frame at `0xb91a0000` inside the carve-out, with `present()` copying to the
+    back frame and the tick flipping SRC0 before `CTL_START`, booted (`MONDRIAN FB:
+    double buffer 1 front 0xb8000000 draw 0xb91a0000`) but the glass flickered between
+    the lock screen and SpringBoard and a capture mixed successive frames row by row
+    (`out/dbuf-home.png`). `mondrianfb_dbuf=0` restored a stable screen during the test
+    (`double buffer 0`) and the patch was removed from the series. A next attempt needs
+    the flip tied to a completed panel frame instead of one per present, and capture
+    pinned to one front buffer. Separately, the App Library substitute must paint only
+    `LibraryPodFolderView`: painting `SBRootFolderView` with the staged still covered the
+    user's wallpaper (lock showed Pride while home showed the staged Clownfish). The
+    SBRootFolderView paint was removed, and with the WWDC 2022 still and blur staged plus
+    `/private/var/vm/mondrian-wallpaint` armed, home and App Library now show the same
+    wallpaper family (`out/final-clean-home.png`, `out/final-clean-applib.png`).

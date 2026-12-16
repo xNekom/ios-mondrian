@@ -110,8 +110,11 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   (`docs/UI_PERFORMANCE.md`). `0631` adds the GPU quiet-period vote: index 13
   (900 MHz) while work arrives, index 2 (285 MHz) after one second quiet, with
   the active vote raised again before the next submission (measured on a
-  normal boot 2026-12-16). GX/IFPC collapse is still absent. The hook's icon
-  walk capped at 8 views, so only
+  normal boot 2026-12-16). GX/IFPC collapse is still absent. The panel
+  double-buffer prototype (`0633`) was built and booted but alternated frames
+  and mixed captures; it was removed (measurement in
+  `docs/UI_PERFORMANCE.md` item 10). The hook's icon walk capped at 8 views,
+  so only
   those icons got bundle artwork; raising the cap to 64 paints page-1 icons and
   the dock, with Calendar, Reminders and Wallet still label-only (measured
   2026-12-16). The panel is a single buffer copied by the CPU.
