@@ -17,9 +17,9 @@ policy = "one verdict per commit; no silent merge; no rebase of a pushed branch"
 ref = "origin/mondrian"
 url = "https://github.com/xNekom/ios-mondrian"
 kind = "main"
-watermark = "14ada3cc0f60c612e7777b3aa1e9c7da852d1069"
+watermark = "b60d43706e7c34d66a4814fd08685195f7a15881"
 verdict = "taken"
-note = "Boot-proven base for the iOS 16 port. CI sees this branch."
+note = "Boot-proven base for the iOS 16 port (tag boot-proven-20261216). The hosted CI is cancelled at dispatch; build with tools/wsl/build-kernel.sh."
 
 [[branch]]
 ref = "upstream/main"
