@@ -71,7 +71,16 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   it the device stays on the bus (measured 2026-12-03, `1209:0001` present on
   the host for minutes, no reset), which is the first boot since `0480` that
   the gadget survives.
-- **A `wfile` is not durable until it is read back.** The channel answered
+- **A missing `out/gpu/mondrian-gl.dylib` makes the kernel keep the old embedded hook.**
+`tools/wsl/build-kernel.sh` only runs `gen-glblob` when both `mondrian-gl.dylib` and
+`mondrian-inject.dylib` exist; with `mondrian-gl.dylib` absent the GL rebuild fails for
+lack of the Mesa build outputs and the script prints no warning, so the header
+`xnu/bsd/dev/mondrian_glblob.h` and the embedded hook stay from the previous build
+(measured 2026-12-16: the hook's App Library substitute still logged `live backdrop, no
+painted substitute` until the dylibs were restored and the header regenerated). Check
+the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook change.
+
+**A `wfile` is not durable until it is read back.** The channel answered
   "23630248 of 23630248 bytes delivered" for `adsp.mbn` and the file was gone
   after the next reset (`still waiting (last read=-2)`), while a 68 KB binary
   written the same way survived. Verify with `usb-ring.py rf PATH 0 4` (the
