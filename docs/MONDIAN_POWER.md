@@ -12,8 +12,9 @@ drives: the thermal sensors and the haptics driver.
 **There is no SPMI fuel gauge on this board.** `pm8350b@3` carries only the
 temp alarm, PBS, pinctrl, BCL, haptics and AMOLED blocks; the charger is
 `qcom,battery_charger`, a child of `pmic_glink` on the ADSP's
-`PMIC_RTR_ADSP_APPS` rpmsg, and the percentage normally comes from ADSP
-firmware that XNU never starts (`docs/MONDIAN_REFERENCE.md`).
+`PMIC_RTR_ADSP_APPS` rpmsg. The ADSP runs on this port and PMIC GLINK reaches
+BATTMGR (notifications arrive; requests get no reply yet), so the percentage
+is still the VADC voltage estimate (`docs/MONDIAN_REFERENCE.md`).
 
 What the AP can read over SPMI, through PMK8350's VADC (peripheral `0x31`,
 register base `0x3100`, mapping `0x0c42d000`; arbiter v7 layout in
@@ -259,7 +260,9 @@ settled (`MONDRIAN UI: sample …` lines). In order of contribution:
    `panel 0/60 sampled ticks changed`). `0302` turns that into a black panel;
    `0303` makes it follow the user: the power key blanks it on the press itself
    (the lock animation's frames are dropped for 1.2 s), the fallback is
-   `mondrianfb_blank` seconds without a present (the board sets 30), and the
+   `mondrianfb_blank` seconds without a present (the board now ships 0: the
+   driver's idle blank froze CoreAnimation because iOS never saw the display
+   sleep, `docs/UI_PERFORMANCE.md`), and the
    first frame after a key or a touch wakes it; a touch or wake also gets five
    seconds of grace before the timer can blank a still lock screen or a
    launching app, and a lone housekeeping frame does not wake it. So a
@@ -501,7 +504,8 @@ iOS 27 project. So on this root the haptic path is the 16.x one: the
 `/Library/Audio/Tunings/D22/ButtonHaptics` (that directory exists), with
 backboardd matching a service named **`AppleSPUHapticsAudioDriver`**
 (`IOK backboardd: IOServiceMatched ... AppleSPUHapticsAudioDriver` in the ring).
-This port publishes no such service, which is the piece to write next.
+The bare name is not enough: the runtime wants a real IOAudio2 engine behind
+it, and the bridge route below reaches the node without it.
 
 **The gate is the audio driver, not ButtonResolver (measured 2026-12-11).**
 `tools/mondrian-haptic-feedback.c`, run inside the firmware through the same run
@@ -617,8 +621,8 @@ the app-side install needs the wait).
 Measured 2026-12-10 with the bridge live in SpringBoard: the Airplane switch in
 Settings toggles from a synthetic tap and a long-press on the home screen opens
 its menu, but **no generator call reaches the bridge** -- no `tap` line and no
-`actuator` line. The trigger is still the gate `ButtonResolver` applies in
-userland (`docs/REFERENCE_FINDINGS.md`).
+`actuator` line. Synthetic touches do not fire the UIKit generators; direct
+calls through the bridge do (2026-12-12, above).
 
 The cdev route does fire from a real touch: with
 `/private/var/vm/mondrian-touch-haptic` present, SpringBoard's
@@ -639,14 +643,15 @@ silent. The next comparison has to be the vendor's own debugfs dump on a stock
 Android boot, which is the only place the working `0x4e`/`0x46`/`0x68` set is
 recorded.
 
-**Solved by a LineageOS boot (2026-12-10): the working sequence is in
-`docs/ANDROID_CAPTURE.md`, traced from the stock `qcom_hv_haptics` driver.**
+**The Android sequence, traced on a LineageOS boot (2026-12-10).** It is in
+`docs/ANDROID_CAPTURE.md`, from the stock `qcom_hv_haptics` driver.
 A real 600 ms vibration writes `0xf048 = 0x25` (1850 mV), brake samples at
 `0xf170` (8 bytes) and `0xf070`/`0xf071`, `0xf126 = 0xbf` (direct amplitude),
 `0xf066 = 0x07`, `0xf04c = 0x81`, then the SDAM boost and `0xf126 = 0xff`;
 there is **no `0xf068` VSET write** and the brake registers are written, which
-`mondrian_haptics.c` never does. The SPMI path works on this board: the
-vibration is real and felt.
+`mondrian_haptics.c` never does. That sequence vibrates on Android; the exact
+replay on iOS is silent (next paragraph), because SoundWire mode outranks the
+SPMI trigger on this block.
 
 **Measured 2026-12-10, the replay is silent on iOS.** `0580` writes exactly
 those registers (`haps` reads back `vmax 0x25`, `hboost-vreg 0x80`, `status 0`,

@@ -2056,10 +2056,30 @@ boot each, so the three columns differ only in what changed:
   the data volume is HFS+, and the copy runs in
   `com.apple.MobileInstallationHelperService`, a separate pid that did
   not carry the hook. `0629` injects the hook there under the installd
-  bit. Do not
-  open the gate on a flashed root: it
-  can delete the staged bundles without installing anything, and the
-  remaining copies live only in the host image.
+  bit (the mask must also carry 0x1 for containermanagerd, 0x4000 for
+  installd and the helper, and 0x8000 for installcoordinationd). The
+  hook then makes the HFS+ copy path work: it chowns the staged tree
+  from containermanagerd, replaces MIFileManager's clone-mode
+  `_stageURLByCopying` with a recursive copy, and forces
+  `_copyItemAtURL:...alwaysClone:NO`; the libc interposes for clonefile
+  and copyfile never fire because the shared-cache binds skip them.
+  With the fixed `installApplication` return type (id, not BOOL; the
+  wrong one broke every coordinator) Calculator completes the whole
+  flow (measured 2026-12-16): doInstall, installApplication ph=0 ->
+  LSRecordPromise, finishAppInstall result=1, state 27, and its bundle
+  lands full in
+  `/private/var/containers/Bundle/Application/813819CA-.../Calculator.app`
+  (Mach-O Calculator, Info.plist, Assets.car, PkgInfo); the App Library
+  Utilities icon draws and the app launches. `/Applications/Calculator.app`
+  itself is only the placeholder skeleton (41 empty `.lproj` plus
+  `_CodeSignature`, valence 42). The same flow then installed all 31
+  remaining staged apps on the migration boot (measured 2026-12-16):
+  `finishAppInstall` 31 with `result=1`, `doInstall` 31, 0 failures, and
+  the staged set is empty; all 32 stock apps are installed and Calculator
+  launches. `0630` makes the ring's `wfile` accept spaces in the path and
+  restored the 51 spaced-name staged files (`DONE bad=0`). Do not open the
+  gate on a flashed root: it can consume the staged bundles without
+  installing, and the remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
   2026-12-15).** Settings > Wallpaper opens, the gallery lists every
   collection from `/Library/Wallpaper` (Emoji, Color and the still
@@ -2102,6 +2122,14 @@ boot each, so the three columns differ only in what changed:
   and timing out on every launch; that was the dirty-session state, not
   the missing-Turnip one. The CURRENT previews stay flat gray and the
   Color preview still bands.
+  With the extension alive, the command-window probe confirms two facts
+  (2026-12-16): `NUNIQuad renderWithCommandBuffer:` is called with
+  `cb=0x0` and a non-nil pass descriptor, and `CLKUIMetalQuadView` is
+  paused at init (`setPaused:YES`); no `isDrawableAvailable` call is
+  logged. A later capture with the probe triggers present carried only
+  the hook-arm lines and no AegirPoster runtime lines, so the focused
+  drawable/queue capture is still open. The probe lives on branch
+  `test/wallpaper-ck-probe` (not in the product tree).
 - **A switch draws its track and not its knob, and the knob is an image.**
   Measured 2026-11-20 on the Settings list (its Airplane Mode row is the first
   one on screen): the track is a plain colour layer (`bg 78788052`,
@@ -2970,10 +2998,10 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
   is only reachable scene by scene - the `K` row sums a command buffer's passes into one
   `kpx`, and the `FA` bins carry the previous frame's `kpx`, which is how the animation's
   4.5 Mpix against the home screen's 14.7 was named.
-- **The kernel banner cannot prove a RAM boot once boot_b carries the same kernel (measured
+- **The kernel banner cannot prove a RAM boot once the active slot carries the same kernel (measured
   2026-12-08).** `cycle.sh` proves the boot by the `Darwin Kernel Version` line and an uptime under
   240 s; after the product image is built from the same kernel both images answer with the same
-  banner, so a RAM boot that dies at the shim handoff and falls back to `boot_b` passes that check.
+  banner, so a RAM boot that dies at the shim handoff and falls back to the active slot passes that check.
   The tell is the arguments: a boot meant to carry a test flag must show it in the dump's
   `MONDRIAN BOOT: args 60x bytes ...` line. Measured: a `cycle.sh --no-build` boot with
   `mondrianfb_fps=1` in the cmdline answered with the product line, no `MONDRIAN FB: fps` line at
@@ -3311,7 +3339,7 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    `tools/wsl/install-stock-wallpaper.sh` converts the iPhone X iOS 16 still
    (`7400.WWDC_2022`) to PNG off the phone and stages it at
    `/private/var/vm/mondrian-wallpaper.png`. A RAM boot that dies and falls back
-   to `boot_b` loses these staged files: the next good boot shows the old
+   to the active slot loses these staged files: the next good boot shows the old
    gradient and slate cards even though the kernel is current. Re-run the
    installer and respring before judging the UI after any failed boot.
    `mondrian_wallpaper_image()` prefers the staged still over the generated
@@ -3332,7 +3360,7 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    (`MONDRIAN WALLPAPER: stock PNG loaded`) but never reached the glass, so the
    fallback gradient stayed on screen forever. `mondrian_wallpaint()` now prefers
    the staged still and only renders the display when no still decoded. A boot
-   that fails and falls back to `boot_b` loses both staged PNGs, so re-run
+   that fails and falls back to the active slot loses both staged PNGs, so re-run
    `tools/wsl/install-stock-wallpaper.sh` before judging the wallpaper again.
    During an App Library swipe the live backdrop blurs the wallpaper, but the
    settled view used to be covered by `mondrian_library_image()`, a painted

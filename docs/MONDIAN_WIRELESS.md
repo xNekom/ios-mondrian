@@ -1,12 +1,13 @@
 # WiFi and Bluetooth on mondrian
 
-Wi-Fi does not work yet. Bluetooth does: iOS's own `bluetoothd` drives the
-QCA6490's BT half over the QUP UART, and this port supplies the HCI transport,
-the firmware load and the vendor-command translations (the measured state is
-below). The kernel exports no `IO80211`, `IOBluetooth`,
-`IOEthernet` or `IOSerial` symbol (measured with `nm`); Wi-Fi still needs the
-PCIe, MHI, QMI and `ath11k` bring-up. The phone carries a Qualcomm **QCA6490**
-combo, whose two halves are separate buses and separate projects.
+Both halves of the Qualcomm **QCA6490** combo are brought up on this port and
+are separate buses and separate projects. Wi-Fi runs on the board `ath11k`
+client (`0615`): PCIe/MHI/BHI load `amss20.bin`, the board supplicant joins a
+WPA2-PSK AP and `en0` carries frames (the measured state is below). The iOS
+Settings/wifid surface is still open. Bluetooth: iOS's own `bluetoothd` drives
+the BT half over the QUP UART, and this port supplies the HCI transport, the
+firmware load and the vendor-command translations; `bluetoothd` still dies
+twice per boot after HCI traffic and A2DP has no route.
 
 `0415` adds the first Wi-Fi milestone behind `mondrianwifi=1`: PCIe0 cold link
 and QCA6490 config identity only, with bus mastering off and no SMMU, DMA, MSI,
@@ -1719,26 +1720,34 @@ and attaches an Ethernet ifnet named `en` with `IFNET_INIT_NX_NOAUTO`,
 the WIFI subfamily and a BPF tap. The worker stops after two consecutive
 `EXECENV=3` reads so a crash loop cannot flood the ring.
 
+**The group rekey reply is not implemented (read 2026-12-16).** In `0615`,
+the stage-9 path (`0615:2515-2590`) gives any frame with Ack set and Install
+clear a pairwise msg2 (keyinfo `0x010a`, old SNonce) and drops back to stage 2.
+There is no Key Type check, no GTK unwrap and no group msg2. A real rekey is
+therefore expected to time out at the AP and rely on the `link_lost` rejoin
+backstop. It has never been observed live: a 61-minute board-time watch saw no
+rekey. Fix this before measuring with a short AP GTK interval.
+
 ## What is next
 
-Bluetooth is done: the controller, the RAM patch/NVM and the tty (`0386`,
-`0388`) work, and a pairing started from the PC completes. A2DP still waits for
-an audio route: `MONDRIAN TONE: play 0 duration 1.00 route` returns an empty
-route, and the choice between a virtual `AudioServerPlugIn` and a codec driver
-is still open.
+Wi-Fi, in order:
+- Fix the group rekey path above, then prove an ICMP echo and a TCP/TLS round
+  trip both ways; about 1290 `msdu_done` drops were counted in two minutes
+  (2026-12-14) and need explanation.
+- Find the firmware crash trigger (`MHI_CB_EE_RDDM`); recovery already works
+  twice in one boot and the watchdog dumps a stuck worker.
+- Implement the Apple80211 surface `wifid` matches (kernel ioctl handler plus
+  the IO80211 registry objects; `UniXNU-zizhan` `PongWifiNet.cpp` shows the
+  device-verified shape), then radio off/on and sleep/wake retention (the
+  latter waits for a suspend path).
+- Replace the 1 ms polled IRQ delivery with the PARF MSI route (SPI 140,
+  INTID 172) for interrupt-driven operation and power save.
 
-Wi-Fi is the remaining half, and it needs a decision made up front:
-- The driver work is PCIe enumeration (PERST, wake, clocks) → MHI → QMI
-  (`cnss2`) → `ath11k` WMI (scan, join, keys). The `qwz` port in
-  `AirportWCN7850` is the map for the macOS side; our chip is `ath11k`, not
-  `ath12k`, so the Linux driver is the reference.
-- The userland interface is the fork in the road. **(a)** Implement the
-  `IO80211SkywalkInterface` surface `wifid` matches, giving the real Wi-Fi
-  menu; this is the expensive path. **(b)** Give iOS an IP interface (a
-  custom `ifnet` or `utun`) fed by a userland supplicant; connectivity works,
-  the Wi-Fi menu does not.
-- Do not plan on AWDL/AirDrop either way.
-
-Estimate from the precedents: Wi-Fi with the native interface is six to twelve
-months of driver and compatibility work, and the IP-only path is shorter but
-still needs the full firmware/MHI/WMI bring-up first.
+Bluetooth: the controller, RAM patch/NVM and transport (`0386`, `0388`, `0399`)
+work, and PC-initiated pairing completes. `bluetoothd` still dies twice per
+boot with `sig 6` after HCI traffic; `ios-apollo` records the fixes for this
+family (BlueTool `deepsleep` answers 0, `0x204a`/`0xfcxx` answered locally,
+`transport-speed` as 4-byte data, the empty `+0x60` slot, periodic paired-device
+sync), and `UniXNU/QcaBluetooth` adds volatile root keys and the switch-then-
+download ordering for 921600+ baud. A2DP waits for those fixes and an audio
+route (`MONDRIAN TONE ... route` is empty). Do not plan on AWDL/AirDrop.

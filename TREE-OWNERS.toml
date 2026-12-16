@@ -14,14 +14,20 @@ base = "mondrian"
 platform = "POCO F5 Pro / SM8475 / mondrian"
 ios = "16.7.16"
 branch_prefixes = ["feat/", "fix/", "docs/", "chore/", "test/"]
+# Until parallel work actually starts, the single checkout works on this
+# branch; the topic branch and worktree below are created when an area is
+# split out, not before (none of the worktrees exist yet).
+work_branch = "feat/thermal-hid-zones"
+work_checkout = "."
 
 [ui]
 owner = "ui"
 branch = "feat/ios16-ui-material"
+probe_branch = "test/wallpaper-ck-probe"
 checkout = "worktrees/ui"
 scope = ["tools/mondrian-ui-hook.m", "tools/wsl/install-stock-wallpaper.sh",
          "docs/UI_PERFORMANCE.md"]
-note = "Wallpaper, App Library material, legibility. Probe files in /private/var/vm belong here."
+note = "Wallpaper, App Library material, legibility. Probe files in /private/var/vm belong here; the temporary AegirPoster probe lives on test/wallpaper-ck-probe."
 
 [gpu]
 owner = "gpu"

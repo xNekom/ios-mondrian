@@ -29,22 +29,25 @@ Si macOS bloquea el `.command` al abrirlo por venir de un zip descargado:
 
     xattr -d com.apple.quarantine setup-macos.command
 
-Los parches numerados hasta `0521` están en el árbol de la rama actual; los
-siguientes (`0522`–`0544`) viven en ramas `feat/*`. El `.git` incluye todas las
-ramas listadas en `MANIFEST.txt`: cambia con `git checkout <rama>` para verlos.
+The current branch carries patches through `0630`. The `.git` includes all
+branches listed in `MANIFEST.txt`: switch with `git checkout <branch>` to read
+the older probe branches.
 
-## Puntos de partida
+## Starting points
 
-- Estado del tracker: 5/18 áreas en `works` (boot, touch, battery, bluetooth,
-  keyboard); 7 parciales y 6 rotas. Ver `NOTES.md` y `docs/MONDIAN_PORT.md`.
-- Puerta de audio: cerrada. CoreAudio filtraba los `HALS_PlugInDevice` en
-  `HALS_System::GetDeviceList`/`GetNumberDevices` (`kind==1`), y
-  `tools/dsc-patch.py` la abre en la imagen; medido 2026-11-30, la lista nombra
-  Speaker, Hawking, Actuator y Codec. Ver `docs/MONDIAN_AUDIO.md`.
-- Wi-Fi: PBL del QCA6490 detenido en autenticación; ver `docs/MONDIAN_WIRELESS.md`.
-- Vídeo: `docs/MONDIAN_VIDEO.md`; Venus llega a HFI pero los buffers raw están vacíos.
-- Cámara: `docs/MONDIAN_CAMERA.md`; ningún sensor responde en CCI.
-- PMIC GLINK: `docs/MONDIAN_POWER.md`; canal arriba pero BATTMGR no responde.
+- The tracker and `docs/MONDIAN_PORT.md` carry the acceptance matrix; `NOTES.md`
+  carries the measured facts and traps. State was refreshed 2026-12-16.
+- Audio: media plays through the aggregate when the board line carries
+  `mondrianaudioprobe=2` (the default line currently does not); system sounds
+  never open I/O and `mediaserverd` crashes twice per boot. The next route is
+  kernel IOAudio2 devices with VirtualAudio live (`docs/REFERENCE_FINDINGS.md`).
+- Wi-Fi: the QCA6490 board client joins WPA2-PSK and carries frames on `en0`;
+  `Settings/wifid` and the group-rekey reply are open. See `docs/MONDIAN_WIRELESS.md`.
+- Video: `docs/MONDIAN_VIDEO.md`; Venus reaches HFI but the raw buffers are empty.
+- Camera: the CCI bus reads 0/0; `pm8350c_bob` has not been voted and the next
+  check is a meter reading (`NOTES.md`).
+- PMIC GLINK: the channel is up and BATTMGR notifications arrive, requests get
+  no reply (`docs/MONDIAN_POWER.md`).
 
 ## Comandos útiles en macOS
 

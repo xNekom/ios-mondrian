@@ -10,7 +10,7 @@
 # watermark; a fetch can move a ref without a commit in this file changing.
 
 base = "mondrian"
-last_review = "2026-12-15"
+last_review = "2026-12-16"
 policy = "one verdict per commit; no silent merge; no rebase of a pushed branch"
 
 [[branch]]
@@ -108,9 +108,10 @@ note = "Archived. PAC gate patch taken; rest is another iOS generation."
 
 [[donor]]
 repo = "andyleenz/pixel3-ios"
-watermark = "2026-11-28"
+url = "https://github.com/andyleenz/pixel3-ios"
+watermark = "f7aef096b9bc"
 verdict = "taken"
-note = "sRGB gamut and phased surface hashing; attribution in commit trailers."
+note = "sRGB gamut and phased surface hashing taken with attribution. Checked 2026-12-16: iOS 16.7.16, MIT per tree; zero-copy DPU flip patches 0145/0157-0160, IOSurface release-once 0182, CAEnableDeepFramebuffer=NO for Safari; device-verified logs. No further import yet."
 
 [[donor]]
 repo = "joranv1/ios-sailfish"
@@ -123,14 +124,77 @@ repo = "FoXLinne/UniXNU_marble"
 url = "https://github.com/FoXLinne/UniXNU_marble"
 watermark = "609784c452"
 verdict = "read-only"
-note = "Checked 2026-12-15: head is 2026-12-14 docs(usb) commits; the Ath12kWifi tree (shim, ath11k transport, build) is vendored locally from the pre-2026-12-13 import. No code import since."
+note = "Checked 2026-12-15: head is 2026-12-14 docs(usb) commits; the Ath12kWifi tree (shim, ath11k transport, build) is vendored locally from the pre-2026-12-13 import. Checked again 2026-12-16: MarbleScanout (d2e8c2b40d71) reads the bootloader's pipe registers, needs display SIDs 0x2800/0x2c00 bypassed, triple-buffers in the splash carve-out and flips via SSPP_SRC0 + CTL_FLUSH; device-verified, BSD-2-Clause-Patent. No import."
+
+[[donor]]
+repo = "DenialOfGravity/ios-redfin"
+url = "https://github.com/DenialOfGravity/ios-redfin"
+watermark = "96c45b3b67bb770dd0600f481a922e99138027d7"
+verdict = "read-only"
+note = "Checked 2026-12-16: iOS 16.7.16, xnu-8796, forked from ios-sweet; MIT (APSL for xnu/src). Worth porting: kernel-published IOAudio2 devices (SweetAudio2.cpp: Speaker/Hawking/Actuator/Codec/Baseband Voice) with /product/haptics, SweetSurfaceCoherence (read-lock waits for GPU write and refreshes cache), 10-bit surfaces as BGRA for WebKit, IOPMrootDomain idle-timer overflow fix, SweetHID sensor service shape. Owner-confirmed: audio, mic, haptics, True Tone, switcher; sleep off by default and has no drain measurement. No code imported."
+
+[[donor]]
+repo = "UniXNU/AdrenoMetal"
+url = "https://github.com/UniXNU/AdrenoMetal"
+watermark = "bfb49d4e7230"
+verdict = "read-only"
+note = "Checked 2026-12-16: MIT. Render worker priority propagation, command-buffer monitor deadlock fix, 256-byte row alignment, XR10 only in poster processes, no per-frame shadow copies. Evidence is macOS/iPadOS 27 A740/A732, not iOS 16; no import."
+
+[[donor]]
+repo = "UniXNU/metal2vulkan"
+url = "https://github.com/UniXNU/metal2vulkan"
+watermark = "73e93d83979c"
+verdict = "read-only"
+note = "Checked 2026-12-16: zero-copy in-place linear textures with VK_EXT_attachment_feedback_loop_layout; GPL-2.0+ OR LGPL-3.0+ (check SPDX before any import)."
+
+[[donor]]
+repo = "FoXLinne/NativeMetal"
+url = "https://github.com/FoXLinne/NativeMetal"
+watermark = "e907ca7"
+verdict = "read-only"
+note = "Checked 2026-12-16, branch port/marble-a725-ios18: native AIR-NIR-ir3-PM4 Metal for Adreno 725 (chip id 0x07030002), iOS 18 only; not a drop-in for iOS 16. Reference for FD725 quirks."
+
+[[donor]]
+repo = "UniXNU/UniXNU-sheng"
+url = "https://github.com/UniXNU/UniXNU-sheng"
+watermark = "d2e65cc112bf"
+verdict = "read-only"
+note = "Checked 2026-12-16: package/GpuIfpc.h (BSD-2-Clause-Patent) follows mainline IFPC; device-verified on A740, A730 needs the gen7_0 register lists. Reference for GPU idle power collapse."
+
+[[donor]]
+repo = "aTechGeekDev/ios-apollo"
+url = "https://github.com/aTechGeekDev/ios-apollo"
+watermark = "1f75f381e31da96de537653fbac2252d2eb80418"
+verdict = "read-only"
+note = "Checked 2026-12-16: MIT, iOS 16.7.16, same iPhone X 20H392 root. bluetoothd fixes (deepsleep, 0x204a, transport-speed OSData, +0x60 slot, periodic sync, 921600 baud), audio HAL device set (Speaker/Hawking/Actuator/Codec), AW8697 Actuator, CPU budget patch; assetsd still dies. Device logs in NOTES.md. No import."
+
+[[donor]]
+repo = "UniXNU/QcaBluetooth"
+url = "https://github.com/UniXNU/QcaBluetooth"
+watermark = "745fa8722f8c65e7f63bdd84e4158e7d58d7bfcd"
+verdict = "read-only"
+note = "Checked 2026-12-16: WCN7850 on iPadOS 27; mechanisms transfer, offsets do not. Volatile root keys, H4 pre-stop, switch-then-download ordering for higher baud, IBS rules. GPL-2.0-only kernel files (reimplement), BSD/APSL userland. No import."
+
+[[donor]]
+repo = "akshaynexus/OneiOS"
+url = "https://github.com/akshaynexus/OneiOS"
+watermark = "7a16b4bba200f894e208c2f004bd9db3c934767e"
+verdict = "read-only"
+note = "Checked 2026-12-16: MIT; iOS 27 hosted on Android HALs, so VirtualAudio observations are hypotheses only. No SM8475/PM8350B work."
+
+[[donor]]
+repo = "tiann/iDroid"
+url = "https://github.com/tiann/iDroid"
+watermark = "b8ea48182cfe"
+verdict = "read-only"
+note = "Checked 2026-12-16: GPL-3.0. metal2vulkan Adreno fixes (DontCare loads, rasterization order, barriers) are read-only; its two-subpass form is gated to Qualcomm's driver and costs 2.1-5.4x GPU time, skip it. Wide-gamut WebKit tile notes read."
 
 [[donor]]
 repo = "qiumochen/UniXNU-zizhan"
 url = "https://github.com/qiumochen/UniXNU-zizhan"
-watermark = "b6cd989db6"
+watermark = "a86119ac24dae4382ca654f8fc3ca8330d6656c1"
 verdict = "read-only"
-note = "Checked 2026-12-15 (head same day, Phase 76): power-button patches 0010/0048 and PongPower reads informed the kernel long-press handling; no verbatim import."
+note = "Checked 2026-12-16 (Phase 85). Device-verified answers read, no code imported: zero-copy DPU flip with SwapWait (PongAdrenoScanout.cpp), HFI decode sequence after SETTINGS_CHANGE (ZizhanVpuDecodePlan.h), battery manager over PMIC GLINK (PongBattery.cpp), Apple80211 surface (PongWifiNet.cpp), suspend-to-idle (ZizhanSleep, 952 mW), SWR microphone (ZizhanMicCodec), SLPI sensors. Haptics never leave SoundWire mode. Licences: BSD-2-Clause-Patent (protocol facts from GPL mainline are facts only)."
 
 [[donor]]
 repo = "YinCQL/UniXNU-picasso"
@@ -208,6 +272,18 @@ branch = "fix/ui-stock-wallpaper"
 area = "ui"
 verdict = "taken"
 note = "Home wallpaper layer prefers the staged stock still over a render of the screen it paints."
+
+[[local]]
+branch = "test/wallpaper-ck-probe"
+area = "ui"
+verdict = "probe"
+note = "AegirPoster command-buffer, drawable and dealloc probe (tools/gpu/mondrian_inject.c and mondrian-metal-provider.m); temporary, on its own branch."
+
+[[local]]
+branch = "feat/thermal-hid-zones"
+area = "main"
+verdict = "active"
+note = "Working line since 2026-11-25: patches 0609-0630, hook install fixes, GLES default, Wi-Fi etc. Boot-proven at 63522f5 and descendants."
 
 [[local]]
 branch = "fix/mondrian-audio-hal-registration"

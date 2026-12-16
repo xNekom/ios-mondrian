@@ -6,17 +6,18 @@ description: Add, reorder, rebase and validate the numbered 00NN patch series in
 # The patch stack
 
 The kernel is not edited in place. Everything is a numbered patch applied to
-pristine XNU 8796; CI applies the series, builds, and ships an artifact.
+pristine XNU 8796; `tools/wsl/build-kernel.sh` applies the series and builds
+the kernel locally (the hosted CI has been cancelled at dispatch since
+2026-11-17).
 `xnu/patches/` is sweet's series, `xnu/patches-mondrian/` is this one. Both
 start at `0001`; a number is only comparable inside its own series.
 
 ## The trap that costs the most
 
-**CI applies each patch with a skip-on-failure, so a patch that does not apply
-is skipped with a warning and the build still succeeds.** A green run can
-therefore mean "your feature is not in this kernel". 0010 (the early
-framebuffer) was lost this way for a day. Always run the local check before
-pushing:
+A patch that does not apply is skipped with a warning in a skip-on-failure
+build, so a "built" log can mean "your feature is not in this kernel". 0010
+(the early framebuffer) was lost this way for a day. Always run the local
+check before building or pushing:
 
 ```sh
 tools/check-patches.sh                 # xnu/patches-mondrian, exits 1 on failure
@@ -88,6 +89,13 @@ a source.
 
 ## CI
 
+The hosted workflow has returned "The configuration
+'macos-14-arm64-us-default' is not supported" and cancelled every dispatch
+since 2026-11-17: it cannot produce an artifact. Build with
+`tools/wsl/build-kernel.sh` (Windows/WSL2) or `tools/build-kernel-local.sh`
+(Mac) and do not wait for a run. The commands below are kept for the day the
+workflow is fixed:
+
 ```sh
 gh workflow run xnu.yml --repo xNekom/ios-mondrian --ref mondrian -f board=mondrian
 gh run list  --repo xNekom/ios-mondrian --limit 3
@@ -116,7 +124,9 @@ cd - && KERNEL=/tmp/mk87/xnu-kernel-mondrian/kernel.development.mondrian \
      bash tools/phone-deploy.sh build          # -> /tmp/boot-mondrian.img
 ```
 
-Then flash `boot_b` and reboot, and read the photo with the
-`xnu-fb-console-triage` skill. Never flash anything except `userdata` and the
-temporary `boot_b` image; `boot`, `init_boot`, `dtbo`, `vbmeta`, `abl`, `tz`
-are hard-brick territory.
+Then flash `boot_a` (the iOS shim slot, e.g. `tools/wsl/flash-image.sh
+--no-build`) and reboot, and read the photo with the `xnu-fb-console-triage`
+skill. Never write `boot_b`: that is Android's kernel. Writable partitions are
+`boot_a`, `darwin` (the iOS root) and `vendor_boot` after a verified dump;
+`xbl`, `abl`, `tz`, `hyp`, `modem*`, `persist`, `uefi*`, `vbmeta` and `dtbo`
+are never written.

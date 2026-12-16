@@ -10,9 +10,9 @@ learn; the work list, the hardware delta and the partition rules are in
 `docs/MONDIAN_PORT.md`. The upstream `sweet` port is the reference
 implementation and is not re-described here: `xnu/patches/` is its record.
 
-## State (2026-12-10)
+## State (2026-12-16)
 
-- **Boot chain.** ABL → `fastboot boot` (or the `boot_b` image) → shim → XNU.
+- **Boot chain.** ABL → `fastboot boot` (or the `boot_a` image) → shim → XNU.
   The shim reads the live device tree, unpacks the LZ4 payload and jumps. The
   console draws into the splash framebuffer the ABL leaves at **0xB8000000**
   (1440x3200, stride 5760). Build with `SMALL_SHIM=1`; why is in the shim trap.
@@ -22,19 +22,19 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   From iOS the ring's `reboot` writes the BCB with raw blocks, then the PMK8350
   restart reason on its own thread, then PSCI; `hardreset` is that minus the
   HFS sync. ABL reads the reason, so a BCB alone boots the active slot, and a
-  reset whose reason write stalls lands on `boot_b`. Both mappings that write
+  reset whose reason write stalls may land on the other slot. Both mappings that write
   needs -- IMEM and PMIC SDAM -- are taken at boot (`0466`, `0468`); doing
   either inside the reset deadlocked behind a wedged driver.
 
   **`boot` can be refused while `Sending … OKAY` prints:** require `Booting … OKAY` and no `FAILED`; `tools/wsl/flash-image.sh` checks the slot first.
 - **Kernel.** Reaches `bsd_init` through `arm_init`, VM init, IOKit, scheduler and AMFI; GIC/vtimer fixes (`0116`, `0173`) are in the traps.
 - **UFS, end to end.** Host clocked, NOP/QUERY answered, the LU woken, the GPT
-  parsed, `userdata` located, HFS+ root mounted and `launchd` exec'd. `0398`
-  grows the 16 GiB volume to `userdata` (223.6 GiB here); the 4 MiB ring at the
-  end of the partition stays outside it. The root partition is a boot argument
-  (`ufsroot=`, `0059`); the dual-boot layout puts iOS on a `darwin` partition
-  and Android on `userdata`, with the ring and the touch blob following the
-  root (`docs/MONDIAN_PORT.md`, "Dual boot").
+  parsed, `darwin` located, HFS+ root mounted and `launchd` exec'd. `0398`
+  grows the 16 GiB volume to the root partition (`darwin`, 65536 MiB in the
+  dual-boot layout); the 4 MiB ring at the end of the partition stays outside
+  it. The root partition is a boot argument (`ufsroot=`, `0059`); the dual-boot
+  layout puts iOS on `darwin` and Android on `userdata`, with the ring and the
+  touch blob following the root (`docs/MONDIAN_PORT.md`, "Dual boot").
 - **USB, both directions.** `usb=1` probes the DWC3 the ABL leaves powered;
   `usb=2` runs the gadget: an ECM device at 192.168.7.2, control on udp/5141.
   `tools/usb-ring.py` dumps the ring, photographs the panel, injects input and
@@ -83,12 +83,28 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   `/var/db/timezone/localtime` and resets `NSTimeZone`.
 - **iOS userland.** `0089` handles root-auth ENOTTY; launchd reaches 150
   processes and `0112` injects the UI dylib per daemon. `0090` adds WRITE(10);
-  `DKIOCISWRITABLE` must agree or HFS disables writes. Settings, Messages,
-  Photos and Safari launch; the VADC battery level works (`docs/MONDIAN_POWER.md`).
+  `DKIOCISWRITABLE` must agree or HFS disables writes. Settings, Messages and
+  Safari launch; the VADC battery level works (`docs/MONDIAN_POWER.md`).
+  All 32 stock apps are installed and staged bundles are empty (measured
+  2026-12-16): the install chain is `0628` (AKS returns the `ss` flags), `0629`
+  (the hook in `MobileInstallationHelperService`), the hook's HFS+ recursive
+  copy, staged-tree chown and `installApplication` returning the LSRecord
+  promise, and `0630` (`wfile` paths with spaces). Calculator launches; the
+  app bundle is under `/private/var/containers/Bundle/Application/...`
+  (`docs/UI_PERFORMANCE.md`). Photos still aborts: `assetsd` dies with
+  `CPSharedResourcesDirectory` returning NULL for uid 501 and later runs out of
+  descriptors (`EMFILE`); no `opendirectoryd` ships in the 20H392 IPSW.
 - **Display and UI.** The home screen and Settings draw on the 1440x3200 canvas
-  (120 Hz); CoreAnimation composites through Mesa/freedreno FD725 on the Adreno
-  730 (home 81-87 fps, scroll 113-118) in place (`docs/UI_PERFORMANCE.md`).
-- **Video.** `0420` loads `vpu20_4v.mbn` through PAS 9 and accepts the iris2 data path: properties on their ports, BIN/LINE/COMV/NON_COMV before `START(1)`, DPB/raw after `START(2)` (both `flags=0x1`); firmware 2.4 marks `COMV_BUFFER_COUNT`, `OPB_ENABLE` and `PARTIAL_DATA` unsupported (info only). A 128x128 HEVC Main sample parses and answers `SETTINGS_CHANGE`; V19 (whole-batch `wait_session`) still returns raw 0 with `LAST`/`data=0`, and the raw port's `SETTINGS_CHANGE` arrives after the frame, so output reconfig is next.
+  (120 Hz). The default window server is the GLES injector
+  (`mondrian_gpu_hook=1`), measured at 92-119 fps on page swipes and 101-112 on
+  Settings scrolls, against about 53 fps for the Metal product
+  (`docs/UI_PERFORMANCE.md`). The panel is a single buffer copied by the CPU;
+  the corruption seen while animating (black band and streaks) is not yet
+  attributed: two captures of a static corrupt screen are byte-identical, so
+  the race against scanout is a hypothesis, not a measured cause. `skip-dealloc`
+  avoids the AegirPoster NanoUniverse SIGTRAP; the poster's command buffer is
+  still nil (`cb=0`) and the quad view paused (`docs/MONDIAN_GPU.md`).
+- **Video.** `0420` loads `vpu20_4v.mbn` through PAS 9 and accepts the iris2 data path: properties on their ports, BIN/LINE/COMV/NON_COMV before `START(1)`, DPB/raw after `START(2)` (both `flags=0x1`); firmware 2.4 marks `COMV_BUFFER_COUNT`, `OPB_ENABLE` and `PARTIAL_DATA` unsupported (info only). The 128x128 HEVC Main sample parses and answers `SETTINGS_CHANGE`, but every raw buffer comes back empty (`data=0`) after the mapping, re-queue, colour-format, sample and stride probes, all measured negative (`docs/MONDIAN_VIDEO.md`); the next hypothesis is the mainline/zizhan `RESUME` on both ports.
 - **Audio: the DSP path plays, and the CPU path is the fallback (2026-12-04).**
   With the phone's own `adsp.mbn` the ADSP authenticates, PAS1 answers `rc=0`
   and the APM/GLINK stack is up. `adspkeepgraph=1` starts the `0x0700100E` TDM
@@ -115,73 +131,78 @@ implementation and is not re-described here: `xnu/patches/` is its record.
   slot is flashed (`tools/wsl/to-fastboot.sh` + `fastboot flash boot_a`).
 
 Current blockers, in order:
-1. **Wi-Fi: ath11k runs to stage 4, scans, authenticates and associates;
-   the WPA2 supplicant and `en0` are next.** W1 reaches Gen2 x1 and QCA6490
-   ID; W2 programs bank 74/SID `0x1c01`; W3 assigns BAR0 and proves bus
-   master; W4/W5 read MHI and BHI 1.2. On top of that the real module loads
-   `amss20.bin`, completes QMI/`FW_INIT_DONE`/`core_start`, scans (32 BSS
-   measured) and, driven by the board's own control client, authenticates
-   and associates to a WPA2 AP (`RX AssocResp status=0 aid=6`, EAPOL msg1
-   captured; measured 2026-12-13, `docs/MONDIAN_WIRELESS.md`). The board
-   WPA2 supplicant completes the handshake with the real PSK (msg3 MIC
-   verified, keys installed, board DHCP client leases an address on
-   `en0`, gateway ARP reply received, data frames flowing; measured
-   2026-12-14, `docs/MONDIAN_WIRELESS.md`). The system DHCP lease works
-   too (IO80211 registry published at connect time, system DORA
-   observed; measured 2026-12-14). A no-reboot soak held the link about
-   35 minutes with traffic both ways and no panic, then the firmware
-   crashed (`MHI_CB_EE_RDDM`). The crash recovery completes on the
-   dispatcher now (fixups in `tools/wifi/fix-restart-work.py` plus a
-   free-list DMA arena: two crashes in one boot recovered with the
-   link up in every sampled diag and frames growing across both, no
-   reboot; measured 2026-12-15, `docs/MONDIAN_WIRELESS.md`). Open: the
-   crash trigger itself, the intermittent worker wedge (now watched by
-   a heartbeat watchdog that dumps the running-work stack),
-   the iOS `wifid` surface, and camera remains absent.
-2. **Audio output works for media; system sounds are the open half.** A
-   patched root (the kind-1 dsc patch in the image, the HAL as its own
-   `MondrianAudio.driver` and `adsp.mbn`) plays a WAV through the aggregate:
-   `start -> 0`, 369465 frames with peak 22297, `audio node: PCM ... peak
-   32768` and both AW88261 at `0x0311` (measured 2026-12-10,
-   `docs/MONDIAN_AUDIO.md`). VirtualAudio + the kind-1 patch crashes
-   `mediaserverd` in `GetNumberDevices`, and the aggregate's own
-   `HALS_MetaManager` is keyless (two `CoreFoundation+0x7ab64` crashes per
-   boot), so the system-sound route needs the bundle-id patch covering both,
-   not the kind-1 one.
-3. **Metal works for the compositor; the WebKit client is open.**
-   CoreAnimation composes through metal2vulkan/Turnip in backboardd with 0
-   aborts and AegirPoster draws; the home's 54 fps is CA's 3.6 full-panel passes
-   (`docs/UI_PERFORMANCE.md`). Safari's page surface is the open client; the
-   Gestalt hook is a closed path (`docs/REFERENCE_FINDINGS.md`).
-4. **Haptics: kernel half is whole; the ButtonResolver route is open.**
-   `/dev/mondrian-haptic` coalesces HAL frames into a PM8350B buzz, and the VAD
-   now publishes `VirtualAudioDevice_Actuator` while the HAL's `Actuator` is in
-   the device list (2026-12-10). The missing piece is the D22/ButtonResolver
-   tuning route, not another kernel probe (`docs/MONDIAN_POWER.md`).
+
+1. **Audio: the default line is silent, system sounds never start I/O and
+   `mediaserverd` crashes twice per boot.** The speaker path is proven: with
+   `adspkeepgraph=1` the DSP graph plays, and the CPU path with
+   `mondrianaudioprobe=2` plays a WAV through the aggregate (369465 frames,
+   both AW88261 at `0x0311`, user-confirmed audible; `docs/MONDIAN_AUDIO.md`).
+   The board cmdline runs the CPU path (`adspsoft`) without
+   `mondrianaudioprobe=2`, so a default boot never maps the pads and is silent
+   (`docs/MONDIAN_AUDIO.md`, "Two audio paths"). With the aggregate held,
+   `AudioServicesPlaySystemSound(1104)` still produces no `start io`, and the
+   aggregate's `HALS_MetaManager` inserts a NULL key (two
+   `CoreFoundation+0x7ab64` crashes per boot). The next route is the kernel's
+   IOAudio2 devices (`Speaker`, `Hawking`, `Actuator`, `Codec`) with Apple's
+   VirtualAudio live, as `ios-redfin` does, plus the LPASS SWR master for the
+   microphone and the haptics DAC (`docs/REFERENCE_FINDINGS.md`).
+2. **Wi-Fi: the board path works; the system surface is open.** `en0` is up
+   with the board supplicant (WPA2-PSK, msg3 MIC verified, system DHCP and data
+   frames both ways; measured 2026-12-14, `docs/MONDIAN_WIRELESS.md`). A
+   no-reboot soak held the link about 39 minutes on 2026-12-15 with one
+   firmware crash (`MHI_CB_EE_RDDM`) recovered without a reboot (donor fixups in
+   `tools/wifi/fix-restart-work.py` plus a free-list DMA arena). Open: no ICMP
+   or TCP round trip is demonstrated (only L2 frames and gateway ARP; about
+   1290 `msdu_done` drops in two minutes); the GTK rekey reply in stage 9 sends
+   a pairwise msg2 and never unwraps the group key (read from `0615`; never
+   observed live); the firmware crash cause; the occasional worker wedge (a
+   heartbeat watchdog dumps its stack); the iOS `wifid` surface (Settings shows
+   Wi-Fi Off); radio toggle; and sleep/wake, which needs a suspend path.
+3. **UI: 120 Hz and the display corruption are unresolved.** The GLES window
+   server reaches 92-119 fps on swipes and 101-112 on Settings scrolls at
+   thermal level 0-1; at 72 C the governor's row-0 cap drops it to 10-11 fps
+   (`docs/UI_PERFORMANCE.md`). The black band and streaks that follow both
+   renderers are not yet attributed: two captures of the static corrupt screen
+   are byte-identical, which points at the source IOSurface or its CPU
+   coherence rather than a race with scanout. Wallpaper posters get a Metal
+   device but `NUNIQuad renderWithCommandBuffer:` sees `cb=0` and
+   `setPaused:YES`; Safari's content stays black with `w30r` surfaces; the app
+   switcher's cards are black; Photos aborts because `assetsd` dies in
+   `CPSharedResourcesDirectory` (NULL path for uid 501) and then hits EMFILE
+   (`docs/MONDIAN_PORT.md` section 7).
+4. **Haptics: the LRA is silent because the PM8350B is in SoundWire mode.**
+   `HAP_CFG_SWR_ACCESS` (`0x4e`) reads `0xe0`; every SPMI play, including the
+   exact LineageOS replay, is silent to the hand (`docs/MONDIAN_POWER.md`).
+   `0x4e=0x00` with `SWR_IGNORE` (`0x4b` bit 4) still does not move it. The
+   working path is the LPASS SWR master's haptics stream (`CODEC_DMA-RX-6`
+   into the SWR DAC), which follows the audio sound-card work.
 5. **Brightness: the manual slider works; auto-brightness is open.** `0530`'s
    `AppleARMBacklight` is driven by CoreBrightness into DCS `0x51` (measured
-   2026-12-02); auto-brightness needs the SSC/SLPI ALS, not an I2C driver
+   2026-12-02); auto-brightness needs the SLPI/SSC ALS, not an I2C driver
    (`docs/MONDIAN_POWER.md`).
-6. **Stability: the UI holds; the audio aggregate adds two mediaserverd
-   crashes.** A boot with the file player reads `MONDRIAN PROC: ... crash 3`
-   (driverkitd plus the aggregate's keyless `HALS_MetaManager`,
-   `CoreFoundation+0x7ab64`); SpringBoard and backboardd stay up. `bluetoothd`
-   still dies twice per boot with `sig 6` after HCI traffic; large `wfile`
-   uploads can still hurt HFS (`docs/MONDIAN_GPU.md`).
-7. **Camera: the sensor's bus is dead in this port and the wall is electrical.**
-   CAMCC answers with its window fixed, `titan_top_gdsc` is on, MCLK2's root and
-   branch run (`cmd 0x2`, `en 0x1`, TCXO/1 = 19.2 MHz, checked against
-   `camcc-sm8450.c`), the MCLK pad is muxed (pad 102 `cfg 0x214`, function 5) and
-   the wide sensor's three rails are enabled (TLMM 2/70/97 all read `inout 0x3`),
-   plus `pm8350_s12` voted at 1255 mV with voltage+enable+mode. Every CCI pair
-   (`110/111`, `112/113`, `114/115`) reads `sda 0 scl 0` idle with the vendor's
-   own `bias-pull-up`, while pad 126 reads 1 the same way, so the pull-up works
-   and something clamps the bus. Voting `pm8350c_l12`, `pm8350c_l2`,
-   `pm8350c_s1`, `pm8350_s10` at 1.8 V and holding the rails low/high with 100 ms
-   settles changes nothing (`0608`), and the address (`0x10`, id `0x5664`) is the
-   one Android probes (`docs/ANDROID_CAPTURE.md`). The remaining suspects are
-   hardware: the module's I/O rail or a level shifter between the SoC and the
-   module, which needs a meter on the board.
+6. **Stability: the UI holds; recurring crashes remain.** A boot reads
+   `mediaserverd` twice (aggregate keyless `HALS_MetaManager`), `bluetoothd`
+   twice (`sig 6` after HCI traffic, with no A2DP route) and `driverkitd` three
+   times. SpringBoard, backboardd and the 32 installed apps stay up.
+7. **Camera: the sensor bus is dead and the next step is electrical.** CAMCC
+   answers with its window fixed, `titan_top_gdsc` is on, MCLK2 runs, the MCLK
+   pad is muxed and the wide sensor's rails are enabled; every CCI pair reads
+   `sda 0 scl 0` idle with the vendor's own pull-up while pad 126 reads 1.
+   Several PMIC rail votes did not change it, and the address (`0x10`, id
+   `0x5664`) is the one Android probes (`docs/ANDROID_CAPTURE.md`). One
+   software vote has not been tried: `pm8350c_bob` (named as an AVDD/IOVDD
+   source in `docs/MONDIAN_REFERENCE.md`). If that still leaves the bus at 0,
+   the remaining suspect is the module I/O rail or a level shifter, which needs
+   a meter on the board.
+8. **No suspend, sensors or charging yet.** The GPU stays powered for the whole
+   boot; there is no sleep driver, so Wi-Fi sleep retention cannot be tested.
+   ALS, IMU, proximity and compass sit behind SLPI/SSC; the SLPI has not been
+   started. Battery level is a VADC voltage estimate; charging and fuel-gauge
+   data need PMIC GLINK, where BATTMGR notifications arrive but requests get no
+   reply (`docs/MONDIAN_POWER.md`).
+9. **Video is blocked on the HFI reconfiguration.** See `docs/MONDIAN_VIDEO.md`:
+   all short leads are measured negative; the next hypothesis is `RESUME` on
+   both ports after `SETTINGS_CHANGE`.
 
 ## Building and booting
 
@@ -211,8 +232,9 @@ a build made with Xcode 15 (`docs/MONDIAN_GPU.md`).
 
 **Image and deploy.** `tools/phone-boot.sh` builds if needed and boots
 volatile; `tools/phone-deploy.sh` (push/install/backup/reboot) is the adb path
-and refuses `boot_a` unless `BOOT_A=1`; `tools/qemu-ios.py` boots the same
-payload (`docs/QEMU_TESTING.md`).
+and refuses to write `boot_b` (Android's kernel); the flashing tools default to
+`boot_a` (`R10`); `tools/qemu-ios.py` boots the same payload
+(`docs/QEMU_TESTING.md`).
 
 **Reading a boot.** `0096` tees kernel and `/dev/console` output into a 4 MiB
 ring that `0174` arms before `vfs_mountroot`, and the same ring is the last 4 MiB
@@ -240,19 +262,23 @@ a meter, and each has a yes/no answer.
 
 1. **Speaker**: resolved 2026-12-12 — the tone and a single 60 ms bridge click are
    audible (user-confirmed) once the soft TDM runs a 128-bit frame (`0610`,
-   `0611`). What is left is app sound through CoreAudio, not the hardware path.
-2. **LRA**: boot with `mondrianhaptic=1` (the DSP+haptic image,
-   `tools/wsl/audio-image.sh` plus the token) and either touch the screen
-   normally or arm the self-test (`wfile /private/var/vm/mondrian-hapself` then
-   `respring`). The ring already shows `actuator 96 frames -> 2 ms amp 0x3f,
-   click`; answer: does the motor move?
-3. **Camera I/O rail**: probe with the battery connected and the boot at the
-   point where the driver has enabled the rails (the wide module's LDOs are
-   TLMM 2/70/97): the module's DVDD (1.1 V), AVDD (2.8 V) and DOVDD (1.86 V) at
-   the camera connector, the CCI lines (TLMM 112/113) idle high or low, and
-   whether a level shifter sits between the SoC and the module. The software side
-   already votes every rail and reads the pad levels (`docs/ANDROID_CAPTURE.md`),
-   so a reading of these points is what decides the next code change.
+   `0611`). What is left is the default boot line (it needs
+   `mondrianaudioprobe=2` or the DSP graph), system sounds and listening to a
+   real app.
+2. **LRA**: answered no on 2026-12-12 — every SPMI/PATTERN/direct play is
+   silent to the hand because the PM8350B takes its pattern from SoundWire.
+   After the LPASS SWR haptics stream lands, repeat the self-test
+   (`/private/var/vm/mondrian-hapself`, then `respring`) and answer whether the
+   motor moves.
+3. **Camera I/O rail**: first let the software vote `pm8350c_bob`, which has
+   never been enabled. If the CCI bus still reads `sda 0 scl 0`, probe with the
+   battery connected and the boot at the point where the driver has enabled the
+   rails (the wide module's LDOs are TLMM 2/70/97): the module's DVDD (1.1 V),
+   AVDD (2.8 V) and DOVDD (1.86 V) at the camera connector, the CCI lines
+   (TLMM 112/113) idle high or low, and whether a level shifter sits between the
+   SoC and the module. The software side already votes the other rails and reads
+   the pad levels (`docs/ANDROID_CAPTURE.md`), so a reading of these points is
+   what decides the next code change.
 
 ## Measured hardware facts
 From the live device tree (and from the shim's own dump):
@@ -275,9 +301,14 @@ From the live device tree (and from the shim's own dump):
 
 Partition geometry (from `fastboot getvar`): `boot` 192 MiB, `vendor_boot`
 96 MiB, `recovery` 100 MiB, `misc` 4 MiB (holds the A/B BCB), `vbmeta`
-0x20000, `dtbo` 0x1800000, `userdata` on LUN 0 starting at block `0x2f8a00`;
-the temporary Android split used for the 2026-10-28 capture is gone, `userdata`
-is a single partition and no dual boot is planned. This device has **no `init_boot`**.
+0x20000, `dtbo` 0x1800000. Since 2026-12-10 the phone is dual-boot:
+`userdata` was shrunk to 163433 MiB and a `darwin` partition of 65536 MiB was
+added at the end of LUN 0 (GPT entry 37, backup GPT at LBA 61731835). iOS is
+`darwin` plus the shim in **`boot_a`**; Android is slot B (`boot_b`,
+`vendor_boot_b`, `dtbo_b`, `vbmeta_b`, `super`'s `_b` partitions and `userdata`).
+`fastboot --set-active=a` boots iOS and `--set-active=b` boots Android.
+Writing the shim to `boot_b` deletes Android's kernel. This device has
+**no `init_boot`**.
 
 ## Traps already paid for
 

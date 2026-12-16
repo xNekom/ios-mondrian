@@ -206,7 +206,7 @@ shows whatever surface a swap names (by copying its layers into the panel's memo
   `osmesa_surface_resource` -> the Darwin libdrm shim -> **request `0x7e`** on `MondrianGPU`, which
   answers with a GEM handle, an IOVA and the surface's size/offset/row-bytes. The kernel side is in
   `0182`; the Mesa hooks and the `glEGLImageTargetTexture2DOES` call are in this tree. They have
-  not been built or run on the phone yet.
+  since run on the phone as the default window server (`docs/UI_PERFORMANCE.md`).
 - **Copy** (`surface_to_texture()` / `target_to_surface()`), kept as a bisect knob only: the
   surface is uploaded with `glTexImage2D`/`glTexSubImage2D` and the frame is read back with
   `glReadPixels` at `glFlush`/`glFinish`. Correct pixels, 5.7 s a frame at 1440x3200;
@@ -320,19 +320,14 @@ One pair the tool does not derive: `MONDIAN_CA_CONTEXT_STATE` / `MONDIAN_CA_FUNC
 GLESContext keeps the function it is drawing with. They match the a6xx port; `CoreAnimation's GL
 renderer has no function N` with N >= 90 on the console means this pair is wrong for the build.
 
-## What is untested
+## Superseded notes
 
-- The dylibs run on the phone (`MONDRIAN GL:`/`MONDRIAN DRM:` in the ring) and the no-copy
-  surface path is measured: `1 drawn in place, 0 pictures copied out`, a 39 µs copy, 9 ms a frame.
-  CoreAnimation already chooses GLES.
-- The 30 table offsets in `eagl_slots.txt`: every other call CoreAnimation makes is "CALLED AND NOT
-  THERE" until step 3 above fills the list in, so a first boot with it as it is draws nothing.
-- Pacing. `frame_end()` waits for the frame because nothing else does: the display driver does not
-  wait for the submission that named the surface, so a `glFinish()` per frame serialises the CPU
-  behind the GPU and the display swaps at most 20 times a second (`glwait=` in `tools/gpu/eagl.c`;
-  `docs/MONDIAN_GPU.md`). A fence the compositor can wait on at present time is not written yet.
-- The texture uploads fail (`glDrawElements: 0x502`, `glTexImage2D: 0x505`), which is why the
-  wallpaper and some text are white blocks.
+The earlier "untested" list (table slots, no-copy surface path, pacing, texture
+uploads) is superseded by the measurements in `docs/UI_PERFORMANCE.md`: the
+GLES injector is the default window server since 2026-12-11 (92-119 fps page
+swipes, 101-112 Settings scrolls), `eagl.c` carries the slot table and the
+`glflushdraws`/`glwait` work, and the open renderer-independent problems are
+the panel buffer's source coherence and Safari's 10-bit tiles.
 
 ## First pixels, in order
 

@@ -180,8 +180,9 @@ the deployment boot even though the HAL writes 96,000 frames into the node.
 lost (measured 2026-12-11: with the token last the kernel never saw it and the
 soft TDM stayed down). It fits by dropping `keepsyms=1` and `glblob=1`: the
 line is 574 bytes and the 25-byte stamp lands at 599 against the 607-byte
-ceiling. **A command-line change needs `fastboot flash boot_b
-shim/out/shim-boot.img`**: `fastboot boot` on this ABL resets into the active
+ceiling. **A command-line change needs `fastboot flash boot_a
+shim/out/shim-boot.img`** (the iOS slot; `boot_b` is Android's kernel):
+`fastboot boot` on this ABL resets into the active
 slot, so a RAM boot looks like it worked while the phone ran the previously
 flashed payload and the new token never reached the kernel. The DSP path
 (`adspkeepgraph=1`) must **not** carry
@@ -390,7 +391,9 @@ The ring answers `MONDRIAN AGG: wav <rate> Hz <ch> ch 16 bit, <n> frames ->
 `0563` amp restart and `audio node: PCM ... peak`. A 44.1 kHz file handed over
 unchanged plays 8.8 % fast.
 The `AudioServicesPlaySystemSound` probe from `mondrian-audio-play sysonly`
-produces no frames in a spawned process (no session), but a real UI sound does.
+produces no frames in a spawned process (no session). Later controlled probes
+on 2026-12-12 (system sound 1104 and real key taps) also produced no
+`start io`, so system sounds are not routed yet (see the top of this file).
 While no client writes, the keep-graph loop still re-queues the eight periods
 every ~80 ms (the GLINK load noted above) and the idle thread powers the pair
 down, so it is quiet but not idle.
@@ -1120,7 +1123,7 @@ stays enabled: the graphs close, and tearing it down while the DSP might
 still hold a reference would turn a clean test into a fault.
 
 A buffer in an SMEM item remains unusable: with the PCM item added the RAM
-boot never answered (12 attempts fell back to `boot_b`) while the same image
+boot never answered (12 attempts fell back to the active slot) while the same image
 with `mondrianadsp=0` booted, so the DSP's audio DMA does not take the SMEM
 path the GLINK FIFOs use.
 
@@ -1212,7 +1215,7 @@ what the phone's amplifier actually runs.
   `DATA_CMD_WR_SH_MEM_EP_DATA_BUFFER_V2` field for field.
 - **The PCM buffer cannot be an SMEM item.** SMEM is low and contiguous, but a
   PCM item there makes the RAM boot die before USB answers: 12 attempts fell
-  back to `boot_b`, while the same image with `mondrianadsp=0` reached
+  back to the active slot, while the same image with `mondrianadsp=0` reached
   SpringBoard. The DSP's audio DMA does not take the SMEM path the GLINK FIFOs
   use. The earlier "no free DRAM below 4 GiB" reading came from
   `kmem_alloc_contig(max_pnum=0x3ffff)`, which searches below 1 GiB; this SoC's
@@ -1337,7 +1340,10 @@ and `VirtualAudioDevice_Actuator`, three VAD aggregates and `Null_Device` - and
 The same root with the VAD parked runs the 28-byte list and the DSP graph with
 no audio crash. The kind-1 patch is the **media/aggregate** path; the
 system-sound VAD path needs the bundle-id patch instead
-(`docs/REFERENCE_FINDINGS.md`), not both.
+(`docs/REFERENCE_FINDINGS.md`), not both. Installing a HAL as its own
+`.driver` with a valid bundle id (below) is what later made VirtualAudio live
+co-exist; the aggregate's own meta-manager still needs the second insert
+patched or a kernel IOAudio2 path (`ios-redfin`).
 
 **Applied 2026-12-10: the two words stop the crash on this root.** The
 address the replacement reaches was derived here, not taken from another build:

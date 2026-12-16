@@ -26,20 +26,21 @@ fastboot --set-active=<current-slot>  # clears the mark
 kernel that crashes, and the ring answering with the previous kernel's banner
 "confirms" the wrong diagnosis.
 
-On Windows the value arrives with a CR (`b\r`), and `--set-active=b\r` is
-rejected with `Slot b does not exist` while the mark survives: every RAM boot
+On Windows the value arrives with a CR (`a\r`), and `--set-active=a\r` is
+rejected with `Slot a does not exist` while the mark survives: every RAM boot
 then dies the same way. Strip it (`| tr -d '\r'`) and check the command's exit
 status instead of writing its output to a log nobody reads.
 
 A RAM boot after an XNU run can also die at the shim handoff and fall back to
-`boot_b`. Measured 2026-11-19: two attempts died, the third in the same session
-booted the image, so retry (`ATTEMPTS=N`, which `cycle.sh` does) instead of
-waiting for a power cycle that nobody is there to perform.
+the active slot (`boot_a`). Measured 2026-11-19: two attempts died, the third
+in the same session booted the image, so retry (`ATTEMPTS=N`, which `cycle.sh`
+does) instead of waiting for a power cycle that nobody is there to perform.
 
-The retry has one trap of its own: `boot_b` **leaves fastboot**, so the next
-attempt's `fastboot getvar` blocks for ever on `< waiting for any device >` and
-the run looks like a boot that hung instead of a device that is simply not in
-the bootloader any more. `cycle.sh` checks `fastboot devices` before each
+The retry has one trap of its own: the Android slot (`boot_b`) **leaves
+fastboot**, so the next attempt's `fastboot getvar` blocks for ever on
+`< waiting for any device >` and the run looks like a boot that hung instead
+of a device that is simply not in the bootloader any more. `cycle.sh` checks
+`fastboot devices` before each
 attempt and asks the running kernel for fastboot again when it is gone; time
 bound the `getvar` and `--set-active` too.
 
@@ -54,12 +55,12 @@ power + volume down) and check nothing is left holding a pipe while you wait.
 
 ## Driving the UI with taps
 
-`mondrianfb_blank=30` switches the panel off when nothing has been presented for
-30 s, and **the first touch only wakes it**: that touch does not reach the app.
-A tap that "does nothing" is usually this, not a wrong coordinate (measured
-2026-11-19: the same dock tap opened Safari on one attempt and was swallowed on
-the next). Send a throwaway tap at a harmless point, wait two seconds, then the
-real one. `key 3` (home) puts the phone on a known screen between attempts;
+The board ships `mondrianfb_blank=0`: the driver's idle blank froze
+CoreAnimation because iOS never saw the display sleep (measured 2026-12-05), so
+only the power key blanks the panel (`0302`, `0617`). When the panel has been
+blanked, the first touch only wakes it and does not reach the app. Send a
+throwaway tap at a harmless point, wait two seconds, then the real one. `key 3`
+(home) puts the phone on a known screen between attempts;
 `respring` is not a reload path (it leaves the panel black and needs a reboot,
 measured 2026-11-23), and a `screen` capture costs about a minute when you need
 to be sure.
@@ -70,9 +71,10 @@ across experiments and upload it once per boot rather than once per test.
 
 ## Prove the kernel before trusting any answer
 
-A RAM boot that dies falls back to `boot_b`, so "command not found" means "old
-kernel" as often as "bug". Compare the ring's `Darwin Kernel Version` line with
-the kernel on disk before reading anything else the ring says.
+A RAM boot that dies falls back to the active slot, so "command not found"
+means "old kernel" as often as "bug". Compare the ring's `Darwin Kernel
+Version` line with the kernel on disk before reading anything else the ring
+says.
 
 The fallback image is whatever was flashed last, which can predate the kernel in
 the tree by days, and the `wfile` limit belongs to the running kernel, not to the
@@ -80,8 +82,8 @@ host tool. Measured 2026-11-24: after a fallback to the 17 November image, the
 same `wfile` that had carried 14.8 MB reported `wfile needs a length up to
 1048576` and left a truncated `libOSMesa` on the root; the ring answered and the
 probe boot looked healthy. A deploy checks the banner first, and the durable fix
-is `tools/wsl/flash-image.sh --no-build`, which writes `boot_<slot>` so the
-fallback is the current image.
+is `tools/wsl/flash-image.sh --no-build`, which writes `boot_a` (the iOS slot)
+so the fallback is the current image. It refuses any other slot.
 
 A `grep -c "MONDRIAN HAP" kernel` written inline in PowerShell comes back 0
 because the quotes never reach grep. Put the check in a script file.
@@ -113,8 +115,9 @@ why it failed.
 ## Deploy from Windows
 
 `git push` inside WSL stops at `could not read Username for
-'https://github.com'` (no credential helper). Push from PowerShell; CI only
-sees what is in `origin/mondrian`, so push before dispatching a run.
+'https://github.com'` (no credential helper). Push from PowerShell. The hosted
+CI has been cancelled at dispatch since 2026-11-17, so build locally with
+`tools/wsl/build-kernel.sh` instead of waiting for a run.
 
 `tools/flash-root.sh` still asks before every write, and every destructive step
 waits for the user. Fastboot access is the real disaster baseline: a reachable

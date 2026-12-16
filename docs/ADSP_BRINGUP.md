@@ -1,11 +1,13 @@
 # ADSP bring-up: PAS on this phone
 
-The audio DSP is the one block this port cannot start. Every iOS boot fails
-`PAS_AUTH_AND_RESET` (PAS id 1), and nothing above the DSP can run without it;
-the graph, the amplifiers and the PCM path were proven on the speaker on
-2026-11-27 (`docs/MONDIAN_AUDIO.md`). This file is the home for the PAS half:
-the PIL proxy that answers the call, the shared-memory bridge ABI and its
-refusals, the rows that were measured, the ADSP node and the PAS traps.
+The ADSP starts on this port: with the phone's own `adsp.mbn`, PAS1 answers
+`rc=0`, the ADSP reports READY | HANDOVER, GLINK and APM are up, and the
+AudioReach TDM graph plays through the AW88261 pair (`docs/MONDIAN_AUDIO.md`;
+measured 2026-12-03, graph from the flashed slot 2026-12-12). Earlier sections
+of this file record the refusals met before that and the PAS traps that still
+apply. This file is the home for the PAS half: the PIL proxy that answers the
+call, the shared-memory bridge ABI and its refusals, the rows that were
+measured, the ADSP node and the PAS traps.
 
 The secure world itself - the images, the hypervisor's trap rule, the status
 families and the method for reading them - is in `docs/SECURE_WORLD.md`. The
@@ -187,9 +189,9 @@ the segment copies, `auth_and_reset` with arginfo 1 and `(pas, 0, 0)`, and
 GLINK only afterwards. The call shape, the bridge being absent, the metadata
 placement and the ordering are therefore all already matched, which leaves the
 platform's own firmware - the ABL, the DEVCFG table and the TZ build of this
-phone - as the difference between the two SM8475 boards. That is not something
-the AP can change (the low-level partitions are out of bounds), so treat the
-DSP as unavailable on this unit until a donor appears on this phone's firmware.
+phone - as the difference between the two SM8475 boards. That conclusion was
+superseded on 2026-12-03: with the phone's own `adsp.mbn` on the default path
+PAS1 authenticates (`rc=0`) and GLINK/APM come up (`docs/MONDIAN_AUDIO.md`).
 
 One difference is **not** worth a build: marble's SCM wrapper resumes
 `QCOM_SCM_INTERRUPTED` with the session in `x6` and retries `V2_EBUSY`, and so

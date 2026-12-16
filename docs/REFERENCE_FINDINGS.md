@@ -90,11 +90,15 @@ is `research/donors/hakios-xnu/graphics/arcturus` (ignored).
 
 ## Video / HEVC — `DenialOfGravity/ios-redfin`
 
-Hardware video decode/encode is listed as not working on an otherwise mature
-iOS 16 port. `ios-redfin`'s `phone/video/venus_core.c` + `vtvenc.c` + `venusd.c`
-are the native a6xx path and the donor to copy before writing power or HFI code.
-Expect a long bring-up; no reference port has VideoToolbox HEVC working on
-iOS 16 with an Adreno.
+`ios-redfin` now reports hardware video working: its `phone/video/venus_core.c`,
+`sweet_venus.c`, `vtvenc.c` and `venusd.c` decode HEVC Main10 bit-exact against
+Apple's software decoder at 74.6 fps on 1080p HDR10 (device log). Its Venus is
+the older HFI gen1 protocol; the buffer rules on a sequence change (hold output,
+flush, set format on the raw port, re-queue, `SESSION_CONTINUE`) are the
+reference. For our gen2 `SETTINGS_CHANGE`, mainline iris sends `HFI_CMD_RESUME`
+on both the bitstream and raw ports; `UniXNU-zizhan` `ZizhanVpuDecodePlan.h`
+has the same decode sequence on SM8475. Encoder support on our port remains
+unproven.
 
 ## Wi-Fi — `DenialOfGravity/ios-redfin`, `bangprovn/ios-fuxi`
 
@@ -399,7 +403,7 @@ are the concrete deltas:
 - **4 KiB pages are not excluded by the SoC.** The donor boots iOS 16.6.1 to
   SpringBoard at 4 KiB with `native-4k-*.patch`; our failure was deriving 4 KiB
   code-sign hashes from the 16 KiB cache, not a hardware limit.
-- IOSurface renaming is a dead end (patches `0622`/`0623` retired); the donor's
+- IOSurface renaming is a dead end (the donor's IOSurface-renaming patches were retired; our `0622`/`0623` are the unrelated touch `irqregs` command and hook bit); the donor's
   thermal status contradicts itself, so check a log before treating it as a
   result. Its sealed-root `bindfs` trap does not apply to our single HFS+
   volume, and its committed Bluetooth firmware blobs are not license-clean
@@ -407,3 +411,62 @@ are the concrete deltas:
 
 No adaptive text colour, text legibility fix, Safari rendering, HEIC wallpaper
 converter or HFS+ work exists there; do not look for a UI fix in this donor.
+
+## Donor findings checked 2026-12-16 (read-only)
+
+- **Audio (`ios-redfin`, `ios-apollo`).** `ios-redfin`'s kernel publishes five
+  `IOAudio2Device` services named Speaker, Hawking, Actuator, Codec and
+  Baseband Voice; Apple's VirtualAudio consumes them and redfin retired its HAL
+  plug-in. Hawking is a silent one-channel input VirtualAudio requires; Codec's
+  output element 3 mute is the receiver route. `ios-apollo` publishes the same
+  Speaker/Hawking/Actuator/Codec set from its MIT plug-in and boots with no
+  `mediaserverd` crash. A missing device or duplicate UID in the VAD lookup is
+  a hypothesis, not measured here. Our aggregate's keyless `HALS_MetaManager`
+  remains a separate insert (`0x1af7e492c`).
+- **Haptics (`qcom-hv-haptics.c`, `UniXNU-zizhan`).** Vendor source:
+  `HAP_CFG_SWR_ACCESS` (`0x4E`) bits 7:5 enable the SoundWire pattern path and
+  `swr_slave_reg_disable` clears them; a stuck SWR play sets `SWR_IGNORE`
+  (`0x4B` bit 4) and toggles `HAPTICS_EN` (`0x46` bit 7). Clearing `0x4E` and
+  setting `0x4B` bit 4 was already measured silent on our unit, and zizhan's
+  PM8350B sequence never writes `0x4E`/`0x4B` either. Our remaining path is the
+  LPASS SWR master's haptics DAC stream (`CODEC_DMA-RX-6`).
+- **Display zero-copy (`andyleenz/pixel3-ios`, `UniXNU-zizhan`, `marble`).**
+  The DPU can scan out backboardd's IOSurface directly: pixel3-ios `0145` and
+  `0157`-`0160` (flip returns after `CTL_FLUSH`, SwapWait answers pending,
+  IOSurface in-use, flip thread waits for the GPU fence); zizhan flips with
+  `SSPP_SRC0_ADDR` + `CTL_FLUSH` under TE autorefresh and no `CTL_START`;
+  marble reads the bootloader's pipe registers first and triple-buffers inside
+  the splash carve-out (18,782 latches, 0 timeouts). The buffers must be below
+  4 GiB and in the display SMMU's mapped range; restore the bootloader's display
+  registers before a warm reset.
+- **IOSurface coherence and WebKit (`ios-redfin`, `pixel3-ios`).** redfin's
+  `SweetSurfaceCoherence` waits for the GPU write and refreshes the CPU cache on
+  a read lock (`sweet_surf_coh=2`, 0/427 corrupted switcher blocks), fixes the
+  change counter on GPU writes, and serves 10-bit surfaces to WebKit as BGRA
+  (`sweetsurf10`). pixel3-ios sets `CAEnableDeepFramebuffer=NO` and resets the
+  MobileGestalt cache; iDroid documents 256-byte row alignment for linear tiles
+  and the WebKit GPU process's `hw.pagesize` denial. `w30r`/`b3a8` are the
+  extended-colour tiles behind our black page.
+- **Video (`UniXNU-zizhan`, mainline iris).** After `SETTINGS_CHANGE` the decode
+  plan releases internal buffers, sets raw-port NV12/stride/count properties,
+  queues DPB + linear buffers, starts the raw port and sends `RESUME` then
+  `DRAIN`; mainline iris sends `HFI_CMD_RESUME` on both ports. Not yet tried on
+  our firmware.
+- **Bluetooth (`aTechGeekDev/ios-apollo`, `UniXNU/QcaBluetooth`).** apollo's
+  device-logged daemon fixes: answer BlueTool `deepsleep` with 0, answer
+  `0x204a` and `0xfcxx` locally, publish `transport-speed` as 4-byte OSData,
+  fill the H4 table's empty `+0x60` slot, sync the paired-device plist every
+  10 s, and switch the UART before downloading (921600 for A2DP). QcaBluetooth
+  adds volatile root keys and IBS wake/sleep rules (some files GPL-2.0-only,
+  reimplement).
+- **Sleep and battery (`UniXNU-zizhan`, `ios-redfin`).** redfin's real suspend
+  modes and the fix for the IOPMrootDomain idle timer overflowing to 49.7 days;
+  zizhan's suspend-to-idle (CPUs 1-7 off, GIC wake masking, RPMh low votes
+  without zero) measured 952 mW on battery. zizhan's battery manager over PMIC
+  GLINK matches Android sysfs; charging stays with ADSP firmware. No donor has a
+  drain measurement with real suspend enabled.
+- **Photos and 120 Hz.** No public commit fixes `CPSharedResourcesDirectory`
+  NULL or assetsd EMFILE on this userland; two ports (houji, hakios-onyx) claim
+  re-enabling the `com.apple.assetsd` job fixed Photos. Tracker rows claiming
+  120 Hz are hosted or unverified; mix-fold-2 (same SM8475) reports 95.3 fps
+  synthetic scroll and explicitly not 120 Hz.

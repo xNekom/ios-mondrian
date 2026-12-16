@@ -33,21 +33,25 @@ Pro, SM8475) is the port being done here.
 | R07 | Every `.github/skills/*/SKILL.md` names its own directory |
 | R08 | Patch numbering, hunk headers and tool syntax (`tools/validate-repo.py`) |
 | R09 | The first-party tests under `tools/tests` pass |
+| R10 | No first-party tool writes or defaults to Android's `boot_b` |
 
 ## Safety: what can and cannot brick the phone
 
 This phone is a dedicated test unit: the high-level partitions may be erased
-and flashed freely, `userdata` (the iOS root) included and without a
-workstation backup, because a reachable fastboot restores the device.
+and flashed freely, the iOS root (`darwin`) included and without a workstation
+backup, because a reachable fastboot restores the device.
 
 - **Never written:** `xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `modem*`,
   `persist`, `uefi*`, `uefisecapp` and every other low-level image the stock
-  ROM ships. A cooked image there bricks the boot chain irreversibly.
-- **Writable:** `boot_<slot>` (the shim boots slot b; `boot_a` keeps the stock
-  Android escape hatch and the deploy tooling refuses it), `vendor_boot` (only
-  after a verified dump: the shim reads its live device tree), `init_boot` /
-  `recovery` if present, and `userdata`, which the iOS root occupies in place -
-  no GPT changes.
+  ROM ships. A cooked image there bricks the boot chain irreversibly. The
+  `modem` FAT was overwritten during the 2026-12-01 ADSP experiments; restoring
+  it needs the user's approval.
+- **Writable:** `boot_a` (the iOS shim, which boots `darwin`), `vendor_boot`
+  (only after a verified dump: the shim reads its live device tree), `init_boot`
+  / `recovery` if present, and the iOS-root partition `darwin`. `boot_b` is
+  Android's kernel and is never written; the flashing tools default to `boot_a`
+  and refuse any other slot (R10). `userdata` stays Android's, and the GPT layout
+  is not changed.
 - Prove a `boot_<slot>` image with `fastboot boot` and pin the target with
   `fastboot getvar current-slot` first. `tools/flash-root.sh` still asks before
   every write, and every destructive step waits for the user. Fastboot access
@@ -93,8 +97,8 @@ below must hold even when a skill is not loaded.
   does this and retries (`ATTEMPTS=N`) because a boot after an XNU run can also
   die at the shim handoff.
 - **Prove the kernel before trusting any answer.** A dead RAM boot falls back
-  to `boot_b`, so compare the ring's `Darwin Kernel Version` with the kernel on
-  disk; "command not found" means "old kernel" as often as "bug". Check a
+  to the active slot, so compare the ring's `Darwin Kernel Version` with the
+  kernel on disk; "command not found" means "old kernel" as often as "bug". Check a
   build from a script file, never an inline PowerShell `grep` whose quotes are
   stripped.
 - **Never pipe a build, flash or daemon.** Log to a file and read the exit
@@ -120,9 +124,10 @@ below must hold even when a skill is not loaded.
   `cdn.jsdelivr.net/gh/<owner>/<repo>@<sha>/<path>` serves the same file. Blobs
   and configs come from the stock ROM (`tools/super-extract.py`), not from the
   phone. **`fastboot boot` refuses our OrangeFox images** (measured twice,
-  `Bad Buffer Size`); the recovery still boots through its own partition when
-  `boot_b` holds an Android boot image, which is the documented route for
-  reading the ring (`docs/MONDIAN_PORT.md`, "Exporting the full console ring").
+  `Bad Buffer Size`); the recovery boots when `boot_b` holds an Android kernel
+  and `recovery_b` the OrangeFox ramdisk (`fastboot reboot recovery`), the
+  documented route for reading the ring (`docs/MONDIAN_PORT.md`, "Exporting the
+  full console ring").
 - **Instrument before you poke.** One dump that answers the whole question -
   full view depth, `userInteractionEnabled`/`hidden`/`alpha` per view,
   `-[UIApplication sendEvent:]` for where a touch lands - settles in one boot
@@ -187,8 +192,9 @@ them. A fact that only mattered while debugging is not documentation.
 - **Commit completed changes, then push from a host that holds the
   credentials.** On macOS `git push` uses the keychain helper; inside WSL it
   stops at `could not read Username for 'https://github.com'`, so there the
-  push runs from PowerShell. CI only sees `origin/mondrian`, so push before
-  dispatching a run.
+  push runs from PowerShell. The hosted CI workflow has been cancelled at
+  dispatch since 2026-11-17, so build with `tools/wsl/build-kernel.sh` and do not
+  wait for a CI run.
 - **One branch per change:** `feat/`, `fix/`, `docs/`, `chore/`, `test/`.
   `mondrian` is the main line and only takes boot-proven bases. Hardware
   probes live on their own branch and merge only with a green build and a

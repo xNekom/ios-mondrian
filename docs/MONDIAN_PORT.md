@@ -3,8 +3,8 @@
 `sweet` is a Redmi Note 10 Pro: Snapdragon 732G (SM7150), ARMv8.2, 16 KiB
 pages, an LCD in DSC video mode, a Goodix touch on I²C and a PM6150.
 `mondrian` is a POCO F5 Pro (the global Redmi K60): Snapdragon 8+ Gen 1
-(SM8475), ARMv9.0, an AMOLED on DSI D-PHY, a Goodix touch on SPI and a
-PM8008.
+(SM8475), ARMv9.0, an AMOLED on DSI D-PHY, a Goodix touch on SPI and the
+PM8350/PM8350B/PM8350C/PMK8350/PMR735A PMIC set.
 
 Same idea (stock iOS 16 userland on a patched XNU), different silicon. This
 document is the work list: what is in place, what each remaining subsystem
@@ -17,17 +17,17 @@ needs, and where the numbers come from. The boot history and the traps are in
 | --- | --- | --- |
 | CPU | 2x Cortex-A76 + 6x Cortex-A55, ARMv8.2 | 1x Cortex-X2 + 3x Cortex-A710 + 4x Cortex-A510, ARMv9.0 |
 | Page size | 16 KiB (`__ARM_16K_PG__`) | 16 KiB: `TGran16=1` measured, iOS userland needs it |
-| Page tables | L2 block = 32 MB | L2 block = 2 MB (`ARM_4K_TT_L2_SIZE`) |
+| Page tables | L2 block = 32 MiB | L2 block = 32 MiB (16 KiB granule, `tools/boards.py`) |
 | Pointer auth | none | none (compile plain arm64, like sweet) |
 | GICD | 0x17a00000 | **0x17100000** |
 | GICR | 0x17a60000, 2 RDs, stride 0x20000 | **0x17180000, 8 RDs, stride 0x40000** |
 | Timer INTID | 19 (Qualcomm PPI numbering) | **27 (GIC INTID; DT PPI 11)** |
 | UFS host | ufshc@1d84000, UFSHCI 2.1 | ufshc@1d84000, **UFS 3.1** |
 | Touch | Goodix GT9896 on I²C (GENI SE) | **Goodix on QUPv3 SPI** (`xiaomi,m11a-spi`, SE4 @ 0x990000) |
-| Buttons | PM6150 PON / SPMI | **PM8008** (PMR735A + PM8350B); volume up on PM8350 GPIO6 |
+| Buttons | PM6150 PON / SPMI | PMK8350 PON (`KPDPWR`, `RESIN`) and PM8350 GPIO6 (volume up) |
 | Display | 1080x2400 LCD, DSC video mode, splash at 0x9c000000 | **1440x3200 AMOLED, DSI D-PHY, command mode** (one `CTL_START` a frame); splash at 0xb8000000 |
 | Memory | 0x80000000+2 GiB, 0x100000000+0xfcc00000 | `0x80000000+0x6a000000`, `0xf4600000+0xba00000` |
-| PMIC rails | PM6150 LDO11 (touch), fuel gauge | PM8350B/PMR735A/PMK8350 rails (the board table's `keys='pm8008'` layout), VADC fuel gauge (`0304`) |
+| PMIC rails | PM6150 LDO11 (touch), fuel gauge | PM8350/PM8350B/PM8350C/PMR735A/PMK8350 rails, VADC battery reading (`0304`) |
 
 ## What is already in this fork
 
@@ -62,23 +62,26 @@ mask; `0173` arms `CNTV_TVAL` before clearing IMASK for the clean shim.
 
 ### Exporting the full console ring
 
-The raw area is a 4 KiB header plus a 4 MiB ring at the end of `userdata`.
-Root ADB in recovery reads its final 1,025 blocks; `fastboot fetch` is absent.
+The raw area is a 4 KiB header plus a 4 MiB ring at the end of the iOS root
+partition (`darwin` since the dual boot). Root ADB in recovery reads its final
+1,025 blocks; `fastboot fetch` is absent.
 
-**Boot the recovery first (measured 2026-12-03).** The OrangeFox image for
-this phone is a kernel-less ramdisk (`ANDROID!`, header v4, `kernel_size = 0`,
-ramdisk 37 MiB), so the bootloader cannot boot it alone: `fastboot boot`
-refuses it with `Bad Buffer Size` and `fastboot reboot recovery` with the shim
-in `boot_b` boots iOS instead. The recipe that works:
+**Boot the recovery first.** The OrangeFox image for this phone is a
+kernel-less ramdisk (`ANDROID!`, header v4, `kernel_size = 0`, ramdisk 37 MiB),
+so the bootloader cannot boot it alone: `fastboot boot` refuses it with
+`Bad Buffer Size`. In the dual-boot layout `boot_b` holds Android's kernel and
+`recovery_b` the kernel-less OrangeFox ramdisk, so:
 
 ```sh
-# 1. the kernel comes from an Android boot image in boot_b
-fastboot flash boot_b "boot.img"                 # the stock one (192 MiB)
-fastboot flash recovery_b OrangeFox-mondrian.img  # the 100 MiB kernel-less image
-fastboot reboot recovery                          # OrangeFox, with adb
-# 2. read the ring from the recovery (below), then put the port back
-fastboot flash boot_b shim/out/shim-boot.img
+fastboot reboot recovery                          # boot_b kernel + recovery_b ramdisk, with adb
+# read the ring from the recovery (below), then return to iOS:
+adb reboot bootloader
+fastboot --set-active=a
+fastboot reboot
 ```
+
+Never flash the shim to `boot_b`: that is Android's only kernel. Writing the
+shim to `boot_a` is the iOS update path (`docs/MONDIAN_PORT.md`, "Dual boot").
 
 `adb reboot bootloader` from the recovery returns to fastboot for the restore.
 The same image also works in `boot_b` combined with the stock kernel
@@ -91,9 +94,9 @@ chord held for two seconds calls it, and so does the ring's `recovery` command.
 That BCB now lands: the bootloader boots `boot_b` with
 `androidboot.force_normal_boot=0`, the shim reads that key from
 `/chosen/bootargs` (`recovery_forced()`) and chainloads OrangeFox directly,
-without the menu (measured 2026-12-03). `fastboot reboot recovery` is the same
-path and the quickest way in from a host. `recovery_b` stays untouched and the
-port keeps `boot_b`.
+without the menu (measured 2026-12-03). In the dual-boot layout the quickest
+way in from a host is `fastboot reboot recovery` (slot B's kernel with
+`recovery_b`'s ramdisk); the shim stays in `boot_a`.
 
 **The chainload from the shim (measured 2026-12-03, branch
 `feat/recovery-chainload`).** The shim carries a recovery Image (LZ4) and the
@@ -102,8 +105,8 @@ descriptor); `loader_boot_recovery()` unpacks both below the payload, publishes
 `linux,initrd-start/end` in the live `/chosen`, fixes `bootargs` and jumps to
 the Image. Volume-up at power-on, the shim menu, or the bootloader's
 `force_normal_boot=0` take this path; without any of them the payload boots iOS
-as usual. OrangeFox comes up this way with the port still in
-`boot_b` and `recovery_b` untouched, and it reports the battery level once
+as usual. OrangeFox comes up this way with the shim still in
+`boot_a` and `recovery_b` untouched, and it reports the battery level once
 `androidboot.hardware=qcom` reaches init: that key selects
 `/vendor/etc/init/hw/init.qcom.rc`, without which no vendor service starts (no
 charger, no module load, no USB). The touch screen and the USB gadget are still
@@ -133,10 +136,9 @@ without it there is no battery reading, `usbcontroller=a600000.dwc3` is what
 brings adbd up, and with both the chainloaded recovery behaves like the one the
 documented recipe boots.
 
-Two measurements around it. **Holding volume-up at power-on with the stock
-`boot.img` in `boot_b` boots OrangeFox directly and quickly** - that is ABL
-reading the key, not this path, and it is the cheap escape (`fastboot flash
-boot_b boot.img` + the key). **The touch screen does not work in OrangeFox in
+Two measurements around it. **Holding volume-up at power-on with an Android
+kernel in `boot_b` can boot OrangeFox directly and quickly** - that is ABL
+reading the key, not this path. **The touch screen does not work in OrangeFox in
 either route** (measured 2026-12-03, same `goodix_cfg_group_m11a.bin` `-2` and
 the same `goodix_core: disagrees about version of symbol
 register_xiaomi_touch_client`), so it is an OrangeFox/vendor-module problem:
@@ -177,18 +179,17 @@ and `#size-cells` before trusting any `reg` that is not the root's.
 `fastboot reboot recovery` boots `boot_b`'s kernel with `recovery_b`'s ramdisk:
 a self-contained image in `recovery_b` (stock kernel + OrangeFox ramdisk, 82 MiB,
 signature zeroed) returns to fastboot, and so does the shim itself in that
-partition, so the bootloader reads no kernel from `recovery_b` at all. Both
-slots now hold the pair the recipe needs (`boot_b` shim, `recovery_b` the
-kernel-less OrangeFox); a recovery from the port needs an Android kernel in
-`boot_b`, a chainload from the shim, or the port moved off `boot_b`.
+partition, so the bootloader reads no kernel from `recovery_b` at all. The
+current slots hold the pair this needs: `boot_a` the shim, `boot_b` Android's
+kernel and `recovery_b` the kernel-less OrangeFox.
 
-Before reading, verify `userdata` is absent from `/proc/mounts` so recovery
+Before reading, verify `darwin` is absent from `/proc/mounts` so recovery
 cannot write or repair it:
 
 ```sh
-bytes=$(adb shell blockdev --getsize64 /dev/block/by-name/userdata | tr -d '\r')
+bytes=$(adb shell blockdev --getsize64 /dev/block/by-name/darwin | tr -d '\r')
 skip=$((bytes / 4096 - 1025))
-adb shell "dd if=/dev/block/by-name/userdata of=/tmp/mondrian-log.raw bs=4096 skip=$skip count=1025"
+adb shell "dd if=/dev/block/by-name/darwin of=/tmp/mondrian-log.raw bs=4096 skip=$skip count=1025"
 adb pull /tmp/mondrian-log.raw mondrian-log.raw
 tools/decode-mondrian-log.py mondrian-log.raw > mondrian-console.log
 ```
@@ -240,8 +241,9 @@ copy can break verified boot or device-tree delivery: `vbmeta`, `dtbo`.
    `boot_<slot>`, so `boot_a` is never hit by accident.
 3. **Verified originals.** For `boot_<slot>` and `vendor_boot`, dump the
    target, pull it to `backup/`, record it in `SHA256SUMS` and check the sum
-   before writing. `userdata` is exempt on this test unit: it is erased and
-   rewritten freely, and a reachable fastboot is the recovery path.
+   before writing. `darwin` and Android's `userdata` are exempt on this test
+   unit: they may be erased and rewritten, and a reachable fastboot is the
+   recovery path. `boot_b` is never written.
 4. **Write, read back, reboot, confirm the slot** the next boot came from.
 5. **Keep the disaster baseline.** The complete stock fastboot ROM of this
    exact model restores every allow-list partition; keep it on disk when
@@ -295,103 +297,69 @@ ARMv9.0 is binary compatible with the ARMv8.5 baseline; the kernel builds plain 
 
 ## Remaining work
 
-### Work order (2026-12-10)
+## Acceptance matrix and work order (2026-12-16)
 
-Fastest first, when the goal is the largest number of working components. The
-detail is in the sections below and in the per-subsystem docs. The values the
-device tree does not carry — camera part numbers, sensor buses and addresses,
-the vendor audio route and the Wi-Fi configuration — were read from the Android
-build on slot `b` and are in `docs/ANDROID_VENDOR_MAP.md`.
+One row per subsystem. Update the row in the same turn a boot or a test
+changes it. State is `works`, `partial`, `broken`, `blocked`, `unknown` or
+`limit` (a platform limit that is declared, not attempted). Dates are the
+measurement date.
 
-1. **GLES** - no driver work left: one `mondrianfb_fps=1` boot and a swipe; the
-   magnifier and the battery outline were closed by the bridge in SpringBoard
-   (`docs/UI_PERFORMANCE.md`).
-2. **Audio** - media files play through the aggregate (measured 2026-12-10), and
-   the soft TDM is audible with the stock four-slot frame: `0610`/`0611` make
-   128 bits the default and the pair locks at `0x0311` (measured 2026-12-12,
-   user-confirmed). The CoreAudio NULL bundle-id is patched in the root image,
-   which closed the `mediaserverd` crash loop and let the panel and Settings
-   run. System sounds still need the VirtualAudio route decision
-   (`docs/MONDIAN_AUDIO.md`).
-3. **Thermal** - done: `0578` publishes the 32 TSENS sensors and three PMIC die
-   thermometers as separate HID temperature services at 2 Hz, `backboardd`
-   opens all 35 and `thermalmonitord` acts on them; the 72/84 C CPU cap exists
-   (`docs/MONDIAN_POWER.md`).
-4. **Haptics** - the cdev plays the vendor PTN click on close (`0579`) and a
-   real touch-down reaches it (`mondrian-touch-haptic`); the LRA still does not
-   move. The SPMI/PM8350B path is exhausted: the Android dump shows the LRA is
-   driven by the SWR haptics slave (`HAP_CFG_SWR_ACCESS` 0x4e = 0xe0, the slave
-   regulator enabled), whose samples come from the audio SWR master, so haptics
-   follows audio. The next step is the iOS SWR/LPASS master
-   (`docs/MONDIAN_POWER.md`).
-5. **GPU 120** - pass fusion; the 54 fps home is CoreAnimation's 3.6
-   full-panel passes, not the driver (`docs/UI_PERFORMANCE.md`). Performance,
-   not a new component.
-6. **Video** - the raw port's second `SETTINGS_CHANGE`, then `vtvenc` (§8).
-   Decode before encode.
-7. **Auto-brightness** - SLPI/SSC, because the ALS is not on the AP's I2C
-   (`NOTES.md`, "Brightness"). The SSC config names the candidate parts:
-   STK3BCX at `0x48` (IRQ 122) and TSL2522 at `0x39` (IRQ 154), with the IMU
-   (LSM6DSO over SPI 3, IRQ 99) and the magnetometer (QMC6308, `0x2c`, IRQ 119)
-   on the same island (`docs/ANDROID_VENDOR_MAP.md`).
-8. **Camera** - the live DTB already carries `cam-sensor0..3` with CCI0/1,
-   CSIPHY and the rails, and the part numbers are known from the camera modules
-   (OV64B40 wide, OV08D10 ultra, OV16A1Q front, OV02B10 macro). The wall is
-   electrical, not software: the sensor's bus is dead even with its three rails
-   enabled and its power pins held, which points at the module's I/O rail or a
-   level shifter and needs a meter on the board (`NOTES.md`, blocker 7, and the
-   bench checklist there). The register-side avenues are measured and closed.
-9. **Wi-Fi: the standing goal is a fully functional, stable interface.**
-   Acceptance, all measured on the phone: `en0` published with the firmware's
-   real MAC; a scan that lists nearby BSS entries; a WPA2-PSK join that
-   survives the rekey; DHCP and IPv4 traffic in both directions for ten
-   minutes without a drop; radio off/on and a sleep/wake that recover without a
-   reboot; and no kernel panic and no firmware crash loop across those runs.
-   The real `ath11k` module is linked into the kernel and runs
-   (`docs/MONDIAN_WIRELESS.md`, measured 2026-12-13): the probe completes, MHI
-   loads `amss20.bin` over BHI/BHIe, the device reports `EE MISSION MODE`,
-   MHI reaches M0, the `IPCR` channels exist and QRTR/QMI complete (host-cap,
-   memory segments, BDF and `m3.bin` upload, `FW_INIT_DONE`), `core_start`
-   finishes HTC/WMI and the radio reaches stage 4 (idle). A scan driven by
-   the board's own control client (`mondrianwifiscan=1`) returns 32 nearby
-   BSS entries with SSID, frequency, RSSI and MAC. With
-   `mondrianwifijoin=1` the board client also authenticates and associates
-   (measured 2026-12-13): `RX AssocResp status=0 aid=6`, `associated`, and
-   the AP's EAPOL-Key msg1 captured by the board transport before the
-   expected `4WAY_HANDSHAKE_TIMEOUT` deauth. The board supplicant then
-   completes the handshake with the real PSK (measured 2026-12-14): msg3
-   MIC verified, keys installed, port authorized, no deauth; en0 is
-   published and running, the board DHCP client leases an address from
-   the gateway (DORA complete, ARP reply received) and data frames flow
-   both ways. The system lease works too: the IO80211 registry is
-   published at connect time, the system opens the network stack and
-   completes its own DORA on en0 (the board client is gated off by
-   default). A soak with no reboot held the link for about 35 minutes
-   with frames moving both ways and no panic (measured 2026-12-14),
-   then the firmware crashed (`MHI_CB_EE_RDDM`, hardware restart
-   requested, repeated system errors) and the station deauthenticated
-   by local choice. The crash recovery now completes on the
-   dispatcher (donor fixups in `tools/wifi/fix-restart-work.py`:
-   IO-flagged recovery queues, power-cycle before the recovery_start
-   wait, WMI held back while `ATH11K_FLAG_RECOVERY`, `CRASH_FLUSH`
-   cleared only after the rings rebuild, `support_fw_mac_sequence`
-   off for WCN6855 so mac80211 reconfigures instead of disconnecting,
-   and a free-list DMA arena so recovery cycles stop leaking ring
-   allocations): two crashes in one boot recovered with the restart
-   work completing, the link up in every sampled diag and frames
-   growing across both, no reboot (measured 2026-12-15). The board
-   rejoin on `link_lost` remains as backstop. The board supplicant
-   also answers GTK rekey (stage-9 msg1 with the established PTK;
-   code-verified, no rekey observed in a 61-minute board-time watch).
-   What remains is the firmware crash trigger itself, the live rekey
-   observation, radio toggle and sleep/wake (no board-reachable rfkill
-   or sleep test surface yet; wake needs a physical button), the
-   intermittent worker wedge and the iOS `wifid` surface. The vendor
-   configuration the port must satisfy is
-   `/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini`, a 1x1 tx/rx chain.
-10. **Modem/mobile data** - MPSS/IPA/QRTR, the last and most expensive
-    (`docs/REFERENCE_PORTS.md` for the donors, `NOTES.md` for the modem FAT
-    state).
+| Area | State | Evidence | Source | Next step |
+| --- | --- | --- | --- | --- |
+| Boot / dual boot | works | slot `a`, `Darwin Kernel Version` matches disk (2026-12-16); `boot_a` shim, `boot_b` Android (2026-12-12) | `docs/DEVICE_MAP.md`; `NOTES.md` | keep tools on `boot_a` (R10) |
+| UFS / `darwin` root | works | HFS+ read/write, 32 stock apps installed (2026-12-16) | `NOTES.md` | — |
+| USB / ring | works | ECM gadget enumerates cold (2026-12-03); locking with the power key detaches USB (2026-12-02) | `NOTES.md` | re-test lock after `0617` |
+| Panel: corruption | broken | persistent black band and streaks; two captures byte-identical (2026-12-11) | `docs/UI_PERFORMANCE.md` | IOSurface cache coherency check |
+| Fluency / 120 Hz | partial | GLES 112-119 fps swipes, 101-112 Settings (2026-12-15); 10-11 fps at 72 C; Metal 53 fps | `docs/UI_PERFORMANCE.md` | thermal policy steps |
+| GPU power / heat | broken | fixed 900 MHz, no GX collapse or IFPC | `docs/MONDIAN_GPU.md` | idle down-vote, then IFPC |
+| Touch | works | polling default; IRQ gate proven with a real finger (2026-12-16); latency unmeasured | `docs/MONDIAN_TOUCH.md` | poll vs gate A/B |
+| Buttons | partial | tap and volume work; long-press never engages; `0621` untested | `0616`-`0621` headers | boot `0621`, user holds keys |
+| Brightness | partial | manual slider via DCS `0x51` (2026-12-02); auto needs SLPI ALS | `docs/MONDIAN_POWER.md` | SLPI sensor path |
+| Lock screen / vibrancy | partial | clock painted by the hook; portals draw nothing | `docs/UI_PERFORMANCE.md` | re-measure on GLES |
+| Wallpapers | partial | stills work; previews gray, Astronomy white, banding; poster `cb=0`, `setPaused:YES` | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_GPU.md` | CK probe + XR10/queue logging |
+| App switcher | broken | black cards; synthetic swipes never open it | `docs/MONDIAN_PORT.md` | open via switcher selector, capture surface |
+| Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
+| Photos / assetsd | broken | app aborts; `CPSharedResourcesDirectory` NULL for uid 501; EMFILE | `docs/MONDIAN_PORT.md` | decode the lookup in the dyld cache |
+| Safari / WebKit | broken | page content black (`w30r`) | `docs/UI_PERFORMANCE.md` | clear MG cache, `CAEnableDeepFramebuffer=NO`, then BGRA tiles |
+| Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
+| Speakers / media | partial | audible (user, 2026-12-12); default cmdline runs the CPU path without `mondrianaudioprobe=2` | `docs/MONDIAN_AUDIO.md` | fix default cmdline |
+| System sounds | broken | sound 1104 opens no I/O (2026-12-12); `mediaserverd` crashes twice per boot | `docs/MONDIAN_AUDIO.md` | kernel IOAudio2 devices (redfin) |
+| Microphone / receiver | blocked | needs the LPASS SWR master and WCD938x | `docs/MONDIAN_AUDIO.md` | SWR master, then capture graph |
+| Haptics | blocked | `0x4e=0xe0` (SoundWire); SPMI silent to the hand | `docs/MONDIAN_POWER.md` | SWR haptics DAC stream |
+| Wi-Fi | partial | 39 min soak, one firmware crash recovered (2026-12-15); no ICMP/TCP round trip; rekey reply wrong; Settings shows Off | `docs/MONDIAN_WIRELESS.md` | group rekey fix, Apple80211 surface |
+| Bluetooth | partial | LE scan and PC-initiated pairing; `bluetoothd` SIGABRT twice per boot; no A2DP | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
+| Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
+| Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
+| Thermal | partial | 35 HID zones; row-0 cap at level 2 is a bug | `docs/UI_PERFORMANCE.md` | stepped governor |
+| Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
+| Video | blocked | `SETTINGS_CHANGE` answers, raw buffers empty; mapping/re-queue/format/sample/stride all negative | `docs/MONDIAN_VIDEO.md` | HFI `RESUME` on both ports |
+| Camera | blocked | CCI reads 0/0 under pull-up; `pm8350c_bob` never voted | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | try `pm8350c_bob`, then user meter reading |
+| Modem / mobile data | unknown | not started; `modem` FAT not stock since 2026-12-01 | `NOTES.md`; `docs/REFERENCE_PORTS.md` | separate project; user approval to restore FAT |
+| Stability | partial | `mediaserverd` 2, `bluetoothd` 2, `driverkitd` 3 crashes per boot | `NOTES.md` | fixed by the rows above |
+| Security / DRM | limit | emulated key store, no passcode; no SEP, Touch ID, FairPlay, Apple Pay, App Store/iCloud | `docs/MONDIAN_WIRELESS.md` | declare, do not attempt |
+
+### Work order by phase (2026-12-16)
+
+1. **F0 — safety and truth.** Tools refuse `boot_b`, patches `0609`-`0630`
+   are tracked, the docs match the phone, donor research is in
+   `UPSTREAM-TRIAGE.toml`.
+2. **F1 — panel, heat, 120 Hz.** IOSurface cache-coherence test, then stepped
+   thermal policy, GPU idle power, zero-copy flip with the register restore
+   rule, touch poll/gate A/B.
+3. **F2 — UI clients.** Safari (MobileGestalt reset, deep framebuffer off,
+   BGRA tiles, pitch alignment), wallpapers (XR10/queue), switcher cards,
+   Photos (`assetsd` lookup).
+4. **F3 — audio, microphone, haptics.** Default line audible; kernel IOAudio2
+   devices with VirtualAudio live; LPASS SWR master for the WCD938x and the
+   haptics DAC.
+5. **F4 — Wi-Fi and Bluetooth.** GTK group rekey, round trip, Apple80211
+   surface, MSI, `bluetoothd` fixes, higher baud, A2DP.
+6. **F5 — energy.** PMIC GLINK battery, IOPMrootDomain idle overflow fix,
+   suspend-to-idle with RPMh votes, then SLPI sensors.
+7. **F6 — video and camera.** `RESUME` on both ports and the VideoToolbox
+   bridge; `pm8350c_bob`, then the user's meter reading.
+8. **F7 — modem and close-out.** MPSS/IPA/QRTR from redfin as its own project;
+   combined soak, probe cleanup, final tag.
 
 ### Dual boot: Android and iOS on one phone (2026-12-10)
 
@@ -468,7 +436,7 @@ copy is the extracted OTA image.
 
 ### 1. The iOS root
 
-Reads and writes work end to end (UFS → GPT → `userdata` → HFS). With the iOS
+Reads and writes work end to end (UFS → GPT → `darwin` → HFS). With the iOS
 16 root built by `tools/mkiosroot.sh`, prepared by `tools/ios-root-tweaks.py`
 and flashed with `tools/flash-root.sh`, the lock screen comes up; a rebuilt
 `mondrian-ui-hook.dylib` goes into the image with `tools/install-ui-hook.sh`.
@@ -497,23 +465,22 @@ kernel log and clears the boot splash. CoreAnimation needs
 `TimingElements`/`ColorElements` and an `IOAcceleratorES` service (`0114`);
 `0351` stops the console at the first swap (`0115`), the dylib forces activation.
 
-120 Hz is reached; a Settings list scroll shows 113-118 fps and the home screen
-58-63 under the m2v CoreAnimation path (81-87 before it, through the GL blob).
-`docs/UI_PERFORMANCE.md` has the frame breakdown and the measurement that makes
-the compositor's own frame, not the panel copy, the limit of the home screen.
-`mfs=4` (`0410`) scans out and measures *slower* (68-71), so the copy stays the
-default.
-`0302`/`0303` blank the panel on the power key and idle sleep, `0342` switches
-it off with DCS `0x28`: iOS stops presenting when it sleeps, so a key or touch
-un-blanks and the tick sends `0x29`. The fallback timer (`mondrianfb_blank`) is
-30 s in the board cmdline: the 2026-11-17 reset was fixed on 2026-11-19
-(`docs/MONDIAN_GPU.md`); the home screen keeps presenting, so the fallback only
-fires on a still screen, and iOS's own timer never arms --
-`SBLockScreenAutoLockTime` was missing and the hook writes it, and
-`SBLockScreenManager` has no `_idleTimerPolicyAggregator`. `0305` brightness
-and `0304` battery are done. Sweet's display patches (`0056` throttled present,
-`0079` display power) were superseded by this series' own panel work (`0085`,
-`0302`, `0303`, `0342`), so no rebase is pending.
+The default window server is the GLES injector (`mondrian_gpu_hook=1`):
+Settings scrolls present 101-112/s and home page swipes 112-119/s with the
+panel tick at 120 Hz; the Metal product measured about 53 fps
+(`docs/UI_PERFORMANCE.md`). The panel is a single buffer copied by the CPU on
+each swap. The black band and streaks that follow both renderers are not yet
+attributed: two captures of the static corrupt screen are byte-identical, so
+the scanout race is a hypothesis and source IOSurface coherence is the
+alternative under test. `mfs=4` (`0410`) measured slower (68-71), so the copy
+stays the default. `0302`/`0303` blank the panel on the power key, `0617`
+defers a tap's blank to its release, and `0342` switches the panel with DCS
+`0x28`/`0x29`. The board ships `mondrianfb_blank=0`: the driver's own idle
+blank froze CoreAnimation because iOS never saw the display sleep
+(`docs/UI_PERFORMANCE.md`, 2026-12-05). `0305` brightness and `0304` battery are
+done. Sweet's display patches (`0056` throttled present, `0079` display power)
+were superseded by this series' own panel work (`0085`, `0302`, `0303`,
+`0342`), so no rebase is pending.
 
 ### 4. The touch
 
@@ -540,8 +507,9 @@ The shim reads the keys over SPMI; `0301` polls PMK8350 PON and PM8350
 GPIO6 in the kernel and publishes both edges through `MondrianHIDButtons`.
 `0304` publishes the pack level as an `IOPMPowerSource`; `0305` sends panel
 brightness as a DCS long write. Charging is out of the AP's hands: the charger
-is PM8350B's SMB5 behind `pmic_glink` on the ADSP, and the percentage normally
-comes from ADSP firmware this port never starts (`NOTES.md`,
+is PM8350B's SMB5 behind `pmic_glink` on the ADSP. The ADSP runs, and PMIC
+GLINK reaches BATTMGR (notifications arrive, requests get no reply yet); the
+battery level is a VADC voltage estimate (`NOTES.md`,
 `docs/MONDIAN_POWER.md`).
 
 ### 6. USB
@@ -553,92 +521,67 @@ the descriptor (`DEPCFG` on 0x02/0x03/0x83 stalls); `usb=1` probes.
 
 ### 7. The apps
 
-Settings, Messages, Safari and Photos launch and draw real content. Safari's
-page content is black: WebKit asks for `w30r` surfaces and the GPU process draws
-nothing (`0379`/`0380`; see `docs/REFERENCE_FINDINGS.md` for the 8-bit fix).
-Metal on Vulkan works (`docs/MONDIAN_GPU.md`): device in 125 ms, clear 1.76 ms,
-and the window server itself composes the UI through it
-(`mondrianmetalui=1 mondrianmetalca=1 metal_m2v=1`, measured 2026-12-05). With
-`metal_all=1` the poster extensions and apps get the device too: AegirPoster
-draws the Astronomy previews, and `com.apple.WebKit.GPU` asks for the device,
-resolves CoreAnimation's shaders and submits draws (measured 2026-12-06); its
-page content is untested here because the phone has no internet. MobileSlideShow
-aborts at launch with sig 6 and its uncaught exception names the cause: `Access
-to the photo library is not allowed until the photo library is obtainable`
-(from PhotoLibraryServices, after `MONDRIAN PLPRIV` answers allowed). The
-library daemon is the reason: `assetsd` ships at
-`/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd` and its job
-`/System/Library/LaunchDaemons/com.apple.assetsd.plist` is there (services
-`com.apple.photos.service` and friends, `UserName=mobile`), but the ring never
-prints `exec assetsd` (only `axassetsd` runs) and
-`/private/var/mobile/Media/PhotoData/Photos.sqlite` does not exist, so the app's
-library init throws before the database can be opened. The gate is not the
-library object's own getters: `PLPhotoLibrary` answers `-managedObjectContext`
-but has no `-isObtainable`/`-libraryURL`/`-isSystemPhotoLibrary`,
-`PLPhotoLibraryBundle` only answers `-libraryURL`, and the app calls none of
-them (nor `-persistentStoreCoordinator` on `PLManagedObjectContext`, nor the
-class getters) before the throw, whose real encodings the hook prints
-(`+systemPhotoLibraryIsObtainable` is `B16@0:8`, `-initWithName:libraryBundle:
-options:` is `@40@0:8r*16@24@32`). Replacing those getters with guessed
-prototypes made the app SIGSEGV, and a connection to `com.apple.photos.service`
-resumes but does not make launchd exec `assetsd`, so neither the check nor the
-daemon has been fixed. The throw site is symbolized: Photos `+0x31b68` calls
-the library load at `0x19aa02400`; when it returns nil the app logs `failed to
-load photo library %{public}s with url %@, %@`, and PhotoLibraryServices raises
-the exception from its helper at `0x19aa1c4fc` (the CFString at
-`0x1d6f69948`). That call is the `__objc_stubs` entry for
-`-newPhotoLibraryWithName:loadedFromBundle:options:error:` (its selref at
-`0x1d6f43788` resolves to that string in the shared cache), so the load that
-returns nil is that method. It is a **class method**, which the first probes
-missed: `+[PLPhotoLibrary newPhotoLibraryWithName:loadedFromBundle:options:
-error:]` answers `@48@0:8r*16@24@32^@40` (the name is a C string, then bundle,
-options and an `NSError **`). The hook installs a wrapper with exactly that
-signature and prints the returned object and the error, but the app never sends
-it in-process (installed on every launch, never called), so the caller is a peer
-(assetsd/photolibraryd) or another class. assetsd is reachable: a message to
-`com.apple.photos.service` makes launchd exec it at once (through xpcproxy),
-and the connection then reports `Connection interrupted` because assetsd dies.
-Its crash log names the reason: `Returning NULL path from
-CPSharedResourcesDirectory for uid 501`; after the unguarded spawn storm a
-second crash adds `couldn't dlopen libobjc-trampolines.dylib ... errno=24`
-(EMFILE). The lookup lands (launchd execs assetsd) but the connection reports
-`Connection interrupted`. `CPSharedResourcesDirectory` itself lives in
-`AppSupport.framework` and is **not an exported symbol**: interposing it by name
-makes dyld abort every hooked process with `symbol not found in flat namespace
-'_CPSharedResourcesDirectory'` (measured 2026-12-06), so that interpose was
-removed. The kernel mask now gives assetsd the UI hook as well
-(`0573`, `mondrian_ui_hook=3358`; the ring shows `armed prog assetsd`). The
-reason the path is NULL is not a missing file: the phone's
-`/private/etc/master.passwd`, `passwd` and `group` are the stock 16.7.16 files
-(master.passwd 3000 B, `mobile` at uid 501), and the user database parses. The
-stock iPhone X 16.7.16 IPSW (20H392), downloaded and mounted 2026-12-07, does
-**not** carry `opendirectoryd` or `com.apple.opendirectoryd.plist` at all — 491
-LaunchDaemons and 275 `usr/libexec` entries, none matches — so "restore it from
-the IPSW" is not a path, and the earlier note that the plist was installed on
-the phone was wrong (it answers ENOENT too). CoreFoundation's lookup of
-`com.apple.system.opendirectoryd.api` fails for something other than an absent
-stock file, and the next step is to find what this iOS serves it with (launchd's
-own service list or the `libsystem_info` path) rather than a binary the firmware
-does not ship.
-`PhotosFileProvider` and Phone still fail.
+All 32 stock apps are installed and the staged set is empty (measured
+2026-12-16). The install plan is `0628` (AKS returns the `ss` flags so the
+first-unlock gate opens), `0629` (inject the hook into
+`MobileInstallationHelperService`), the hook's fixes (recursive copy in place
+of HFS+ clone mode, chown of the staged tree, `installApplication` returning
+the LSRecord promise) and `0630` (`wfile` accepts spaces in the path). The
+mask carries `0x1` (containermanagerd), `0x4000` (installd and helper) and
+`0x8000` (installcoordinationd); `tools/boards.py` carries `52511`. Calculator
+installs, its icon draws and it launches; the real bundle lives under
+`/private/var/containers/Bundle/Application/813819CA-.../Calculator.app` while
+`/Applications/Calculator.app` is the placeholder skeleton
+(`docs/UI_PERFORMANCE.md`). Do not open the install gate on a flashed root: it
+can consume staged bundles without installing them.
 
-The app switcher's cards have a separate cause. The kernel's exec hook logs
+**Safari's page content is black.** WebKit asks for `w30r` (extended colour,
+10-bit) surfaces and the GPU process draws nothing (`0379`/`0380`; the
+`MobileGestalt` interposer is a closed path, `docs/REFERENCE_FINDINGS.md`).
+The donor fix is to reset the MobileGestalt cache after the ADT declares
+`artwork-display-gamut=sRGB`, set `CAEnableDeepFramebuffer=NO`, and serve the
+10-bit surfaces as BGRA (`ios-redfin` `sweetsurf10`, `pixel3-ios`).
+
+**Photos does not open: `assetsd` dies in `CPSharedResourcesDirectory`.**
+MobileSlideShow aborts at launch with `Access to the photo library is not
+allowed until the photo library is obtainable` (PhotoLibraryServices). A
+message to `com.apple.photos.service` makes launchd exec `assetsd`, which then
+dies; its crash log names `Returning NULL path from
+CPSharedResourcesDirectory for uid 501`, and after a spawn storm a second
+crash adds `couldn't dlopen libobjc-trampolines.dylib ... errno=24` (EMFILE).
+`CPSharedResourcesDirectory` lives in `AppSupport.framework` and is not an
+exported symbol, so interposing it by name aborts dyld; the interpose was
+removed. The passwd database is the stock 20H392 one (`mobile` is uid 501), and
+the stock 20H392 IPSW carries no `opendirectoryd` or
+`com.apple.opendirectoryd.plist` at all, so restoring it from the IPSW is not a
+path. The lookup behind `com.apple.system.opendirectoryd.api` has to be
+decoded in the dyld cache (or answered by the donor's container-path fix,
+`ios-redfin` patch 0990). `PhotosFileProvider` and Phone still fail.
+`docs/REFERENCE_PORTS.md` records that `ios-apollo` also leaves `assetsd`
+dying with SIGABRT.
+
+**The app switcher's cards are black.** The kernel's exec hook logs
 `MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but the stock 16.7.16
-IPSW carries no `snapshottool` either, so that exec is not a missing stock tool:
-the card is filled by SpringBoard's own snapshot service and the black body is
-the capture or its surface, not a binary to copy. The snapshot surfaces are
-created (1080×2400 BGRA, 10 371 072 bytes each, ids 221-229, and a 1380×1812
-card) and the question is what fills them. The switcher itself opens
-noninteractively on `SBMainSwitcherControllerCoordinator` -
-`-activateMainSwitcherNoninteractivelyWithSource:animated:`, source 0, animated
-YES (`B28@0:8q16B24`); `-handleHomeButtonDoublePress` fires but leaves the home
-screen.
+IPSW carries no `snapshottool` either: the card is filled by SpringBoard's own
+snapshot service and the black body is the capture or its surface. The snapshot
+surfaces exist (1080x2400 BGRA, 10 371 072 bytes each, ids 221-229, and a
+1380x1812 card) and the question is what fills them. The switcher opens
+noninteractively on `SBMainSwitcherControllerCoordinator` with
+`-activateMainSwitcherNoninteractivelyWithSource:animated:` (source 0,
+animated YES, `B28@0:8q16B24`); `-handleHomeButtonDoublePress` fires but leaves
+the home screen. The donor suspect is IOSurface read coherence (`ios-redfin`
+`sweet_surf_coh`): a CPU read lock that neither waits for the GPU write nor
+invalidates the cache (see `docs/UI_PERFORMANCE.md`, the identical corrupted
+captures).
 
 ### 8. Video, HEVC and audio
 
 `0420` accepts the iris2 path on `vpu20_4v.mbn`: `START` succeeds on both ports
-and a 128x128 HEVC Main sample reports its resolution; V19 still returns raw 0
-with `LAST`/`data=0`, so the raw port's second `SETTINGS_CHANGE` is next.
+and a 128x128 HEVC Main sample reports its resolution. Every raw buffer still
+comes back empty (`data=0`); the mapping, re-queue, colour-format, sample and
+stride probes are all measured negative (`docs/MONDIAN_VIDEO.md`). The next
+hypothesis is the mainline/zizhan `RESUME` on both ports after
+`SETTINGS_CHANGE`.
 
 The ADSP authenticates and the graph plays (2026-12-04): the phone's own
 `adsp.mbn` reaches PAS1 `rc=0`, the APM answers, and `adspkeepgraph=1` starts
@@ -672,9 +615,11 @@ the node and the DSP are measured; the UI hook spawns
 sets `'dOut'` and `'sOut'` to an aggregate over `Speaker`
 (`tools/wsl/install-audio-clients.sh` installs it). A tap on a Spotlight key then
 produced `audio node: PCM` and both amplifiers restarted at -24 dB (measured
-2026-12-04); the click is only -38 dBFS, so a lower amplifier mutes it. The
-`AudioServicesPlaySystemSound` probe from a spawned process produces no frames;
-a real UI sound does.
+2026-12-04); the click is only -38 dBFS, so a lower amplifier mutes it. Later
+controlled probes (system sound 1104 and real key taps, measured 2026-12-12)
+never opened I/O, so system sounds are not routed yet
+(`docs/MONDIAN_AUDIO.md`). The board cmdline also runs the CPU path without
+`mondrianaudioprobe=2`, which leaves a default boot silent.
 
 **The iOS side writes into the node through an aggregate device.** The HAL
 plug-in loads and opens `/dev/mondrian-audio` (`audio node opened`,
@@ -696,12 +641,14 @@ same calls fail, which is why the sequence in `docs/ADSP_BRINGUP.md` is the one
 to reproduce rather than another precondition to add. `0510` remaps the PCM
 buffer when a client re-runs the worker.
 
-With `VirtualAudio.plugin` active, ANY plug-in that initialises makes
-`mediaserverd` crash in `HALS_System::DeviceManagerCreated` (CoreFoundation
-`+0x7ab64`, NULL C-string), so the root tweak disables it; the aggregate route
-does not need it. See `docs/REFERENCE_FINDINGS.md` for the controlled A/B
-table and the exhausted hypotheses; do not re-test UID, BundleID,
-ResourceBundle, open timing, the Bluetooth plug-in or `/product/audio`.
+With `VirtualAudio.plugin` active, a HAL plug-in without a valid bundle id
+crashes `mediaserverd` in `HALS_System::DeviceManagerCreated` (CoreFoundation
+`+0x7ab64`, NULL sort key), and the aggregate's `HALS_MetaManager` hits the
+same insert (`docs/REFERENCE_FINDINGS.md`). The root tweak disables VirtualAudio
+because the aggregate route does not need it. The kernel-published IOAudio2
+devices of `ios-redfin` are the donor alternative with VirtualAudio live.
+Do not re-test UID, BundleID, ResourceBundle, open timing, the Bluetooth plug-in
+or `/product/audio` (`docs/REFERENCE_FINDINGS.md`).
 
 ## Donor deltas, second pass (2026-12-01)
 
@@ -755,7 +702,7 @@ ones:
 
 | Boot-arg | Effect |
 | --- | --- |
-| `rd=ufsroot0 ufsrw=1 rootrw=1` | root on the `userdata` partition, writable |
+| `rd=ufsroot0 ufsrw=1 rootrw=1` | root on the `darwin` partition (`ufsroot=darwin`), writable |
 | `cpus=8` | every core the tree has, which is seven: the X2, the three A710s and three of the A510s. The A510 at Aff1 0 runs the shim and is parked, left out of the device tree (PSCI `CPU_OFF` does not take it down on this TZ). `cpus=1` is the safe fallback |
 | `launchd_unsecure_cache=1` | launchd accepts its job cache without AMFI |
 | `wdt=-1 wdt_test=no_user_checkin` | no hardware watchdog, no userspace watchdog check-in |

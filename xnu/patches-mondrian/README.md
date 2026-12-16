@@ -55,6 +55,25 @@ get their chance
 from the SPMI key thread (`mondrian_poweroff`), since backboardd never
 engages its long-press gestures for our HID button service
 
+| `0609` | the PCM test samples the pads with signal in the ring (the tool behind the 128-bit frame finding) |
+| `0610` | the soft TDM default frame is four 32-bit slots (128 bits), so the AW88261 pair locks (`0x0311`) and plays |
+| `0611` | the `adspsoft` bring-up keeps the four-slot frame instead of resetting it to 64 bits |
+| `0612` | hBoost PBS bytes go to SID 3 and VSET is forced on every play |
+| `0613` | the hBoost SDAM write goes past the ownership gate |
+| `0614` | the hap_cfg SDAM is PPID `0x09d` on this unit's SPMI map |
+| `0619` | the side button returns to the Consumer page; `0616`'s Keyboard page did not engage long-press (measured, no gesture) |
+| `0620` | the buttons service shape SpringBoard's gesture arbiter recognises (Telephony `0x0B`/`0x01`, built-in); no long-press measured yet |
+| `0621` | the buttons service transport names CoreDevice; untested on the phone |
+| `0622` | the `irqregs` ring command and IRQ line sample counters; used to prove GPIO21 asserts low |
+| `0623` | UI-hook mask bit `0x2000` for migrationpluginwrapper |
+| `0624` | `wfile` path buffer 96 -> 256 bytes |
+| `0625` | `ls` takes an optional entry count |
+| `0626` | HFS `ls` pagination does not lose records (32-entry cap on a 319-entry directory) |
+| `0627` | UI-hook mask bits `0x4000`/`0x8000` for installd and installcoordinationd |
+| `0628` | `aks_get_lock_state` returns the `ss` flags so the first-unlock gate opens |
+| `0629` | inject the UI hook into `MobileInstallationHelperService` so the HFS+ copy path is fixed |
+| `0630` | `wfile` accepts spaces in the path |
+
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is
 `tools/check-patches.sh`'s `NN/NN` line, not a constant.

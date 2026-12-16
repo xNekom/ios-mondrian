@@ -10,8 +10,10 @@ are fitted to the free-running panel with a two-deep queue (see "The cadence"
 below).
 The other ios-sweet ports render through
 **Mesa/freedreno OpenGL ES behind CoreAnimation's OpenGL ES renderer**; none of
-them has Metal. This port's own UI composes through
-AdrenoMetal/metal2vulkan/Turnip on the same Adreno (`docs/UI_PERFORMANCE.md`).
+them has Metal. This port has both paths: the default window server uses the
+Mesa/freedreno GLES injector (`mondrian_gpu_hook=1`, measured faster), and
+`mondrianmetalui=1` selects AdrenoMetal/metal2vulkan/Turnip on the same Adreno
+(`docs/UI_PERFORMANCE.md`).
 
 The renderer's class is why Apple's assumptions survive here. The Adreno 730 is
 tile-based deferred with on-chip GMEM, the same model as Apple's GPU, so the
@@ -1368,14 +1370,15 @@ built for an immediate-mode GPU without tile memory.
   home-page transition: a capture taken immediately after a page swipe shows the
   strip of the *previous* frame around a third of the way down, and the next
   capture two seconds later is clean (`out/home-nav2.png` vs `home-nav3.png`).
-  **That strip is the capture, not the glass.** `mondrian_fb_capture_row`
+  **That strip is a temporal collage in the capture.** `mondrian_fb_capture_row`
   (`0291`) reads `fPixels`, the canvas `present()` copies the compositor's
   surface into (`0085`, `0282`, `0410`), and a full 3200-row capture takes
-  seconds over the USB row protocol. A capture that spans a transition is
-  therefore a temporal collage of two instants; the panel is command-mode and
-  receives each frame whole after the copy, so it cannot show that mix. Capture
-  a settled screen when the image is evidence, and treat a band as a capture
-  artifact until a second capture of the same instant shows it.
+  seconds over the USB row protocol. A capture that spans a transition mixes
+  two instants. The persistent band and streaks of 2026-12-11 are a different
+  case: two captures of the static corrupt screen two seconds apart are
+  byte-identical (`docs/UI_PERFORMANCE.md`), so that corruption is in the
+  source surface (or in the CPU copy's cache coherence), not a scanout tear
+  and not a capture collage.
 - **The IOVA arena leaked the ranges it freed, and a long boot paid for it.**
   Measured 2026-11-20 on a boot left running for three hours: 9 479
   `MondrianGPU: gem_new 0x1400000 refused`, the first at 10 614 s of uptime,
@@ -2031,7 +2034,11 @@ Measured 2026-11-19, two answers that settle what was open:
   with `sig 6` right after `exec com.apple.WebKit.GPU`, and the hook's `crash`
   counter moves by exactly one per attempt. So dyld loads the library in that
   process, and the black page is not a failed injection.
-- **WebKit never asks for a Metal device.** `tools/gpu/device_probe.m` interposes
+- **WebKit did not ask for a Metal device in this 2026-12-06 probe.** (Later
+  the same day, with `metal_all=1`, `com.apple.WebKit.GPU` asked for the
+  device, resolved CoreAnimation's shaders and submitted draws,
+  `docs/UI_PERFORMANCE.md`; the page still stayed black because of `w30r`
+  tiles.) `tools/gpu/device_probe.m` interposes
   `MTLCreateSystemDefaultDevice` and aborts there; with it installed the GPU
   process does not crash, the `crash` counter stays put and new `w30r` surfaces
   are created. The GPU process therefore draws through something else -- the

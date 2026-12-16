@@ -12,8 +12,10 @@ Snapdragon 8+ Gen 1): ARMv9.0, 16 KiB pages, a UFS 3.1 host, a command-mode
 AMOLED and a Goodix touch on SPI.
 
 > Experimental bring-up, not a usable phone OS. Many pieces are missing or
-> stubbed and Apple's security model is mostly off. The iOS root lives in the
-> `userdata` partition, so **installing it erases Android's user data**.
+> stubbed and Apple's security model is mostly off. The phone is dual-boot:
+> iOS lives in the `darwin` partition with the shim in `boot_a`, while Android
+> keeps slot B (`boot_b`, `super`'s `_b` partitions and its own `userdata`).
+> Never write the shim to `boot_b`.
 
 > [!IMPORTANT]
 > **Not affiliated with Apple.** This is an independent educational and
@@ -31,12 +33,12 @@ AMOLED and a Goodix touch on SPI.
 | XNU machine config, kernel boots | done | **done** |
 | Generic series (mockfs, AMFI, HFS, console, HID, SMP) | done | **done** |
 | UFS root device | done (UFSHCI 2.1) | **reads and writes** (UFS 3.1) |
-| iOS root mount | done | **done** (non-journaled HFS+ in `userdata`) |
-| Display | done (LCD, DSC) | **command-mode AMOLED, 120 Hz**; the kernel kicks the panel |
-| Touch | done (Goodix on I²C) | **done** (Goodix on SPI); home and app-switcher gestures |
+| iOS root mount | done | **done** (non-journaled HFS+ in `darwin`) |
+| Display | done (LCD, DSC) | **command-mode AMOLED, 120 Hz**; the kernel kicks the panel (single-buffer copy) |
+| Touch | done (Goodix on I²C) | **done** (Goodix on SPI); home and app-switcher gestures; gated IRQ proven |
 | Keys and battery | done (PM6150) | keys work (SPMI); battery level published from the VADC |
-| Boot menu | n/a | bypassed: the shim boots iOS directly; no Android dual boot |
-| iOS userland | boots to the home screen | yes (GPU via Mesa/freedreno GLES, touch, Settings, Bluetooth) |
+| Boot menu | n/a | bypassed: the shim boots iOS directly from `boot_a`; Android on slot B |
+| iOS userland | boots to the home screen | yes (GLES via Mesa/freedreno, touch, Settings, 32 stock apps installed) |
 
 On `sweet`, the stock bootloader boots the shim volatile, XNU mounts a journaled
 HFS+ root from `userdata` read/write, and the userland reaches the home screen
@@ -52,17 +54,17 @@ that were expensive to learn are in [`NOTES.md`](NOTES.md).
 
 ```
 ABL (stock Xiaomi bootloader, unlocked)
-  -> fastboot boot shim-boot.img            (or the image in boot_b)
+  -> fastboot boot shim-boot.img            (or the image in boot_a)
      -> shim: own MMU setup, reads the live FDT, unpacks the LZ4 payload
         -> XNU Mach-O + generated Apple Device Tree (ADT) + boot-args
-           -> XNU -> UFS driver -> HFS+ root in the userdata partition
+           -> XNU -> UFS driver -> HFS+ root in the darwin partition
               -> dyld + shared cache -> launchd -> daemons -> backboardd + SpringBoard
 ```
 
 There is no serial port (the debug UART is wired as SPI on these boards). The
 kernel draws its console into the framebuffer the bootloader leaves — 1440x3200
 at `0xb8000000` on mondrian (120 Hz tick), 1080x2400 at `0x9c000000` on sweet
-(30 Hz) — and keeps the whole log in a 4 MiB ring at the end of `userdata`
+(30 Hz) — and keeps the whole log in a 4 MiB ring at the end of the root partition (`darwin` on mondrian)
 (`0096`). The ring is written from the UFS path, so a boot reset before userland
 writes leaves the previous ring: unchanged is not proof of failure.
 
@@ -92,10 +94,11 @@ python3 tools/mkadt.py mondrian.adt --board mondrian --facts facts.txt
 
 ## Building it
 
-You need an unlocked phone, a Linux PC for the iOS root image, and a GitHub
-account for the kernel build (public repositories get free macOS runner
-minutes). **Everything on `userdata` is lost**; bootloaders, recovery, modem,
-persist and the other firmware partitions are never touched.
+You need an unlocked phone, a Linux PC for the iOS root image, and a host that
+can build the kernel (`tools/wsl/build-kernel.sh`; the hosted CI is cancelled at
+dispatch since 2026-11-17). **Everything in `darwin` is rewritten**; Android's
+slot B and `userdata` stay alone, and the bootloader, `modem` and other
+low-level firmware partitions are never touched.
 
 ### 1. Back up the phone
 
@@ -191,7 +194,7 @@ arguments default to the board's (`boards.Board.cmdline`, listed in
 
 ```sh
 tools/phone-boot.sh                    # phone in fastboot; writes no partition
-tools/flash-root.sh ios16-root.simg    # userdata only; asks first
+tools/flash-root.sh ios16-root.simg    # darwin (the iOS root); asks first
 # A root flash wipes /private/var/vm, which is where every run-time file lives:
 # the Metal runtime, Turnip, the UI hook and the stock wallpaper and its blur
 # copy. Without them the phone comes up with no Metal (the wallpaper is iOS's
@@ -200,17 +203,18 @@ tools/flash-root.sh ios16-root.simg    # userdata only; asks first
 # back, verified, in one pass:
 tools/deploy-userspace.sh
 # A root flash overwrites the touch firmware: it lives in the 64 blocks in
-# front of the log ring at the end of userdata. Restore it or the panel
+# front of the log ring at the end of darwin. Restore it or the panel
 # answers nothing ("bad firmware blob" / "no firmware, no reports" in the
 # ring): tools/flash-touch-firmware.sh goodix_firmware_m11a.bin, run from a
 # recovery with adb, and push the blob rather than piping it (a `dd` fed by
 # `adb shell ... < file` arrived corrupted; `adb push` + a device-side `dd`
 # verified by md5 does not).
-fastboot getvar current-slot           # must be b
-fastboot flash boot_b shim/out/shim-boot.img
-# No recovery boots here: `fastboot boot` refuses the OrangeFox images and
-# `boot_b` lands in fastboot; vendor blobs come from the ROM instead
-# (tools/super-extract.py). `fastboot.exe` takes `C:\...`, never `/mnt/c`.
+fastboot getvar current-slot           # must be a
+fastboot flash boot_a shim/out/shim-boot.img
+# boot_b is Android's kernel and is never written. The recovery is reached
+# with `fastboot reboot recovery` (boot_b's kernel + recovery_b's OrangeFox
+# ramdisk); vendor blobs come from the ROM instead (tools/super-extract.py).
+# `fastboot.exe` takes `C:\...`, never `/mnt/c`.
 tools/build-mondrian-ui-hook.sh out/gpu/mondrian-ui-hook.dylib
 # a kernel build embeds it (tools/gen-glblob.py); glblob=1 boots that copy
 sudo tools/install-ui-hook.sh ios16-root.img DYLIB   # or burn it into the image
