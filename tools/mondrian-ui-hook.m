@@ -11447,12 +11447,13 @@ mondrian_library_step(void)
 	unsigned count, i;
 	int on = mondrian_fix_on("/private/var/vm/mondrian-nolibrary");
 	/*
-	 * iOS uses the library's live CABackdropLayer for its background, and on
-	 * this port it does blur the settled view once the wallpaper is real. Paint
-	 * no substitute by default. The old painted background is kept behind a
-	 * switch for an A/B: create /private/var/vm/mondrian-library-substitute.
+	 * The library's live CABackdropLayer renders horizontal streaks over its
+	 * lower half on this port's GLES renderer (measured 2026-12-16: the live
+	 * backdrop showed the streaks; the substitute layer rendered clean). Paint
+	 * the substitute by default; a file containing `0` restores the live
+	 * backdrop for an A/B.
 	 */
-	int substitute = mondrian_file_on("/private/var/vm/mondrian-library-substitute");
+	int substitute = mondrian_fix_on("/private/var/vm/mondrian-library-substitute");
 
 	if (!substitute) {
 		static unsigned said;
