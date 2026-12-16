@@ -19540,6 +19540,16 @@ mondrian_install_library_hook(void)
 		}
 	}
 
+	/*
+	 * The library swizzles are diagnostics and stay off by default: with
+	 * the passwd lookup unblocked Photos now reaches
+	 * +[PLPhotoLibrary newPhotoLibraryWithName:...], and the diagnostic
+	 * probes there are not part of the working path. The marker
+	 * /private/var/vm/mondrian-photoprobe re-arms them.
+	 */
+	if (access("/private/var/vm/mondrian-photoprobe", F_OK) != 0) {
+		return;
+	}
 	for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
 		Class cls = objc_getClass(classes[i]);
 		Method method = cls != Nil ? class_getClassMethod(cls,
@@ -19554,17 +19564,14 @@ mondrian_install_library_hook(void)
 			    (IMP)mondrian_library_mode_log);
 		}
 	}
-	{
-		Class pm = objc_getClass("PLPhotoLibraryPathManager");
-		Method compare = pm != Nil ? class_getInstanceMethod(pm,
-		    sel_registerName("setOrCompareLibraryURL:")) : NULL;
-
-		if (compare != NULL) {
-			mondrian_seturl_original = (void (*)(id, SEL, id))
-			    method_setImplementation(compare,
-			    (IMP)mondrian_seturl_log);
-		}
-	}
+	/*
+	 * The setOrCompareLibraryURL: diagnostic swizzle is not installed: its
+	 * first call ran the all-classes probe from a PhotoLibraryServices
+	 * worker while the app main thread was starting UIKit, and the two
+	 * deadlocked inside objc/libdispatch (measured 2026-12-16: main in
+	 * px_photoLibrary's os_unfair_lock wait, worker in UIFoundation's
+	 * dispatch_once). Its logging is not needed to make the library work.
+	 */
 	{
 		Class pl = objc_getClass("PLPhotoLibrary");
 		Method init = pl != Nil ? class_getInstanceMethod(pl,
@@ -21648,6 +21655,20 @@ static void
 mondrian_install_ui_hooks(void)
 {
 	console_fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	/*
+	 * AppSupport's CPSharedResourcesDirectory (`__TEXT+0x3998`) checks the
+	 * cache dictionary, then IPHONE_SHARED_RESOURCES_DIRECTORY, then
+	 * getpwuid(uid)->pw_dir, and logs `Returning NULL path ... for uid 501`
+	 * when all miss. assetsd, launched by launchd with this hook injected,
+	 * fails that passwd lookup and aborts before creating
+	 * Media/PhotoData/Photos.sqlite; give it the variable the function
+	 * reads before it reaches getpwuid.
+	 */
+	if (getprogname() != NULL && strcmp(getprogname(), "assetsd") == 0 &&
+	    getenv("IPHONE_SHARED_RESOURCES_DIRECTORY") == NULL) {
+		setenv("IPHONE_SHARED_RESOURCES_DIRECTORY", "/private/var/mobile", 1);
+		say("MONDRIAN ASSETSD: IPHONE_SHARED_RESOURCES_DIRECTORY=/private/var/mobile\n");
+	}
 	mondrian_haptic_bridge();
 	if (getprogname() != NULL &&
 	    strcmp(getprogname(), "containermanagerd") == 0) {
