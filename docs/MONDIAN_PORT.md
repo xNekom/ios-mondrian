@@ -321,7 +321,7 @@ measurement date.
 | App switcher | broken | black cards; synthetic swipes never open it | `docs/MONDIAN_PORT.md` | open via switcher selector, capture surface |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
-| Photos / assetsd | broken | app aborts; `CPSharedResourcesDirectory` NULL for uid 501; EMFILE | `docs/MONDIAN_PORT.md` | decode the lookup in the dyld cache |
+| Photos / assetsd | broken | app aborts; `CPSharedResourcesDirectory` NULL for uid 501; EMFILE; lookup decoded in AppSupport `0x1914d1998` (env var, then `getpwuid`) | `docs/MONDIAN_PORT.md` | answer `IPHONE_SHARED_RESOURCES_DIRECTORY` or `getpwuid(501)->pw_dir` |
 | Safari / WebKit | works | local HTTP page and PNG render (2026-12-16); hook writes `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` to MobileSafari's plist | `docs/UI_PERFORMANCE.md` | HTTPS/internet when the Wi-Fi round trip lands |
 | Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
 | Speakers / media | partial | audible (user, 2026-12-12); default cmdline now carries `mondrianaudioprobe=2` first and both amps lock at `0x0311` (2026-12-16) | `docs/MONDIAN_AUDIO.md` | real sound request + ear check |
@@ -567,11 +567,21 @@ exported symbol, so interposing it by name aborts dyld; the interpose was
 removed. The passwd database is the stock 20H392 one (`mobile` is uid 501), and
 the stock 20H392 IPSW carries no `opendirectoryd` or
 `com.apple.opendirectoryd.plist` at all, so restoring it from the IPSW is not a
-path. The lookup behind `com.apple.system.opendirectoryd.api` has to be
-decoded in the dyld cache (or answered by the donor's container-path fix,
-`ios-redfin` patch 0990). `PhotosFileProvider` and Phone still fail.
+path. `PhotosFileProvider` and Phone still fail.
 `docs/REFERENCE_PORTS.md` records that `ios-apollo` also leaves `assetsd`
 dying with SIGABRT.
+
+Measured by disassembling the extracted `AppSupport.framework`
+(`tools/dsc-image.py /root/dsccache AppSupport`): the lookup is the function at
+`0x1914d1998` (`__TEXT+0x3998`). It takes the uid, checks a lock-protected
+cached path dictionary keyed by uid, then uses the environment variable
+`IPHONE_SHARED_RESOURCES_DIRECTORY` if set, else `getpwuid(uid)` and its
+`pw_dir` field (`+0x30`), and caches the result; if all three are missing it
+logs `Returning NULL path from CPSharedResourcesDirectory for uid %d` and
+returns NULL. The next fixes to test are giving the `com.apple.assetsd` job
+`IPHONE_SHARED_RESOURCES_DIRECTORY` (launchd environment), or answering
+`getpwuid(501)` with a `pw_dir` (the stock lookup goes through the missing
+opendirectoryd).
 
 **The app switcher's cards are black.** The kernel's exec hook logs
 `MONDRIAN EXECFAIL /usr/local/bin/snapshottool err 2`, but the stock 16.7.16
