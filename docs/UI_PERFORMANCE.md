@@ -1993,7 +1993,16 @@ boot each, so the three columns differ only in what changed:
   again does not make the migrator install it either: the bar advances
   to ~97% over ~27 minutes while staged, journal and PromiseStaging
   stay untouched (measured 2026-12-16). The job the daemon executed in
-  December was the probe's, not the migrator's. Do not open the gate on a flashed root: it
+  December was the probe's, not the migrator's. Re-running that probe
+  with the complete bundle restored executes the same way
+  (2026-12-16): `staged_system_apps` measures mode 0777 uid 501 and
+  chmod succeeds, yet the daemon's rename still fails EACCES when our
+  job gets there first -- and when the migrator's own job gets there
+  first (its CreatingProcess coordinator) it consumes the staged
+  bundle itself (staged empties, one new PromiseStaging dir while the
+  job runs, then the staging copy is deleted with the job). Either way
+  installd shows nothing: no journal entry at any poll, no app
+  container, no icon after reboot (Utilities unchanged). Do not open the gate on a flashed root: it
   can delete the staged bundles without installing anything, and the
   remaining copies live only in the host image.
 - **Wallpapers set and render; the Settings previews do not (measured
