@@ -21493,6 +21493,156 @@ mondrian_mi_hooks_thread(void *unused)
 	return NULL;
 }
 
+/*
+ * WebKit on iOS 16 draws DOM content in the GPU process by default ("GPU
+ * Process: DOM Rendering"); on this port that process never paints the page
+ * surfaces (measured 2026-12-16: with the flag off, WebContent paints its own
+ * 8-bit surfaces and Safari shows the page). The feature is the experimental
+ * default `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled` in the app's
+ * own preferences. Writing it through CFPreferences from an injected dylib
+ * crashed MobileSafari in CoreFoundation, so the value is written straight to
+ * MobileSafari's container plist from SpringBoard before Safari starts.
+ * `/private/var/vm/mondrian-safari-domgpu` keeps the default on for an A/B.
+ */
+static void
+mondrian_safari_dom_pref(void)
+{
+	static int done;
+	const char *base = "/private/var/mobile/Containers/Data/Application";
+	const char *needle = "com.apple.mobilesafari";
+	const char *keyname = "WebKitExperimentalUseGPUProcessForDOMRenderingEnabled";
+	DIR *dir;
+	struct dirent *entry;
+
+	if (done || getprogname() == NULL ||
+	    __builtin_strcmp(getprogname(), "SpringBoard") != 0 ||
+	    access("/private/var/vm/mondrian-safari-domgpu", F_OK) == 0) {
+		return;
+	}
+	done = 1;
+	dir = opendir(base);
+	if (dir == NULL) {
+		return;
+	}
+	while ((entry = readdir(dir)) != NULL) {
+		char meta[700], pref[700], tmp[720];
+		char mtext[4096];
+		FILE *f;
+		size_t n;
+		unsigned char *bytes = NULL;
+		CFDataRef data = NULL, out = NULL;
+		CFPropertyListRef plist = NULL;
+		CFStringRef key = NULL;
+		CFBooleanRef cur = NULL;
+		int ok = 0;
+
+		if (entry->d_name[0] == '.') {
+			continue;
+		}
+		snprintf(meta, sizeof(meta), "%s/%s/.com.apple.mobile_container_manager.metadata.plist",
+		    base, entry->d_name);
+		f = fopen(meta, "rb");
+		if (f == NULL) {
+			continue;
+		}
+		n = fread(mtext, 1, sizeof(mtext) - 1, f);
+		fclose(f);
+		mtext[n] = '\0';
+		if (strstr(mtext, needle) == NULL) {
+			continue;
+		}
+		closedir(dir);
+		snprintf(pref, sizeof(pref),
+		    "%s/%s/Library/Preferences/com.apple.mobilesafari.plist",
+		    base, entry->d_name);
+		f = fopen(pref, "rb");
+		if (f != NULL) {
+			bytes = malloc(262144);
+			if (bytes != NULL) {
+				n = fread(bytes, 1, 262144, f);
+				data = CFDataCreate(NULL, bytes, (CFIndex)n);
+			}
+			fclose(f);
+		}
+		if (data != NULL) {
+			plist = CFPropertyListCreateWithData(NULL, data, 0, NULL, NULL);
+		}
+		key = CFStringCreateWithCString(NULL, keyname, kCFStringEncodingUTF8);
+		if (key != NULL && plist != NULL &&
+		    CFGetTypeID(plist) == CFDictionaryGetTypeID()) {
+			cur = (CFBooleanRef)CFDictionaryGetValue(
+			    (CFDictionaryRef)plist, key);
+			if (cur != NULL &&
+			    CFGetTypeID(cur) == CFBooleanGetTypeID() &&
+			    CFBooleanGetValue(cur) == false) {
+				ok = 2;	/* already off: nothing to write */
+			}
+		}
+		if (key != NULL && ok == 0) {
+			CFMutableDictionaryRef m = NULL;
+
+			if (plist != NULL &&
+			    CFGetTypeID(plist) == CFDictionaryGetTypeID()) {
+				m = CFDictionaryCreateMutableCopy(NULL, 0,
+				    (CFDictionaryRef)plist);
+			} else {
+				m = CFDictionaryCreateMutable(NULL, 0,
+				    &kCFTypeDictionaryKeyCallBacks,
+				    &kCFTypeDictionaryValueCallBacks);
+			}
+			if (m != NULL) {
+				CFDictionarySetValue(m, key, kCFBooleanFalse);
+				out = CFPropertyListCreateData(NULL, m,
+				    kCFPropertyListBinaryFormat_v1_0, 0, NULL);
+				CFRelease(m);
+			}
+		}
+		if (out != NULL) {
+			snprintf(tmp, sizeof(tmp), "%s.tmp", pref);
+			f = fopen(tmp, "wb");
+			if (f != NULL) {
+				n = fwrite(CFDataGetBytePtr(out), 1,
+				    (size_t)CFDataGetLength(out), f);
+				fclose(f);
+				if (n == (size_t)CFDataGetLength(out) &&
+				    rename(tmp, pref) == 0) {
+					ok = 1;
+				} else {
+					unlink(tmp);
+				}
+			}
+		}
+		if (ok == 1) {
+			char line[220];
+
+			snprintf(line, sizeof(line),
+			    "MONDRIAN SAFARI: DOM rendering off in %s\n", pref);
+			say(line);
+		} else if (ok == 0) {
+			char line[220];
+
+			snprintf(line, sizeof(line),
+			    "MONDRIAN SAFARI: cannot write %s\n", pref);
+			say(line);
+		}
+		if (out != NULL) {
+			CFRelease(out);
+		}
+		if (plist != NULL) {
+			CFRelease(plist);
+		}
+		if (data != NULL) {
+			CFRelease(data);
+		}
+		if (key != NULL) {
+			CFRelease(key);
+		}
+		free(bytes);
+		return;
+	}
+	closedir(dir);
+}
+
 __attribute__((constructor))
 static void
 mondrian_install_ui_hooks(void)
@@ -21567,6 +21717,7 @@ mondrian_install_ui_hooks(void)
 	if (getprogname() != NULL && strcmp(getprogname(), "SpringBoard") == 0) {
 		pthread_t opener;
 
+		mondrian_safari_dom_pref();
 		if (pthread_create(&opener, NULL, mondrian_open_thread, NULL) == 0) {
 			(void)pthread_detach(opener);
 		}
