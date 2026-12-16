@@ -1,4 +1,4 @@
-# Watermark and verdict per tracked branch.
+﻿# Watermark and verdict per tracked branch.
 #
 # A watermark is the last commit reviewed for this port. A verdict says what
 # was decided about the commits up to that point: "taken", "read-only" or
@@ -17,7 +17,7 @@ policy = "one verdict per commit; no silent merge; no rebase of a pushed branch"
 ref = "origin/mondrian"
 url = "https://github.com/xNekom/ios-mondrian"
 kind = "main"
-watermark = "b60d43706e7c34d66a4814fd08685195f7a15881"
+watermark = "52fe5174882bdec2a3a5526b9fe2ee0fc5956c7b"
 verdict = "taken"
 note = "Boot-proven base for the iOS 16 port (tag boot-proven-20261216). The hosted CI is cancelled at dispatch; build with tools/wsl/build-kernel.sh."
 
