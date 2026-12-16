@@ -545,7 +545,12 @@ The donor fix is to reset the MobileGestalt cache after the ADT declares
 HTTP server on the USB host at `192.168.7.1:8000` answering `GET /?m=2` with
 200 (measured 2026-12-16, opened through `/private/var/vm/mondrian-open`)
 still left Safari's page area black, so the network path works and WebKit's
-surface drawing is the defect.
+surface drawing is the defect. A probe that mapped `w30r`/`l10r`/`w30R`/`b3a8`
+to one-plane BGRA for `com.apple.WebKit*` processes made `com.apple.WebKit.GPU`
+create BGRA surfaces (`MONDRIAN SURF: com.apple.WebKit.GPU create ... fmt
+0x42475241`, measured 2026-12-16) but the page stayed black; the probe was
+reverted. The remaining donor steps are `CAEnableDeepFramebuffer=NO` and the
+cached MobileGestalt answer (the systemgroup container is absent on this root).
 
 **Photos does not open: `assetsd` dies in `CPSharedResourcesDirectory`.**
 MobileSlideShow aborts at launch with `Access to the photo library is not
