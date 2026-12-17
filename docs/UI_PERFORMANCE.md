@@ -3499,10 +3499,15 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    `stock PNG loaded` and no `painted` lines; `out/wp-fix-home.png`,
    `out/wp-fix-applib.png` and `out/wp-fix-lock.png` show the system Pride wallpaper on
    home/lock and its live blurred backdrop in App Library with slate card fallbacks
-   (no staged wallpaper layer). The tiny white dot in the black area lower-left of the
-   Apple logo during boot is the system ProgressUI boot progress bar starting to fill
-   (measured 2026-12-17: it grows horizontally from 3 to 6 half-scale pixels in 6 s),
-   not a dead panel pixel. Point 8's scanout race is separate and still unmeasured with
+   (no staged wallpaper layer). The small pill below the
+   Apple logo during boot (panel x 648 growing right, y 2126..2142) is not
+   the system ProgressUI progress bar: hiding both backboardd PUI windows
+   removed the logo and left the pill (measured 2026-12-17), and the GL
+   place trace over that rect never saw its colours in the render target.
+   `0638` scrubs it in the present copy when the dark/grey/dark band
+   pattern is present in any column of the rect; the writer is still
+   unnamed, so treat any new claim about its source with suspicion until
+   a scrub log line (`MONDRIAN FB: dot scrub`) is seen next to it. Point 8's scanout race is separate and still unmeasured with
    a capture on the glass.
 
 10. **The double-buffer prototype alternated frames and was removed (measured 2026-12-16).**
@@ -3519,3 +3524,25 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     SBRootFolderView paint was removed, and with the WWDC 2022 still and blur staged plus
     `/private/var/vm/mondrian-wallpaint` armed, home and App Library now show the same
     wallpaper family (`out/final-clean-home.png`, `out/final-clean-applib.png`).
+
+11. **120 Hz refresh and 480 Hz touch sampling are requirements, not current
+    facts (measured 2026-12-17).** The panel timing is switched to 120 Hz
+    once (`timing@2` command sequence from the live DT) and the display tick
+    is fixed at 120 Hz; CoreAnimation's published mode is that same 120 Hz
+    timing. The tick only copies records that are queued, so at rest it
+    costs the timer and the touch wakeup, not a frame copy; the heat under
+    motion is CPU/GPU work, which `0635` caps (first step 76 °C: idle about
+    65 °C, brief level-1 excursions to 77.1 °C during switcher drags, back
+    to level 0 near 68 °C in the same drags, no runaway). A 120-to-60 panel
+    mode switch on idle is not implemented: it needs the 60 Hz timing
+    sequence (`timing@0`/`timing@1` in the DT) coupled to the tick period
+    and to tsleep-fed consumers (touch wakeup, sampler tick), and that
+    coupling is unmeasured. Touch publishes at most one event per display
+    tick (120/s) and the part itself produces reports at about 100 Hz in
+    the current firmware configuration; 480 Hz sampling needs the scan-rate
+    configuration the vendor writes for its game mode. Our ic_info parse
+    reads `counts 0 6 0 0 0` (no active scan rates listed), which is either
+    a parse offset error or proof the config block carries the rate
+    elsewhere. Next step for that item: dump the full 193-byte ic_info and
+    the config block the vendor driver writes, against mainline
+    `goodix_berlin`, before writing any register.

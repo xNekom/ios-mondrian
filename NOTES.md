@@ -113,11 +113,18 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   normal boot 2026-12-16). GX/IFPC collapse is still absent. The panel
   double-buffer prototype (`0633`) was built and booted but alternated frames
   and mixed captures; it was removed (measurement in
-  `docs/UI_PERFORMANCE.md` item 10). The hook's icon walk capped at 8 views,
-  so only
-  those icons got bundle artwork; raising the cap to 64 paints page-1 icons and
-  the dock, with Calendar, Reminders and Wallet still label-only (measured
-  2026-12-16). The panel is a single buffer copied by the CPU.
+  `docs/UI_PERFORMANCE.md` item 10). The hook walks the HomeScreen window for
+  `SBIconView`s and paints bundle artwork into its own tagged `UIImageView`;
+  since 2026-12-17 it also repaints or clears that view whenever `setIcon:`
+  hands the recycled view a different icon (before, a rebuilt layout left
+  Health/Settings, Clock/Podcasts and Maps/News with each other's artwork).
+  Bundles without a readable `AppIcon60x60@2x.png` (Calendar, Reminders,
+  Wallet, Contacts, Calculator, Voice Memos) get no bundle artwork; the hook
+  clears its view so SpringBoard's own icon shows. Canvas and icon geometry:
+  1440x3200 panel and canvas at stride 5760, `UIScreen` 480.0x1066.7 pt at
+  scale 3.00, `SBIconView` 64x78 pt, our artwork frame 64x64 pt, and the
+  bundle PNGs are 120x120 px (the root has no @3x copies for these bundles).
+  The panel is a single buffer copied by the CPU.
   The App Library's lower-half streaks are the live `CABackdropLayer` blur on
   the GLES renderer, not the panel copy: at rest `fps 2` reads 0 panel changes.
   The hook no longer substitutes a staged wallpaper or App Library background
@@ -128,10 +135,13 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   substitute are debug opt-ins (`mondrian-wallpaper-fill`,
   `mondrian-wallpaper-overlay`, `mondrian-library-substitute`,
   `mondrian-cardblur`) and `deploy-userspace.sh` removes old triggers. The
-  tiny white dot in the black area lower-left of the Apple logo during boot is
-  the iOS ProgressUI boot progress bar starting to fill (measured 2026-12-17:
-  it grows horizontally from 3 to 6 half-scale pixels in 6 s), not a dead
-  panel pixel. The single-buffer scanout tear remains unmeasured on the
+  small pill below the Apple logo during boot (panel x 648 growing right,
+  y 2126..2142, dark/grey/dark bands) is not the ProgressUI progress bar:
+  hiding both backboardd PUI windows removed the logo and left the pill
+  (measured 2026-12-17), and the GL place trace never saw its colours in
+  the render target. `0638` scrubs it in the present copy when the band
+  pattern is present; its writer is still unnamed. The single-buffer
+  scanout tear remains unmeasured on the
   glass. `skip-dealloc` avoids the AegirPoster NanoUniverse SIGTRAP; the
   poster's command buffer is still nil (`cb=0`) and the quad view paused
   (`docs/MONDIAN_GPU.md`).
@@ -195,8 +205,18 @@ Current blockers, in order:
    occasional worker wedge remain; sleep/wake still needs a suspend path.
 3. **UI: 120 Hz and the display corruption are unresolved.** The GLES window
    server reaches 92-119 fps on swipes and 101-112 on Settings scrolls at
-   thermal level 0-1; `0635` replaces the old 84 C row-0 cap (10-11 fps) with
-   four steps at 72/76/80/84 C and one-step releases; switcher drag commits
+   thermal level 0-1; with the first thermal step at 76 °C the same scrolls
+   peak at 113-115 fps and switcher drags at 37-62 fps, the hottest reading
+   77.1 °C with level 0 restored near 68 °C (measured 2026-12-17). The
+   120 Hz panel/tick is constant today and touch publishes at most one
+   event per tick over a part producing about 100 reports/s; on-demand
+   120-to-60 switching and 480 Hz sampling are open work items with the
+   measurements and the next step in `docs/UI_PERFORMANCE.md` item 11.
+   `0635` replaces the old 84 C row-0 cap (10-11 fps) with
+   four steps at 76/80/84/88 C and one-step releases (the first step moved
+   from 72 C on 2026-12-17: the phone idles at about 65 C and a scroll
+   reached the old cap within seconds, measured in `docs/MONDIAN_POWER.md`);
+   switcher drag commits
    reached 24/s at level 1 and level 2 capped d0/d1/d2 to rows 7/8/10 at
    76.3 C (`docs/UI_PERFORMANCE.md`). The black band and streaks that follow both
    renderers are not yet attributed: two captures of the static corrupt screen

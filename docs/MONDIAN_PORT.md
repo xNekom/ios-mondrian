@@ -317,7 +317,7 @@ measurement date.
 | Brightness | partial | manual slider via DCS `0x51` (2026-12-02); auto needs SLPI ALS | `docs/MONDIAN_POWER.md` | SLPI sensor path |
 | Lock screen / vibrancy | partial | clock painted by the hook; portals draw nothing | `docs/UI_PERFORMANCE.md` | re-measure on GLES |
 | Wallpapers | partial | stills work; previews gray, Astronomy white, banding; poster `cb=0`, `setPaused:YES` | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_GPU.md` | CK probe + XR10/queue logging |
-| Home icons | partial | icon walk cap 8 -> 64 paints page-1 icons and dock; Calendar, Reminders, Wallet still label-only (2026-12-16) | `docs/UI_PERFORMANCE.md` | check those bundles' artwork |
+| Home icons | works | page-1 icons and dock painted; stale artwork on recycled `SBIconView`s fixed and bundle-less icons cleared to SpringBoard's own (2026-12-17); labels match artwork | `docs/MONDIAN_GPU.md` | keep the icon-to-bundle mapping on `setIcon:` reuse |
 | App switcher | works | background and foreground cards draw app snapshots; the foreground live scene view is hidden and the snapshot view shown (`SWLIVE`, 2026-12-17), gated on `isAnySwitcherVisible` and restored when the switcher closes so foreground apps do not stay black | `docs/MONDIAN_PORT.md` | measure scroll after the live handoff |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
@@ -332,7 +332,7 @@ measurement date.
 | Bluetooth | partial | LE scan and PC-initiated pairing; `bluetoothd` SIGABRT twice per boot; no A2DP | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
 | Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
 | Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
-| Thermal | works | `0635` four steps 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; level 1/2/3 caps measured (2026-12-17) | `docs/MONDIAN_POWER.md` | sensor calibration; GPU-domain cooling policy |
+| Thermal | works | `0635` four steps 76/80/84/88 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; first step raised from 72 C after the 2026-12-17 A/B (scroll peaks 110-113 -> 114-116 fps) | `docs/MONDIAN_POWER.md` | sensor calibration; GPU-domain cooling policy |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
 | Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), Bank 0/Bank 1, streaming: 128x128 1/1 and 60/60 (`data=24576`), 320x240 6/6 (`data=147456`), 1280x720 3/3 (`data=1413120`, bigger slots + 512 KiB SMMU table), `/dev/mondrian-video` probe capture and streaming decode service (720p 3/3 via `tools/mondrian-video-stream.c`, 2026-12-17); `venusd` adapter and `vtvenus` plug-in build but VideoToolbox still fails `-11819` before connecting | `docs/MONDIAN_VIDEO.md` | VideoToolbox session bridge |
 | Camera | blocked | CCI reads 0/0; `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and the bus stays 0/0 | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | user meter reading at the camera connector |

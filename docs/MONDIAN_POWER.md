@@ -167,13 +167,19 @@ gates a thermal decision, not a calibrated degree.
 ### Thermal pressure
 
 The sensors drive something. A thread samples the hottest block-0 sensor twice
-a second and caps the CPU through the EPSS governor in four steps: at 72 °C
-three fifths of each domain's rows, at 76 °C one half, at 80 °C two fifths, and
-at 84 °C one quarter with a floor of two rows (never row 0). A cooler reading
+a second and caps the CPU through the EPSS governor in four steps: at 76 °C
+three fifths of each domain's rows, at 80 °C one half, at 84 °C two fifths, and
+at 88 °C one quarter with a floor of two rows (never row 0). A cooler reading
 releases one step at a time with 4 °C of hysteresis per step; level 1 keeps the
-older 7 °C band, so level 0 returns below 65 °C. The governor keeps running
+older 7 °C band, so level 0 returns below 69 °C. The governor keeps running
 underneath, so releasing gives the frequency back to the load instead of to a
-value chosen here.
+value chosen here. The first step moved from 72 °C on 2026-12-17: measured
+that day, the phone sits at about 65 °C idle and a Settings scroll reached
+the old cap within seconds (domain 0 held at 1228 MHz), and a `thermalthr=78`
+A/B read compositor peaks of 114-116 fps on scrolls against 110-113 at the
+72 °C cap, with the hottest reading at 82.5 °C; the frame cost itself
+(about 6.4 ms, submit-bound) barely moved, so 76 °C is the compromise, not
+a frame-rate fix.
 
 The thresholds started at 62/72 °C with the release at 55 °C and that was too
 early: the SoC throttles itself at 83-86 °C (measured 2026-12-07, with this loop
@@ -182,10 +188,10 @@ off: at 84 °C the panel copy doubled from 3.7 to 15 ms and the fence wait from
 before the hardware would have asked. 84 °C is where the hardware's own limit
 is; the CPU is not the phone's only heat source and the unit still gets hot to
 hold, which is the price of the dedicated-test-unit policy. `0635` split the old
-two-step ceiling (3/5 of the rows at 72 °C, row 0 at 84 °C) into the four steps
+two-step ceiling (3/5 of the rows at 72 °C, row 0 at 84 °C) into four steps
 above: the row-0 cap parked every domain at 300/633/787 MHz and measured
 10-11 fps on the UI at the hardware's own throttle point, while the last step
-now keeps a quarter of the rows with a two-row floor.
+keeps a quarter of the rows with a two-row floor.
 
 `tools/usb-ring.py thermal` prints the decision and the p-states behind it
 (`thermal 68.9 C level 1 d0 8/14 1228 MHz cap 8 d1 10/17 1651 MHz cap 10`) and

@@ -1187,6 +1187,24 @@ built for an immediate-mode GPU without tile memory.
   `icon Photos own 1 image 1 contents 1` -- the view is still ours, still holds
   the image, and the layer has contents for the first time on this port.
 
+  The tagged subview follows the recycled `SBIconView`, not the icon: when
+  SpringBoard rebuilds the layout and hands a view a different model, the old
+  image stayed. Measured 2026-12-17 (`out/home-now.png`): Health showed
+  Settings, Settings showed Health, Clock showed Podcasts, News showed Clock,
+  Podcasts showed Mail and Maps showed News. `mondrian_icon_view_update` now
+  keys the painted image to the icon pointer through an associated object and
+  repaints (or clears, when the new bundle has no PNG) on every `setIcon:`;
+  the 2026-12-17 captures `out/now-bt.png` and `out/dot-home.png` show every
+  label with its own artwork. The resolution is natively correct: a 1440x3200
+  panel and canvas (stride 5760, 1:1 CPU copy), `UIScreen` 480.0x1066.7 pt at
+  scale 3.00, `SBIconView` 64x78 pt with the artwork square at 64x64 pt. The
+  bundle PNGs are 120x120 px (`AppIcon60x60@2x.png`, `UIImage` reports
+  60x60 pt); the root ships no @3x copies for these bundles, so the 192 px
+  drawn square is upscaled from 120 px rather than downsampled. Calendar,
+  Reminders, Wallet, Contacts, Calculator and Voice Memos have no readable
+  bundle PNG; clearing the hook's view lets SpringBoard's own icon draw, and
+  those icons are correct in the same captures.
+
 - **The panel is command mode, and the kernel kicks it.** A store into the
   framebuffer memory never reaches the panel: the DSI interface takes one
   `CTL_START` per frame, which is why a frozen display is not a dark one. The
