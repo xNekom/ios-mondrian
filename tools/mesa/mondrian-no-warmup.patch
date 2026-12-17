@@ -1,0 +1,34 @@
+Disable the A725/A730 command-buffer-start compute dispatch
+
+Turnip's SP warm-up kernel (fd6_emit_init_cmdbuf_start_a725_quirk) was
+imported speculatively; upstream says its purpose is unknown. On this port
+the boot-home-screen CP wedge with gpusyncwrites=1 leaves the fenced
+submission inside its client IB, whose first command is the warm-up IB.
+Both enable checks are made false so the code stays compiled for reference
+but no warm-up IB is built or emitted: a libOSMesa built with these two
+conditions false ran 24 boots with no fence gate (21 with the CP started;
+the 3 others failed earlier at the separate GMU HFI queue race fixed in
+xnu 0657), against 2 of 12 boots wedged with the warm-up enabled.
+
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_context.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_context.cc
+@@ -328,7 +328,7 @@
+    fd6_ctx->restore = ring;
+ 
+    pctx = fd_context_init_tc(pctx, flags);
+-   if (pctx && CHIP == A7XX && screen->info->a7xx.cmdbuf_start_a725_quirk &&
++   if (pctx && CHIP == A7XX && 0 /* MONDRIAN_NO_WARMUP */ && screen->info->a7xx.cmdbuf_start_a725_quirk &&
+        !fd6_emit_init_cmdbuf_start_a725_quirk(fd6_ctx)) {
+       pctx->destroy(pctx);
+       return NULL;
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_emit.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_emit.cc
+@@ -1246,7 +1246,7 @@
+    fd6_emit_ib(ring, fd6_context(ctx)->restore);
+    fd6_emit_ccu_cntl<CHIP>(ring, screen, false);
+ 
+-   if (CHIP == A7XX && screen->info->a7xx.cmdbuf_start_a725_quirk) {
++   if (CHIP == A7XX && 0 /* MONDRIAN_NO_WARMUP */ && screen->info->a7xx.cmdbuf_start_a725_quirk) {
+       static bool warmup_logged;
+       if (!warmup_logged) {
+          warmup_logged = true;

@@ -150,6 +150,20 @@ if ! grep -q 'FD_BO_HEAP_BLOCK_SIZE (64' "$src/src/freedreno/drm/freedreno_priv.
 	fi
 fi
 
+# The A725/A730 command-buffer-start warm-up is a speculative Turnip import
+# whose compute dispatch is the first command of the boot submission that
+# wedges with gpusyncwrites=1 (tools/mesa/mondrian-no-warmup.patch).
+nowarmpatch=$root/tools/mesa/mondrian-no-warmup.patch
+if ! grep -q 'MONDRIAN_NO_WARMUP' "$src/src/gallium/drivers/freedreno/a6xx/fd6_context.cc" ||
+    ! grep -q 'MONDRIAN_NO_WARMUP' "$src/src/gallium/drivers/freedreno/a6xx/fd6_emit.cc"; then
+	echo "== disabling the A725/A730 warm-up"
+	if ! patch -p1 -d "$src" --batch --forward --no-backup-if-mismatch \
+		< "$nowarmpatch"; then
+		echo "error: could not apply $nowarmpatch" >&2
+		exit 1
+	fi
+fi
+
 # meson, and the python modules Mesa's generators import.
 if [ ! -x "$out/venv/bin/meson" ]; then
 	echo "== creating $out/venv"
