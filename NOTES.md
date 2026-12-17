@@ -221,11 +221,16 @@ Current blockers, in order:
    (1.8-1.9 outside) and 14 submits a frame (program reads the picture 10,
    texture written 3, draw after a picture read 2): renderer submit cost is
    the next fluidity front (`docs/UI_PERFORMANCE.md` item 12; runtime flush
-   switch in `tools/gpu/eagl.c`). `0642` drops the GPU to the idle OPP
-   (285 MHz) after two seconds at <= 24 submits: the live Clock redraw at
-   10 fps kept the 0631 "no submission for 1 s" rule from ever firing
-   (`gpuperf 13` at rest; measured after `0642`: `idle vote 2 (285 MHz)`,
-   `gpuperf 2`). `0641` reads one 26-byte touch block a tick (status 0 means
+   switch in `tools/gpu/eagl.c`). `0644` drops the GPU to the idle OPP
+   (285 MHz) on presented frames: two 250 ms windows at <= 24 frames/s with
+   no finger down; a finger or a window above 24 frames/s brings the active
+   OPP back. Frames, not submits: one 10 fps Clock frame carries 10-13
+   submits, so the submit-rate rule of `0642` read the Clock as heavy use
+   and `gpuperf` stayed 13 at rest on the home screen (measured on the
+   14:02 image). On the 14:10 image the vote holds at idle: `idle vote 2
+   (285 MHz) 3 frames/s`, `gpuperf 2` for a minute on the home screen with
+   the live Clock, and the idle reading is 66.9-68.9 °C against 70-71 °C
+   before (level 0). `0641` reads one 26-byte touch block a tick (status 0 means
    nothing new, both checksums checked, 0xC0/1 sent once and acknowledged:
    `report rate 0xC0/1 (480 Hz) -> 0`), makes the proven IRQ gate the
    default (`mondriantouchpoll=1` restores polling) and exports fresh blocks

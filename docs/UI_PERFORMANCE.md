@@ -3574,12 +3574,16 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
 
     That idle Clock redraw (10 fps) also kept the `0631` GPU idle vote from
     firing: its rule wanted a full second with no submission, so `gpuperf`
-    read 13 (900 MHz) on an idle phone. `0642` samples submits a second and
-    votes the idle OPP (index 2, 285 MHz) after two consecutive seconds at
-    <= 24 submits unless a finger is down; a submit with a finger down or
-    within 25 ms of the previous one brings the active OPP back. Measured:
-    `MONDRIAN GPU: idle vote 2 (285 MHz)` in the ring and `gpuperf 2` at
-    rest. The idle GL profile on this kernel reads 7.5-7.9 ms a frame in GL
+    read 13 (900 MHz) on an idle phone. `0644` votes the idle OPP (index 2,
+    285 MHz) on **presented frames**: two 250 ms windows at <= 24 frames/s
+    with no finger down; a finger down or a window above 24 frames/s votes
+    the active OPP back. Counting submits (the first form of the rule)
+    misread the Clock: one 10 fps frame carries 10-13 submits, so
+    `gpuperf` stayed 13 at rest on the home screen (measured on the 14:02
+    image). On the 14:10 image the vote holds: `idle vote 2 (285 MHz) 3
+    frames/s`, `gpuperf 2` for a full minute on the home screen with the
+    live Clock, and the idle reading is 66.9-68.9 °C against 70-71 °C
+    before (level 0). The idle GL profile on this kernel reads 7.5-7.9 ms a frame in GL
     calls plus 1.8-1.9 ms outside, with 14 submits a frame (program reads
     the picture 10, texture written 3, draw after a picture read 2): the
     flush rules in `tools/gpu/eagl.c` are the next cost, and

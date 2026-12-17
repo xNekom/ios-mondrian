@@ -723,12 +723,15 @@ IR thermometer on the same spot.
 **Idle heat (measured 2026-12-17).** The home screen's live Clock icon
 redraws the compositor at 10 frames a second for ever, so the `0631` idle
 vote ("a full second with no submission") never fired: `gpuperf` read 13
-(900 MHz) on an idle phone. `0642` samples submits a second and votes the
-idle OPP (index 2, 285 MHz) after two consecutive seconds at <= 24 submits
-unless a finger is down; a submit with a finger down or within 25 ms of the
-previous one (interaction, momentum) brings the active OPP back. Measured on
-the 13:48 kernel: `MONDRIAN GPU: idle vote 2 (285 MHz)` and `gpuperf 2` at
-rest. The panel is also kicked only when a frame changed (`0640`): at rest on
+(900 MHz) on an idle phone. `0644` votes the idle OPP (index 2, 285 MHz) on
+presented frames: two 250 ms windows at <= 24 frames/s with no finger down;
+a finger down or a window above 24 frames/s votes the active OPP back.
+Counting submits (the first form of the rule) misread the Clock: one 10 fps
+frame carries 10-13 submits, so `gpuperf` stayed 13 at rest on the home
+screen (measured on the 14:02 image). On the 14:10 image the vote holds at
+idle: `idle vote 2 (285 MHz) 3 frames/s`, `gpuperf 2` for a full minute on
+the home screen with the live Clock, and the idle reading is 66.9-68.9 °C
+against 70-71 °C before (level 0). The panel is also kicked only when a frame changed (`0640`): at rest on
 the Clock page `fps 10 present 10 intf +10 kick 10/0` instead of 120 kicks a
 second for an unchanged frame (`fps 0 ... intf +0 kick 0/0` on a page without
 the Clock). The CPU-clocked TDM thread (`adspsoft`) busy-waited on
