@@ -519,6 +519,46 @@ built for an immediate-mode GPU without tile memory.
   lines, no GL context and no SpringBoard surface, under both the old and the
   new submit policy. The change was reverted and the mapping stays cacheable.
 
+- **The submission cost is the buffer writeback, and small heaps are the fix
+  (measured 2026-12-17).** `gpusubstats=1` (`0653`) prints the per-512-submit
+  averages. On the stock 4 MiB freedreno heaps a submit cost 386-669 us, of
+  which 372-435 us was `bufferSync` (`dc civac` over 14 MB across 18-21
+  mapped buffers) and 9-12 us the command loop. `tools/mesa/mondrian-gpu-writes.patch`
+  now also marks the direct `resource_transfer_map_unsync` texture-upload
+  path and the shadow staging map (missing those left striping in the home
+  screen text/icons and Control Center buttons with `gpusyncwrites=1`), and
+  `tools/mesa/mondrian-small-heaps.patch` shrinks freedreno's heap blocks from
+  4 MiB to 16 KiB (`blocks[8192]` per heap). With `gpusyncwrites=1` the submit
+  fell to 106-116 us idle at 256 KiB heaps, 64-71 us at 64 KiB and 63-71 us
+  idle / 85-111 us active at 16 KiB (the active `<=256 KiB` writeback is
+  420-720 KiB; an occasional >256 KiB buffer still averages ~1 MB per
+  submit). `gpusyncwrites=1` is now in the board cmdline: without it the
+  kernel falls back to writing back every mapped buffer, which with 16 KiB
+  heaps is much worse.
+  - **The buffer table.** 512 KiB heaps reached the client's old 1024-buffer
+    limit (`MondrianGPU: gem_new ... refused (buffer count)`, then Mesa's
+    `fd_bo_new` returned NULL and backboardd crashed in
+    `fd_bo_mark_for_dump`). `0654` raises the limit to 8192, moves `fBuffers`
+    to `IOMallocData` (an `IOUserClient` subclass is capped at 16 KiB) and
+    adds a 32768-slot open-addressing handle hash.
+  - **Write-through mapping failed.** `gpuwritethru=1` mapped the client
+    buffers with `kIOMapWriteThruCache` and skipped their writeback; every
+    submission then returned refused after ~250 ms and the panel stayed on
+    the boot logo. That switch was removed from `0653`.
+  - **Fence flow control and idle expansion.** The CP fence ring was 64 slots
+    with a 48-inflight gate; at 34-36 submits a frame the gate waited
+    8-18 ms in `glFlush` every ~1.4 frames. `0655` moves it to 256 slots
+    (memptr page 0x800..0xc00, wrap marker 0xc00, 240 inflight, zeroed before the
+    first user submission because the CP bring-up tests write at
+    0x900/0x920/0x930) and stops `expandDrawState()` allocating two 2 MiB
+    buffers and scanning the stream when no `CP_SET_DRAW_STATE` group exists
+    (the `draw state expanded` line never fires in the daily UI).
+  - **Small-heap dylib.** The 16 KiB build lives at
+    `/private/var/vm/libOSMesa.8.dylib` on the test phone and the GL dylib
+    links that path (`tools/gpu/build.sh out/gpu /root/osmesa-test`); the
+    stock `/usr/lib/libOSMesa.8.dylib` does not carry the small-heap/write
+    patches and must not be paired with `gpusyncwrites=1`.
+
 - **Nothing on this board is IO-coherent, and XNU's cache helpers are a barrier
   here.** `__ARM_COHERENT_IO__` is defined for arm64
   (`pexpert/pexpert/arm64/apple_arm64_common.h:36`), so `flush_dcache()` and

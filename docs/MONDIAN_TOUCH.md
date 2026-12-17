@@ -455,3 +455,18 @@ The ring then says `firmware ...` only when the blob is found.
   kept behind `mondriantouchpoll=0` for the latency A/B. The one-read
   block, the `0xC0/1` command and the counters are unchanged. On the
   15:17 image the touch is better but "can still improve" (user).
+- **Touch is woken before the vsync clients, and a stuck contact lifts and
+  resets the part (`0652`, 2026-12-17).** `AppleCLCD::vsyncFired()` now calls
+  `mondrian_touch_vsync()` before notifying the display-link clients: woken
+  after them the touch thread published 3-4 ms into the period, after the
+  clients had started the frame (the reason 0639 noted 45 fps against 60 with
+  the same events at the tick). Separately, a finger down whose reports stopped
+  being believable (bad checksums, invalid status or status 0 while the part
+  reports at 480 Hz) stayed down for ever; after 40 reads without a valid block
+  while down (about a third of a second) the thread publishes the lift and
+  pulses the part's reset, restoring coordinate mode and the 480 Hz rate, and
+  100 consecutive bad blocks reset it at idle as well (the hakios FocalTech /
+  Goodix lesson: 250 ms of nothing believable lifts the finger). Measured on
+  the 16:11 kernel during a real drag (`mondrianfb_verbose=1`): `fresh` 119-120
+  blocks/s, `bad 0`, published-event gaps 8323-8348 us with a maximum of one
+  tick.

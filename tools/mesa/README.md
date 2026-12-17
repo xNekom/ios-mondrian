@@ -25,6 +25,18 @@ frame at 1440x3200.
   the A725/A730 compute-shader warm-up Turnip emits at the start of every
   command buffer (`fd6_emit_init_cmdbuf_start_a725_quirk`, called from
   `fd6_emit_restore` when `info->a7xx.cmdbuf_start_a725_quirk` is set).
+- `mondrian-gpu-writes.patch` — the CPU-write announcements: every buffer the
+  CPU wrote (uploads, staging maps, direct buffer maps, state and descriptor
+  blocks) carries `MSM_SUBMIT_BO_CPU_WRITE` on the next submission, so the
+  kernel writes back only those with `gpusyncwrites=1`. The direct map path in
+  `resource_transfer_map_unsync` and the shadow staging map are marked too
+  (the texture upload path behind the home-screen text/icon glitches of
+  2026-12-17).
+- `mondrian-small-heaps.patch` — 16 KiB freedreno heap blocks instead of
+  4 MiB (and `blocks[8192]` per heap): the kernel writes the whole heap block
+  back on every submission that touches it, so smaller blocks cut the
+  writeback from ~370 µs to tens of µs per submit (kernel buffer limit and
+  handle hash in xnu 0654).
 
 ## Build
 
@@ -42,7 +54,11 @@ place, so point it at a scratch checkout. After changing
 before them lacks: the A725 warm-up (`fd6_context.h`), the framebuffer-fetch
 barrier (`freedreno_batch.h`) and the a7xx binning packet (`fd6_gmem.cc` naming
 `CP_SET_BIN_DATA5_OFFSET`). An edit to an existing hunk needs a fresh
-`out/mesa/mesa-25.0.7`.
+`out/mesa/mesa-25.0.7`. The CPU-write and small-heap patches are applied after
+the base patch when their markers (`MSM_SUBMIT_BO_CPU_WRITE`,
+`FD_BO_HEAP_BLOCK_SIZE (256`) are absent. In WSL: `source tools/wsl/env-ios.sh`
+first, then run the script with `OUT=` pointing at a scratch directory (the
+same toolchain builds the GL library).
 
 The result is in `out/mesa/stage/`: `libOSMesa.8.dylib` (ad-hoc signed,
 install name `/usr/lib/libOSMesa.8.dylib`), `gl.xml` (Mesa's GL registry, for

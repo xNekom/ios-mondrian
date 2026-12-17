@@ -125,6 +125,19 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   scale 3.00, `SBIconView` 64x78 pt, our artwork frame 64x64 pt, and the
   bundle PNGs are 120x120 px (the root has no @3x copies for these bundles).
   The panel is a single buffer copied by the CPU.
+  Since 2026-12-17 `0652` wakes the touch thread before the vsync clients and
+  recovers a stuck contact; `0653`-`0655` cut the GPU submit writeback from
+  386-669 us to 63-111 us with 16 KiB freedreno heaps, CPU-write marks,
+  an 8192-buffer handle hash and 256 fence slots (`gpusyncwrites=1` is in the
+  board cmdline and needs the small-heap `libOSMesa.8.dylib` at
+  `/private/var/vm/libOSMesa.8.dylib` on this phone), `picture_read_flush()`
+  removes the Control Center triangle glitch, and the compiled eagl default
+  is the uncoalesced picture-read submit (runtime digit 8). Remaining: the
+  Settings card still shows black bands while sliding into the app switcher,
+  Control Center/home blur scenes run a median 75-77 fps (Settings 120), and
+  the occasional >256 KiB buffer writeback (~1 MB per submit) plus Mesa's
+  per-flush userspace cost are the next targets (`docs/UI_PERFORMANCE.md`
+  item 15).
   The App Library's lower-half streaks are the live `CABackdropLayer` blur on
   the GLES renderer, not the panel copy: at rest `fps 2` reads 0 panel changes.
   The hook no longer substitutes a staged wallpaper or App Library background

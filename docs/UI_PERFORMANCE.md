@@ -3675,3 +3675,65 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     off by default (`mondrianfb_dbuf=0` in `tools/boards.py`) until it is
     proven on the glass. On the 15:17 image the user reports no glitches,
     touch better but improvable, and the drag still not fluid.
+
+15. **The flush submit is CPU cache writeback, not GPU work (measured
+    2026-12-17).** `0653` adds `gpusubstats=1`: every 512 submissions it
+    prints the average call time, the `bufferSync` slice, the command-loop
+    slice, bytes written back and the buffers synced. On the stock 4 MiB
+    freedreno heaps the idle submit was **386-669 us**, of which 372-435 us
+    was `bufferSync` (14 MB across 18-21 mapped buffers) and 9-12 us the
+    command loop: the client's `mapped` fallback writes every mapped buffer
+    back on every submission. With the CPU-write marks in
+    `tools/mesa/mondrian-gpu-writes.patch` (also marking the direct
+    `resource_transfer_map_unsync` texture-upload path and the shadow
+    staging map; without those marks home text/icons and Control Center
+    buttons showed stale or striped textures) and `gpusyncwrites=1`:
+    256 KiB heaps gave 106-116 us idle / 161-194 us active (3.3-5.4 MB
+    written back, 6-9 buffers), 64 KiB heaps 64-71 us idle (<= 256 KiB
+    slice 555-651 KiB), and 16 KiB heaps 63-71 us idle with 85-111 us
+    active (<= 256 KiB slice 420-720 KiB; the occasional >256 KiB buffer
+    averages ~1 MB per submit and is still the largest writeback item).
+    The CPU-write marks and heaps 256/64/16 KiB ship as
+    `tools/mesa/mondrian-gpu-writes.patch` and
+    `tools/mesa/mondrian-small-heaps.patch`; `0654` raises the client
+    buffer limit to 8192 and adds a handle hash because 512 KiB heaps hit
+    the old 1024-buffer limit (`gem_new refused (buffer count)`, then
+    `fd_bo_new` NULL and a backboardd SIGSEGV in `fd_bo_mark_for_dump`).
+    `gpuwritethru=1` (mapping the client buffers `kIOMapWriteThruCache`) was
+    tried and removed: submissions returned refused after ~250 ms each and
+    the panel stayed on the boot logo. `0655` moves the CP fence ring to 256
+    slots (wrap marker 0xc00, 240 inflight, cleared before the first user
+    submission) because at 34-36 submits a frame the 64-slot/48-inflight
+    gate blocked `glFlush` for 8-18 ms every ~1.4 frames, and skips
+    `expandDrawState()`'s two 2 MiB allocations when no `CP_SET_DRAW_STATE`
+    group is present.
+
+    **Glitches.** The triangle with remnants of another app's icon over the
+    Calendar/Stocks text when Control Center opened or closed quickly was
+    **not** the coalesced mode 0 rule: eagl's own `group_over` and
+    `group_flat` programs (the vibrant-group fade) use `gl_LastFragData`
+    outside `flush_before_draw()`'s program tracking, so no submit was made
+    before them. `picture_read_flush()` now submits before every such draw
+    (2026-12-17: the triangle disappeared on the glass; mode 8 uncoalesced
+    keeps it gone). The sampled-texture hazard is also checked now on
+    picture-reading draws (the old early return skipped it). The Settings
+    card in the app switcher still shows black horizontal bands while
+    sliding into the switcher (a static switcher is clean); filling
+    transparent snapshot holes in the bridge did not change it (the `SCALED`
+    diagnostic never found >1 % transparent pixels and was reverted) and
+    the cause is still open.
+
+    **Where the frame still goes.** With the 16 KiB heaps and 256 fence slots
+    the synthetic Control Center / home gesture run reads a median 75-77 fps
+    (max 111), Settings scrolls stay 120 fps, and the eagl profile's submits
+    are ~22 a frame in mode 8 or ~10-11 in mode 4. Mode 4 (no program-read
+    submit) still glitches the Control Center next-song button, so the
+    program-read submit stays. The remaining gap is split between the
+    per-flush userspace cost inside Mesa (~260 us a flush with the kernel
+    slice only ~90-110 us; the submit list is rebuilt and submitted from
+    GL every hazard), the >256 KiB buffer writeback, the GL draws (~1.5 ms)
+    and the app/CA work outside eagl's measured frame. The app-side frame
+    cadence still quantises to the 120 Hz tick: frames whose render+CA work
+    fits in 8.33 ms land every tick, the rest every second tick. Heat is
+    unchanged by these changes (idle 58-64 C, thermal level 0; the GPU idle
+    vote still drops to 285 MHz on a quiet screen).

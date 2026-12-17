@@ -356,13 +356,30 @@ profile counters so `mondrian-gl: profile`/`submits` describe the new mode alone
 
 | Digit | Name | Rule |
 | --- | --- | --- |
-| 0 | **default** | coalesced program-read submit (one per run of picture-reading draws) + texture-written submit + fetch flush |
+| 0 | coalesced (runtime) | coalesced program-read submit (one per run of picture-reading draws) + texture-written submit + fetch flush |
 | 1 | experimental | no program-read submit at all (texture-written submit only, fetch flush off) |
 | 2 | narrow | like 1, and a texture counts as written only when a draw targets it (draw-time mark) |
 | 3 | none | no shim submits at all |
+| 4 | no program-read submit | texture-written submit + fetch flush (the program-read submit remains off) |
+| 5 | narrow + fetch | like 4, written textures marked at draw time instead of bind time |
+| 6 | narrow | program-read submit + draw-time texture marks + fetch flush |
+| 7 | no fetch flush | program-read submit + texture-written submit, fetch flush off |
+| 8 | **compiled default** | uncoalesced: submit before every picture-reading draw, plus texture-written submit + fetch flush |
+| 9 | no texture submit | no program-read submit, no texture-written submit, fetch flush only |
+
+Every mode checks the sampled-texture hazard on **all** draws, a picture-reading draw included
+(the check used to return before it, so a vibrant layer over a freshly rendered texture sampled
+its old contents: the Calendar icon / media button glitches of 2026-12-17). The shim's own
+picture-reading programs (`group_over`, `group_flat`, used by the vibrant fade of Control Center)
+are flushed before every draw by `picture_read_flush()`: they are bound outside the program-read
+tracking of `flush_before_draw()`, and without that submit the first triangle of the quad read
+another app's icon tile over the Calendar and Stocks text when Control Center opened or closed
+quickly (urgent fix, measured 2026-12-17: the triangle disappeared once the flush was added).
 
 Boot args keep their old meaning (`glflushdraws=N`; `glfbflush=0` turns the fetch flush off);
-without the file the compiled default is mode 0 (`glflushdraws=2`, `fetch_flush_on = 1`).
+without the file the compiled default is the uncoalesced picture-read submit (the digit 8 rule:
+`program_read_submit = 1`, `coalesce_reads = 0`, texture-written submit and fetch flush on).
+The runtime digit 0 still selects the coalesced variant for the A/B.
 
 Measured on the widget page (40-120 frames a mode, same GL build): the original mode 0 cost
 14.7-14.9 ms a frame in GL calls with 38-39 submits (25-26 program-read, 12 texture-written, 2
@@ -380,3 +397,12 @@ picture-reading draws are ordered by the hardware). Measured on the 15:17 image
 1.6-2.5 ms in GL calls; during swipes up to 7 submits a frame and 3.6 ms in GL calls, against
 39 submits and 14.7 ms for the uncoalesced mode 0. The user reported no glitches with this build
 (2026-12-17), touch improved but still improvable and the drag not fluid yet.
+
+Later on 2026-12-17 the remaining triangle-with-another-icon glitch during Control Center's
+open/close fade was traced to the shim's own `group_over` / `group_flat` programs, not to the
+coalescing: they read `gl_LastFragData` but are bound inside `group_draw_begin()`, outside the
+program-read tracking, so `flush_before_draw()` never submitted before them. `picture_read_flush()`
+now submits before every such draw, and the sampled-texture check runs on picture-reading draws
+too. With that in place the compiled default went back to the uncoalesced picture-read submit
+(digit 8) because it is the conservative rule while the submit cost itself is being brought down
+(see `docs/UI_PERFORMANCE.md` item 15); the runtime digit 0 still selects the coalesced rule.
