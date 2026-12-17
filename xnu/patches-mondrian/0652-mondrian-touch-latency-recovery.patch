@@ -1,0 +1,148 @@
+xnu 0652: wake touch before vsync clients; lift and reset a stuck touch
+
+Two touch changes measured and taken from the drag-stall work (2026-12-17):
+
+- AppleCLCD::vsyncFired() woke the touch thread after notifying the
+  display-link clients. Woken that late the touch thread read the part and
+  published 3-4 ms into the period, often after the clients had started the
+  frame; waking it first lets the position be published while the frame is
+  still being built.
+- A finger down whose reports stopped being believable (bad checksums,
+  invalid status, or status 0 while the part should report at 480 Hz) stayed
+  down for ever. The hakios Goodix/FocalTech lesson is a 250 ms rule: after
+  40 reads without a valid block while down (about a third of a second) the
+  thread lifts the fingers and resets the part, restoring coordinate mode
+  and the 480 Hz rate; 100 consecutive bad blocks with no finger down reset
+  it at idle too.
+
+diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
+index 18a96bd..5c71d5f 100644
+--- a/bsd/dev/mondrian_touch.c
++++ b/bsd/dev/mondrian_touch.c
+@@ -2016,6 +2016,7 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 	int16_t sent_x[MONDRIAN_TOUCH_FINGERS], sent_y[MONDRIAN_TOUCH_FINGERS];
+ 	uint32_t reports = 0, i;
+ 	uint32_t emitted_tick = 0;
++	uint32_t stale_run = 0, bad_run = 0;
+ 	int point;
+ 
+ 	(void)arg;
+@@ -2030,6 +2031,7 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 	}
+ 	for (;;) {
+ 		bool down = false;
++		bool fresh_valid = false;
+ 		uint32_t level;
+ 
+ 		(void)tsleep((caddr_t)&mondrian_touch_data_addr, PZERO - 1, "mtouch", 1);
+@@ -2081,6 +2083,7 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 			mondrian_touch_reports_read++;
+ 			if (ev[0] == 0) {
+ 				mondrian_touch_points[0]++;
++				bad_run = 0;
+ 			} else if (!mondrian_touch_checksum_ok(ev, 8)) {
+ 				uint8_t zero = 0;
+ 
+@@ -2106,6 +2109,8 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 						mondrian_touch_reset_pulse();
+ 						(void)mondrian_touch_coor_mode();
+ 						mondrian_touch_rate_cmd();
++						bad_run = 0;
++						stale_run = 0;
+ 						continue;
+ 					}
+ 					ok = false;
+@@ -2164,6 +2169,8 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 					    &zero, 1);
+ 				}
+ 				if (ok) {
++					fresh_valid = true;
++					bad_run = 0;
+ 					(void)mondrian_touch_publish(&emitted_tick, now, was,
+ 					    last_x, last_y, sent_x, sent_y, reports);
+ 					if (reports < 30) {
+@@ -2171,8 +2178,48 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 						    reports, (unsigned)(ev[2] & 0x0f),
+ 						    (ev[2] & 0x0f) == 1 ? "" : "s");
+ 					}
++				} else {
++					bad_run++;
++				}
++			}
++		}
++		/*
++		 * Stuck-touch recovery. A finger down whose reports stop being
++		 * believable (bad checksums, invalid status, or status 0 while
++		 * the part reports at 480 Hz) used to stay down for ever. After
++		 * 40 reads without a valid block while down (about a third of
++		 * a second) drop the fingers and reset the part; 100 bad blocks
++		 * with no finger down reset it at idle too. A reset restores
++		 * coordinate mode and the 480 Hz rate.
++		 */
++		if (down) {
++			if (fresh_valid) {
++				stale_run = 0;
++			} else if (++stale_run >= 40) {
++				printf("MONDRIAN TOUCH: no report for %u reads while down, lift and reset\n",
++				    stale_run);
++				for (i = 0; i < MONDRIAN_TOUCH_FINGERS; i++) {
++					now[i] = 0;
+ 				}
++				stale_run = 0;
++				bad_run = 0;
++				mondrian_touch_reset_pulse();
++				(void)mondrian_touch_coor_mode();
++				mondrian_touch_rate_cmd();
+ 			}
++		} else {
++			stale_run = 0;
++		}
++		if (bad_run >= 100) {
++			printf("MONDRIAN TOUCH: %u bad reports, reset\n", bad_run);
++			bad_run = 0;
++			stale_run = 0;
++			for (i = 0; i < MONDRIAN_TOUCH_FINGERS; i++) {
++				now[i] = 0;
++			}
++			mondrian_touch_reset_pulse();
++			(void)mondrian_touch_coor_mode();
++			mondrian_touch_rate_cmd();
+ 		}
+ 		/*
+ 		 * The tick publishes the retained position even when no fresh
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index 48e8d48..3438739 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -2099,6 +2099,16 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		0, 0,
+ 	};
+ 
++	/*
++	 * Wake the touch thread first, before the clients are told the vsync
++	 * arrived: it reads the part over the bit-banged SPI and publishes the
++	 * position the UI commits this period. Woken after the clients it
++	 * published 3-4 ms into the period, after the display links had already
++	 * started their frame (measured: 45 fps against 60 with the same events
++	 * at the tick); woken before them the event is published while the
++	 * frame is still being built.
++	 */
++	mondrian_touch_vsync();
+ 	IOLockLock(fb->fLock);
+ 	for (unsigned int i = 0; i < fb->fClients->getCount(); i++) {
+ 		IOMobileFramebufferUserClient *client =
+@@ -2106,14 +2116,6 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		client->notify(MONDRIAN_FB_NOTIFY_VSYNC, values, 6);
+ 	}
+ 	IOLockUnlock(fb->fLock);
+-	/*
+-	 * The touch thread reads the part and publishes the position the UI
+-	 * commits this period. Wake it now, after the clients and before the
+-	 * copy below: woken at the end of the tick it published 3-4 ms later,
+-	 * which was enough for the commit to miss the period (measured: 45 fps
+-	 * against 60 with the same events at the tick).
+-	 */
+-	mondrian_touch_vsync();
+ 	/*
+ 	 * Arm the next tick against a fixed deadline. Re-arming with a delay
+ 	 * from here measured 17.7 ms a tick with a third of them at 20-33 ms

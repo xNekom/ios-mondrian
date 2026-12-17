@@ -136,6 +136,20 @@ if ! grep -q 'MSM_SUBMIT_BO_CPU_WRITE' "$src/include/drm-uapi/msm_drm.h"; then
 	fi
 fi
 
+# Smaller freedreno heap blocks: the whole block is written back on every
+# submission that touches it, so 4 MiB blocks cost ~1 ms of CPU per frame
+# on the vibrant scenes (tools/mesa/mondrian-small-heaps.patch; the kernel's
+# buffer limit is raised in xnu 0654).
+heapatch=$root/tools/mesa/mondrian-small-heaps.patch
+if ! grep -q 'FD_BO_HEAP_BLOCK_SIZE (16' "$src/src/freedreno/drm/freedreno_priv.h"; then
+	echo "== applying the small heap blocks"
+	if ! patch -p1 -d "$src" --batch --forward --no-backup-if-mismatch \
+		< "$heapatch"; then
+		echo "error: could not apply $heapatch" >&2
+		exit 1
+	fi
+fi
+
 # meson, and the python modules Mesa's generators import.
 if [ ! -x "$out/venv/bin/meson" ]; then
 	echo "== creating $out/venv"

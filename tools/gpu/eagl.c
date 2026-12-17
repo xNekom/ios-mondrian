@@ -493,6 +493,8 @@ static void census_report(void);
 static int boot_argument(const char *argument);
 static void clear_now(struct eagl *e);
 static void fetch_flush(struct eagl *e);
+static void flush_for(struct eagl *e, unsigned cause);
+static int flush_draws;
 static void flush_mode_poll(struct eagl *e);
 
 static void
@@ -3660,6 +3662,26 @@ group_programs(struct eagl *e)
 }
 
 /*
+ * Our own picture-reading programs (group_over, group_flat) read the destination through
+ * gl_LastFragData like CoreAnimation's vibrant shaders, but they are bound by group_draw_begin()
+ * outside the program-read tracking of flush_before_draw(). During the Control Center's
+ * open/close fade the groups are laid over the home screen, and without a submit before the
+ * first such draw the driver's tile read returned remnants of another app's icon over the
+ * Calendar and Stocks text (measured 2026-12-17). Submit before every one of these draws.
+ */
+static void
+picture_read_flush(struct eagl *e)
+{
+	if (flush_draws == 0) {
+		return;
+	}
+	flush_for(e, 0);
+	e->written_count = 0;
+	e->fetch_flushes++;
+	e->fetch_run = 1;
+}
+
+/*
  * A group that holds a vibrant layer's coverage made what CoreAnimation drew into it: the colour
  * matrix of nothing (its numbers added, opacity and all), by the coverage. Drawn through a
  * framebuffer of ours, the whole texture; everything of CoreAnimation's put back after.
@@ -3675,7 +3697,7 @@ group_flatten(struct eagl *e, GLuint texture, struct group_texture *g)
 
 	g->state = GROUP_NONE;
 	group_flattened++;
-	fetch_flush(e);
+	picture_read_flush(e);
 	flat[3] = alpha;
 	for (int i = 0; i < 3; i++) {
 		flat[i] = clamp01(g->colours[16 + i] * alpha);
@@ -3855,6 +3877,7 @@ group_draw_begin(struct eagl *e, GLint enabled[4])
 		into->state = GROUP_VIBRANT;
 		group_covered++;
 	} else {
+		picture_read_flush(e);
 		glUseProgram(e->group_over);
 		set_texture_size(e->group_over, e->bound[0], e);        /* (no such uniform there: nothing to set) */
 		glUniformMatrix4fv(e->group_over_matrix, 1, 0, matrix);
@@ -3927,8 +3950,20 @@ static unsigned fetch_flushes_told;
  *   frame and 13 submits against 14.7 ms and 39, but on the phone the blur and switcher
  *   transitions glitched (user, 2026-12-17: home <-> widgets / App Library and moving a card in
  *   the switcher); with mode 0 the same gestures were clean. Mode 1 stays as an experiment only.
+ *
+ * The submit rules are three switches, so a runtime mode can separate
+ * them (2026-12-17): `flush_draws` 0 no shim submits, 1 before every draw, 2 the
+ * rule-based path below; `program_read_submit` the picture-read submit;
+ * `narrow_writes` mark only what was actually drawn into (draw-time) instead
+ * of every texture bound as a framebuffer attachment; and `fetch_flush_on`
+ * the submit before a picture-reading plain draw that follows a draw that did
+ * not read the picture.
  */
 static int flush_draws = 2;
+static int program_read_submit = 1;
+static int narrow_writes = 0;
+static int coalesce_reads = 0;
+static int texture_written_submit = 1;
 
 /*
  * What each of those submits costs at the boundary: every glFlush below is a
@@ -3955,6 +3990,34 @@ flush_for(struct eagl *e, unsigned cause)
 	}
 }
 
+/*
+ * Whether the draw about to happen samples a texture something has been
+ * drawn into since the last submit. That hazard applies to a picture-reading
+ * draw as much as to any other: a program that reads the picture still
+ * samples its bound textures, and skipping the check there left a vibrant
+ * layer over a freshly rendered texture with the texture's old contents
+ * (the Calendar icon / media button / switcher preview glitches of
+ * 2026-12-17).
+ */
+static bool
+samples_written_texture(struct eagl *e)
+{
+	if (!texture_written_submit) {
+		return false;
+	}
+	for (unsigned i = 0; i < 8; i++) {
+		if (e->bound[i] == 0) {
+			continue;
+		}
+		for (unsigned k = 0; k < e->written_count; k++) {
+			if (e->written[k] == e->bound[i]) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static void
 flush_before_draw(struct eagl *e)
 {
@@ -3975,11 +4038,17 @@ flush_before_draw(struct eagl *e)
 	 * EXT_shader_framebuffer_fetch). The picture-reading submit is coalesced: one per run of
 	 * consecutive picture-reading draws (the hardware orders those among themselves), because
 	 * an earlier draw that did not read the picture may not have left it in memory yet.
-	 * Runtime modes 1 and 2 (flush_draws 3 and 4) skip that submit; mode 1 glitched on the
-	 * phone during blur/switcher transitions, so 0 is the default again.
+	 * Runtime mode 4 skips that submit but keeps the fetch flush; mode 1
+	 * glitched on the phone during blur/switcher transitions (it skipped
+	 * both), so 0 keeps the submit.
 	 */
 	if (e->program_reads_picture) {
-		if (flush_draws <= 2 && e->fetch_run == 0) {
+		if (samples_written_texture(e)) {
+			flush_for(e, 1);
+			e->written_count = 0;
+			e->fetch_flushes++;
+		} else if (program_read_submit &&
+		    (!coalesce_reads || e->fetch_run == 0)) {
 			flush_for(e, 0);
 			e->written_count = 0;
 			e->fetch_flushes++;
@@ -3988,18 +4057,10 @@ flush_before_draw(struct eagl *e)
 		return;
 	}
 	e->fetch_run = 0;
-	for (unsigned i = 0; i < 8; i++) {
-		if (e->bound[i] == 0) {
-			continue;
-		}
-		for (unsigned k = 0; k < e->written_count; k++) {
-			if (e->written[k] == e->bound[i]) {
-				flush_for(e, 1);
-				e->written_count = 0;
-				e->fetch_flushes++;
-				return;
-			}
-		}
+	if (samples_written_texture(e)) {
+		flush_for(e, 1);
+		e->written_count = 0;
+		e->fetch_flushes++;
 	}
 }
 
@@ -4031,7 +4092,7 @@ written_mark(struct eagl *e, GLuint texture)
 static void
 written_mark_draw(struct eagl *e)
 {
-	if (flush_draws == 4 && e->colour != 0) {
+	if (narrow_writes && e->colour != 0) {
 		written_mark(e, e->colour);
 	}
 }
@@ -4071,7 +4132,7 @@ flush_mode_poll(struct eagl *e)
 		flush_mode = -1;
 		return;
 	}
-	if (read(fd, &first, 1) == 1 && first >= '0' && first <= '3') {
+	if (read(fd, &first, 1) == 1 && first >= '0' && first <= '9') {
 		mode = first - '0';
 	}
 	close(fd);
@@ -4079,17 +4140,80 @@ flush_mode_poll(struct eagl *e)
 		return;
 	}
 	flush_mode = mode;
+	/*
+	 * Every mode checks the sampled-texture hazard on all draws (since
+	 * 2026-12-17); the switches below only change the picture-read submit,
+	 * the written-texture submit, the narrow (draw-time) mark and the
+	 * fetch flush:
+	 *
+	 *   0  picture-read submit (coalesced) + written-texture + fetch flush
+	 *   1  written-texture only (the old experimental mode 1)
+	 *   2  written-texture only, narrow marks (old mode 2)
+	 *   3  no shim submits at all
+	 *   4  no picture-read submit, written-texture + fetch flush
+	 *   5  no picture-read submit, narrow marks + fetch flush
+	 *   6  picture-read submit + narrow marks + fetch flush
+	 *   7  picture-read submit + written-texture, no fetch flush
+	 *   8  the old uncoalesced picture-read submit (every picture-reading draw)
+	 *   9  no picture-read submit, no written-texture submit, fetch flush
+	 */
+	flush_draws = 2;
+	program_read_submit = 0;
+	narrow_writes = 0;
+	coalesce_reads = 1;
+	texture_written_submit = 1;
+	fetch_flush_on = 1;
 	switch (mode) {
-	case 0: flush_draws = 2; fetch_flush_on = 1; break;
-	case 1: flush_draws = 3; fetch_flush_on = 0; break;
-	case 2: flush_draws = 4; fetch_flush_on = 0; break;
-	default: flush_draws = 0; fetch_flush_on = 0; break;
+	case 0:
+		program_read_submit = 1;
+		break;
+	case 1:
+		fetch_flush_on = 0;
+		break;
+	case 2:
+		narrow_writes = 1;
+		fetch_flush_on = 0;
+		break;
+	case 3:
+		flush_draws = 0;
+		fetch_flush_on = 0;
+		break;
+	case 4:
+		break;
+	case 5:
+		narrow_writes = 1;
+		break;
+	case 6:
+		program_read_submit = 1;
+		narrow_writes = 1;
+		break;
+	case 7:
+		program_read_submit = 1;
+		texture_written_submit = 1;
+		fetch_flush_on = 0;
+		break;
+	case 8:
+		program_read_submit = 1;
+		coalesce_reads = 0;
+		break;
+	default:
+		texture_written_submit = 0;
+		break;
 	}
 	e->written_count = 0;
 	flush_stats_reset(e);
 	say("mondrian-gl: flush mode %d (%s), profile counters reset\n", mode,
-	    mode == 0 ? "today" : mode == 1 ? "no picture-read submit" :
-	    mode == 2 ? "textures actually drawn into" : "no shim submits");
+	    mode == 0 ? "default" :
+	    mode == 1 ? "written textures only" :
+	    mode == 2 ? "written textures, narrow" :
+	    mode == 3 ? "no shim submits" :
+	    mode == 4 ? "no picture-read submit, fetch flush on" :
+	    mode == 5 ? "narrow textures, fetch flush on" :
+	    mode == 6 ? "narrow textures" :
+	    mode == 7 ? "no fetch flush" :
+	    mode == 8 ? "uncoalesced picture-read submit" :
+	    "written textures off");
+
 }
 
 static void
@@ -5151,7 +5275,7 @@ my_glBindFramebuffer(void *context, GLenum target, GLuint framebuffer)
 			glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
 			    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
 			e->colour = (GLuint)name;
-			if (flush_draws != 4) {
+			if (!narrow_writes) {
 				written_mark(e, e->colour);
 			}
 		}
@@ -5168,7 +5292,7 @@ my_glFramebufferTexture2D(void *context, GLenum target, GLenum attachment, GLenu
 	clear_now(e);
 	if (attachment == GL_COLOR_ATTACHMENT0 && target != GL_READ_FRAMEBUFFER) {
 		e->colour = texture;
-		if (flush_draws != 4) {
+		if (!narrow_writes) {
 			written_mark(e, texture);
 		}
 	}
@@ -6020,8 +6144,13 @@ install(void)
 		fetch_offered = fetch_switch() && strstr(arguments, "glfetch=0") == NULL;
 		fetch_flush_on = strstr(arguments, "glfbflush=0") == NULL;
 		if ((argument = strstr(arguments, "glflushdraws=")) != NULL) {
-			flush_draws = (int)strtoul(argument + 13, NULL, 10);
+			int draws = (int)strtoul(argument + 13, NULL, 10);
+
+			program_read_submit = draws <= 2;
+			narrow_writes = draws == 4;
+			flush_draws = draws <= 2 ? 2 : draws == 3 || draws == 4 ? 2 : draws;
 		}
+		texture_written_submit = strstr(arguments, "gltexflush=0") == NULL;
 		group_vibrant_on = strstr(arguments, "glgroup=0") == NULL;
 		if ((argument = strstr(arguments, "gltrace_place=")) != NULL) {
 			char *end = (char *)argument + 14;

@@ -453,6 +453,15 @@ MONDRIAN = Board(
              # fallback; `adspkeepgraph=1` must not be combined with the
              # soft tokens (docs/MONDIAN_AUDIO.md).
              'mondrianadsp=1 adspkeepgraph=1 '
+             # Trust the CPU-write announcements on GEM_SUBMIT (0640s / Mesa
+             # tools/mesa/mondrian-gpu-writes.patch): the kernel then writes
+             # back only the buffers the client marked, instead of every
+             # mapped buffer of the submission. Measured 2026-12-17 with the
+             # 16 KiB freedreno heaps: ~90 us a submission (68 us bufferSync)
+             # against ~260 us with the mapped fallback. Needs the
+             # libOSMesa.8.dylib built by tools/mk-mesa-ios.sh with the small
+             # heaps + write patches (xnu 0653/0654/0655).
+             'gpusyncwrites=1 '
              # bluetoothd only evaluates a serial transport when it has a local
              # Bluetooth address, and the address comes from the preference it
              # reads only when this token is in kern.bootargs: without it the
@@ -500,9 +509,9 @@ MONDRIAN = Board(
              # the live channel (`execdeny`): off = 1 crash/min, the three
              # voice daemons = 12, `quiet` = 55, and the exec count did not
              # move (28-30/min either way). A refused exec is a SIGKILL the
-             # crash reporter counts, so the list is a net loss now that the
-             # UI runs; keep it as a switch and leave it off.
-             'mondriankill=none '
+             # crash reporter counts, so the list stays off; the explicit
+             # `mondriankill=none` token is gone to make room for
+             # `gpusyncwrites=1` (the parser's default is already off).
              # glblob=1: the kernel carries the UI hook, the app picture bridge
              # (0634) and the CoreAnimation dylibs and writes them into
              # /private/var/vm at boot, so a hook/bridge change costs one kernel

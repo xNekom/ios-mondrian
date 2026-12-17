@@ -1,0 +1,39 @@
+freedreno small heap blocks for the Mondrian GPU client
+
+freedreno suballocates its small buffers (command streams, VBOs, shader
+state, descriptors) out of 4 MiB heap blocks. On this port the CPU mapping
+is not coherent with the GPU, so every submission that carries a touched
+heap block cleans the whole block back to memory: measured with
+gpusubstats=1, 372 us of a 386 us submission was bufferSync, 14 MB across
+18-21 mapped buffers at the default rule. With the CPU-write announcements
+and 512 KiB blocks the same submission fell to 112-194 us (101-169 us of
+it 3.3-5.4 MB writeback), but a boot reached the kernel's 1024-buffer
+limit (see xnu 0654).
+
+256 KiB, 64 KiB and finally 16 KiB blocks (a multiple of 16 KiB and a power
+of two, so util_vma_heap accepts them) divide the writeback; the heap's blocks
+array grows to 8192 so each 16 KiB heap still has room (128 MiB). The kernel
+limit (8192) and the handle hash are in xnu 0654; 16 KiB is the granularity
+the kernel GPU buffers are aligned to, so 12 heap blocks cost ~192 KiB of
+writeback a submission instead of 3 MiB.
+
+--- a/src/freedreno/drm/freedreno_priv.h
++++ b/src/freedreno/drm/freedreno_priv.h
+@@ -121,7 +121,7 @@
+  * and SMMU support, 2MB is that overlap.  (Well, 4kb is as well, but
+  * too small to be practical ;-))
+  */
+-#define FD_BO_HEAP_BLOCK_SIZE (4 * 1024 * 1024)
++#define FD_BO_HEAP_BLOCK_SIZE (16 * 1024)
+ 
+ /* Zero is an invalid handle, use it to indicate buffers that have been sub-
+  * allocated from a larger backing heap block buffer.
+@@ -169,7 +169,7 @@
+     * The backing buffers.  Maximum total heap size is:
+     *   FD_BO_HEAP_BLOCK_SIZE * ARRAY_SIZE(heap->blocks)
+     */
+-   struct fd_bo *blocks[256];
++   struct fd_bo *blocks[8192];
+ };
+ 
+ struct fd_bo_heap *fd_bo_heap_new(struct fd_device *dev, uint32_t flags);

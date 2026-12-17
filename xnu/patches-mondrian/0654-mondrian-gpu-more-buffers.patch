@@ -1,0 +1,257 @@
+xnu 0654: 8192 GPU buffers per client, hash lookup, for small freedreno heaps
+
+Mesa's freedreno suballocates its small buffers out of heap blocks whose
+size is FD_BO_HEAP_BLOCK_SIZE (4 MiB upstream). The GPU client keeps one
+record per buffer and refused new ones at 1024, which a boot with 512 KiB
+heap blocks reached (buffer count 1024, fd_bo_new returned NULL and
+backboardd crashed in fd_bo_mark_for_dump). With 256 KiB or 64 KiB heap
+blocks the same memory is more buffers, so raise the per-client limit to
+8192, move fBuffers out of the object (IOUserClient subclasses are capped
+at 16 KiB) and add a hash table for handle -> buffer so lookup stays O(1)
+instead of a linear scan over thousands of entries. gpusubstats=1 also
+prints the live buffer high-water mark and splits the written-back buffers
+at 256 KiB, so the heap cost can be read apart from texture uploads.
+
+diff --git a/iokit/Kernel/arm/MondrianGPU.cpp b/iokit/Kernel/arm/MondrianGPU.cpp
+index 1f153cf..6a8822c 100644
+--- a/iokit/Kernel/arm/MondrianGPU.cpp
++++ b/iokit/Kernel/arm/MondrianGPU.cpp
+@@ -143,7 +143,8 @@ struct mondrian_user_memory {
+ #define MSM_SUBMIT_BO_CPU_WRITE	0x10000000
+ 
+ #define kMondrianBufferMax	(256u << 20)
+-#define kMondrianBuffers	1024
++#define kMondrianBuffers	8192
++#define kMondrianHashSlots	32768
+ /*
+  * One BO per buffer the frame touches: a lock-screen frame submits 95 of them
+  * (measured: `bos[94]` in Mesa's dump), and the old 64 refused the whole
+@@ -153,6 +154,20 @@ struct mondrian_user_memory {
+  */
+ #define kMondrianSubmits	1024
+ #define kMondrianPatienceMs	5000
++
++/* Open-addressing hash of handle -> buffer; handles are never reused. */
++static uint32_t
++mondrian_buffer_hash(uint32_t handle)
++{
++	uint32_t h = handle;
++
++	h ^= h >> 16;
++	h *= 0x7feb352dU;
++	h ^= h >> 15;
++	h *= 0x846ca68bU;
++	h ^= h >> 16;
++	return h & (kMondrianHashSlots - 1);
++}
+ /* Packets executed from an indirect buffer run unprivileged, so every buffer
+  * a submission touches must be user accessible (the ring and the memptr page
+  * are mapped the same way in the C half). Write lets the CPU fill it. */
+@@ -330,7 +345,8 @@ private:
+ 	mondrian_buffer *fScratch;
+ 	uint32_t fScratchUsed;
+ 	uint32_t fExpanded;
+-	mondrian_buffer *fBuffers[kMondrianBuffers];
++	mondrian_buffer **fBuffers;	/* kMondrianBuffers entries, heap-allocated */
++	mondrian_buffer **fHash;	/* kMondrianHashSlots handle table */
+ 	uint32_t fBufferCount;
+ 	uint32_t fNextHandle;
+ 	uint32_t fNextQueue;
+@@ -376,10 +392,13 @@ mondrian_sub_time(void)
+ 
+ static void
+ mondrian_substat(uint64_t totalTicks, uint64_t syncNs, uint64_t ucTicks,
+-    uint64_t bytes, uint32_t bos)
++    uint64_t bytes, uint32_t bos, uint32_t smallN, uint64_t smallBytes,
++    uint32_t bigN, uint64_t bigBytes, uint32_t live)
+ {
+ 	static int on = -1;
+ 	static uint64_t n, totalT, syncN, ucT, bytesT, bosT;
++	static uint64_t smallT, bigT, liveMax;
++	static uint64_t smallNT, bigNT;
+ 
+ 	if (on < 0) {
+ 		on = 0;
+@@ -394,19 +413,32 @@ mondrian_substat(uint64_t totalTicks, uint64_t syncNs, uint64_t ucTicks,
+ 	ucT += ucTicks;
+ 	bytesT += bytes;
+ 	bosT += bos;
++	smallNT += smallN;
++	smallT += smallBytes;
++	bigNT += bigN;
++	bigT += bigBytes;
++	if (live > liveMax) {
++		liveMax = live;
++	}
+ 	if (n >= 512) {
+ 		uint64_t totNs = 0, ucNs = 0;
+ 
+ 		absolutetime_to_nanoseconds(totalT, &totNs);
+ 		absolutetime_to_nanoseconds(ucT, &ucNs);
+-		IOLog("MONDRIAN GPU: submits %llu avg %llu us sync %llu us uc %llu us KiB %llu bos %llu\n",
++		IOLog("MONDRIAN GPU: submits %llu avg %llu us sync %llu us uc %llu us KiB %llu bos %llu <=256K %llu/%lluK >256K %llu/%lluK live %llu\n",
+ 		    (unsigned long long)n,
+ 		    (unsigned long long)(totNs / n / 1000),
+ 		    (unsigned long long)(syncN / n / 1000),
+ 		    (unsigned long long)(ucNs / n / 1000),
+ 		    (unsigned long long)(bytesT / n / 1024),
+-		    (unsigned long long)(bosT / n));
++		    (unsigned long long)(bosT / n),
++		    (unsigned long long)(smallNT / n),
++		    (unsigned long long)(smallT / n / 1024),
++		    (unsigned long long)(bigNT / n),
++		    (unsigned long long)(bigT / n / 1024),
++		    (unsigned long long)liveMax);
+ 		n = totalT = syncN = ucT = bytesT = bosT = 0;
++		smallNT = smallT = bigNT = bigT = 0;
+ 	}
+ }
+ 
+@@ -526,7 +558,25 @@ MondrianGPUUserClient::initWithTask(task_t owningTask, void *securityToken,
+ 	if (fLock == NULL) {
+ 		return false;
+ 	}
+-	bzero(fBuffers, sizeof(fBuffers));
++	fBuffers = (mondrian_buffer **)IOMallocData(kMondrianBuffers *
++	    sizeof(fBuffers[0]));
++	fHash = (mondrian_buffer **)IOMallocData(kMondrianHashSlots *
++	    sizeof(fHash[0]));
++	if (fBuffers == NULL || fHash == NULL) {
++		if (fBuffers != NULL) {
++			IOFreeData(fBuffers,
++			    kMondrianBuffers * sizeof(fBuffers[0]));
++			fBuffers = NULL;
++		}
++		if (fHash != NULL) {
++			IOFreeData(fHash,
++			    kMondrianHashSlots * sizeof(fHash[0]));
++			fHash = NULL;
++		}
++		return false;
++	}
++	bzero(fBuffers, kMondrianBuffers * sizeof(fBuffers[0]));
++	bzero(fHash, kMondrianHashSlots * sizeof(fHash[0]));
+ 	return true;
+ }
+ 
+@@ -548,6 +598,16 @@ MondrianGPUUserClient::clientClose(void)
+ 	if (fLock != NULL) {
+ 		IOLockLock(fLock);
+ 		freeAll();
++		if (fBuffers != NULL) {
++			IOFreeData(fBuffers,
++			    kMondrianBuffers * sizeof(fBuffers[0]));
++			fBuffers = NULL;
++		}
++		if (fHash != NULL) {
++			IOFreeData(fHash,
++			    kMondrianHashSlots * sizeof(fHash[0]));
++			fHash = NULL;
++		}
+ 		IOLockUnlock(fLock);
+ 	}
+ 	return kIOReturnSuccess;
+@@ -556,12 +616,17 @@ MondrianGPUUserClient::clientClose(void)
+ mondrian_buffer *
+ MondrianGPUUserClient::bufferForType(uint32_t type)
+ {
+-	uint32_t i;
++	uint32_t mask = kMondrianHashSlots - 1;
++	uint32_t slot = mondrian_buffer_hash(type);
+ 
+-	for (i = 0; i < fBufferCount; i++) {
+-		if (fBuffers[i] != NULL && fBuffers[i]->handle == type) {
+-			return fBuffers[i];
++	if (fHash == NULL) {
++		return NULL;
++	}
++	while (fHash[slot] != NULL) {
++		if (fHash[slot]->handle == type) {
++			return fHash[slot];
+ 		}
++		slot = (slot + 1) & mask;
+ 	}
+ 	return NULL;
+ }
+@@ -834,6 +899,14 @@ MondrianGPUUserClient::bufferAdopt(IOMemoryDescriptor *memory, uint64_t size,
+ 	buffer->prepared = false;
+ 	buffer->surfaceSeed = surface ? seed : 0;
+ 	fBuffers[fBufferCount++] = buffer;
++	{
++		uint32_t slot = mondrian_buffer_hash(buffer->handle);
++
++		while (fHash[slot] != NULL) {
++			slot = (slot + 1) & (kMondrianHashSlots - 1);
++		}
++		fHash[slot] = buffer;
++	}
+ 	mondrian_gpu_buffer_bytes += size;
+ 	mondrian_gpu_buffer_count++;
+ 	{
+@@ -932,6 +1005,31 @@ MondrianGPUUserClient::bufferFree(mondrian_buffer *buffer)
+ 			break;
+ 		}
+ 	}
++	if (fHash != NULL) {
++		uint32_t mask = kMondrianHashSlots - 1;
++		uint32_t slot = mondrian_buffer_hash(buffer->handle);
++
++		while (fHash[slot] != NULL && fHash[slot] != buffer) {
++			slot = (slot + 1) & mask;
++		}
++		if (fHash[slot] == buffer) {
++			uint32_t hole = slot;
++			uint32_t next = (hole + 1) & mask;
++
++			while (fHash[next] != NULL) {
++				uint32_t ideal = mondrian_buffer_hash(
++				    fHash[next]->handle);
++
++				if (((next - ideal) & mask) >=
++				    ((next - hole) & mask)) {
++					fHash[hole] = fHash[next];
++					hole = next;
++				}
++				next = (next + 1) & mask;
++			}
++			fHash[hole] = NULL;
++		}
++	}
+ 	IOFree(buffer, sizeof(mondrian_buffer));
+ }
+ 
+@@ -1649,8 +1747,9 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 	uint32_t fence = 0, i;
+ 	IOReturn result = kIOReturnSuccess;
+ 	uint32_t cmd_bytes, bo_bytes;
+-	uint64_t syncStart, syncedBytes = 0, heldBytes = 0;
++	uint64_t syncStart, syncedBytes = 0, heldBytes = 0, smallBytes = 0, bigBytes = 0;
+ 	uint64_t submitStart = mach_absolute_time(), syncUsed = 0;
++	uint32_t smallN = 0, bigN = 0;
+ 	uint64_t ucStart = 0, ucTicks = 0;
+ 	uint32_t entries;
+ 	uint32_t synced = 0, held = 0;
+@@ -1836,6 +1935,13 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 			bufferSync(bo);
+ 			synced++;
+ 			syncedBytes += bo->size;
++			if (bo->size <= (256u << 10)) {
++				smallN++;
++				smallBytes += bo->size;
++			} else {
++				bigN++;
++				bigBytes += bo->size;
++			}
+ 		} else {
+ 			held++;
+ 			heldBytes += bo->size;
+@@ -2067,7 +2173,8 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 		}
+ 	}
+ 	mondrian_substat(mach_absolute_time() - submitStart, syncUsed, ucTicks,
+-	    syncedBytes, synced);
++	    syncedBytes, synced, smallN, smallBytes, bigN, bigBytes,
++	    fBufferCount);
+ 	if (mondrian_sub_time()) {
+ 		uint64_t total = 0;
+ 

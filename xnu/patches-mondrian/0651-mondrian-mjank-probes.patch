@@ -1,0 +1,88 @@
+xnu 0651: mjank probes for drag stalls (swap gaps > 40 ms, submit > 8 ms)
+
+mjank=1 turns on two cheap probes for the remaining drag stutters:
+- AppleCLCD::swap: a gap over 40 ms between two compositor swaps prints
+  MONDRIAN JANK: swap gap US seq N late US queue Q drop D kickbusy B
+  cpu d0 r@kHz d1 r@kHz d2 r@kHz, so a hole is timed against the queue,
+  the kick gate and the CPU rows in the same line.
+- MondrianGPUUserClient submit: a submission over 8 ms prints
+  MONDRIAN JANK: gp submit US dwords N fence F, naming the fence that
+  was slow (the 37-45 ms submits seen in the idle profile).
+Off without the boot argument.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index a5a7d41..48e8d48 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -213,6 +213,9 @@ extern "C" void mondrian_touch_vsync(void);
+ extern "C" void mondrian_gpu_note_present(void);
+ /* bsd/dev/mondrian_touch.c: a finger down in the published state (0646). */
+ extern "C" int mondrian_touch_is_down(void);
++/* bsd/dev/mondrian_cpufreq.c: row, ceiling and kHz of one CPU domain (0651). */
++extern "C" unsigned int mondrian_cpufreq_state(unsigned int d, uint32_t *rows,
++    uint32_t *ceiling, uint32_t *khz);
+ extern "C" void mondrian_gpu_idle_tick(void);
+ extern "C" uint32_t mondrian_touch_report_count(void);
+ extern "C" uint32_t mondrian_touch_repeat_count(void);
+@@ -2946,6 +2949,31 @@ AppleCLCD::swap(const uint8_t *rec)
+ 
+ 		absolutetime_to_nanoseconds(gap, &gapNs);
+ 		fSwapGapUs[fSwapGapIndex++ & 7] = (uint32_t)(gapNs / 1000);
++		if (gapNs > 40000000ULL) {
++			static int jank = -1;
++			uint32_t r0 = 0, r1 = 0, r2 = 0, c0 = 0, c1 = 0, c2 = 0;
++			uint32_t k0 = 0, k1 = 0, k2 = 0;
++			uint32_t row0, row1, row2;
++			uint64_t lateNs = 0;
++
++			if (jank < 0) {
++				jank = 0;
++				(void)PE_parse_boot_argn("mjank", &jank, sizeof(jank));
++			}
++			if (jank != 0) {
++				row0 = mondrian_cpufreq_state(0, &r0, &c0, &k0);
++				row1 = mondrian_cpufreq_state(1, &r1, &c1, &k1);
++				row2 = mondrian_cpufreq_state(2, &r2, &c2, &k2);
++				absolutetime_to_nanoseconds(late, &lateNs);
++				IOLog("MONDRIAN JANK: swap gap %llu us seq %u late %llu us queue %u drop %u kickbusy %u cpu d0 %u/%u %uMHz d1 %u/%u %uMHz d2 %u/%u %uMHz\n",
++				    (unsigned long long)(gapNs / 1000), fSwapCount,
++				    (unsigned long long)(lateNs / 1000), fQueueCount,
++				    fQueueDrop, fKickBusy,
++				    row0 > 0 ? row0 - 1 : 0, r0, k0 / 1000,
++				    row1 > 0 ? row1 - 1 : 0, r1, k1 / 1000,
++				    row2 > 0 ? row2 - 1 : 0, r2, k2 / 1000);
++			}
++		}
+ 		fGapTicks += gap;
+ 		fGapCount++;
+ 		if (gapNs < 15000000ULL) {
+diff --git a/iokit/Kernel/arm/MondrianGPU.cpp b/iokit/Kernel/arm/MondrianGPU.cpp
+index 915fae6..a98d365 100644
+--- a/iokit/Kernel/arm/MondrianGPU.cpp
++++ b/iokit/Kernel/arm/MondrianGPU.cpp
+@@ -2007,6 +2007,26 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 			run2dBig();
+ 		}
+ 	}
++	{
++		uint64_t total = 0;
++
++		absolutetime_to_nanoseconds(mach_absolute_time() - submitStart,
++		    &total);
++		if (total > 8000000ULL) {
++			static int jank = -1;
++
++			if (jank < 0) {
++				jank = 0;
++				(void)PE_parse_boot_argn("mjank", &jank,
++				    sizeof(jank));
++			}
++			if (jank != 0) {
++				IOLog("MONDRIAN JANK: gp submit %llu us entries %u fence %u %s\n",
++				    total / 1000, entries, fence,
++				    result == kIOReturnSuccess ? "ok" : "refused");
++			}
++		}
++	}
+ 	if (mondrian_sub_time()) {
+ 		uint64_t total = 0;
+ 

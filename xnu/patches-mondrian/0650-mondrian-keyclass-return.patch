@@ -1,0 +1,33 @@
+xnu 0650: return the protection class from the AKS wrap/unwrap
+
+kAKSWrapKey and kAKSUnwrapKey cleared args->scalarOutputCount before
+calling mondrian_aks_wrap(), and the wrap only returns the protection
+class in scalarOutput[0] when the caller offered an output slot
+(scalarOutputCount > 0). With the count forced to 0 the wrap returned no
+class, securityd recorded class 0 in every keychain item and in
+metadatakeys.actualKeyClass, and items (including wifid's saved-network
+passwords) were deleted as corrupt on the next read (donor: pixel3-ios
+0181, apollo 0134). Keep the caller's count: the wrap sets
+scalarOutput[0] = the requested class and scalarOutputCount = 1.
+diff --git a/iokit/Kernel/arm/MondrianKeyStore.cpp b/iokit/Kernel/arm/MondrianKeyStore.cpp
+index 148cb47..7af225e 100644
+--- a/iokit/Kernel/arm/MondrianKeyStore.cpp
++++ b/iokit/Kernel/arm/MondrianKeyStore.cpp
+@@ -397,11 +397,15 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		ret = mondrian_aks_device_state(args);
+ 		break;
+ 	case kAKSWrapKey:
+-		args->scalarOutputCount = 0;
++		/*
++		 * Keep the caller's scalar output count: mondrian_aks_wrap returns
++		 * the protection class in scalarOutput[0] when there is room for it.
++		 * Zeroing it here made securityd record class 0 for every item and
++		 * delete it as corrupt on the next read (the saved-Wi-Fi password).
++		 */
+ 		ret = mondrian_aks_wrap(args, 0);
+ 		break;
+ 	case kAKSUnwrapKey:
+-		args->scalarOutputCount = 0;
+ 		ret = mondrian_aks_wrap(args, 1);
+ 		break;
+ 	default:

@@ -161,6 +161,30 @@
     return fd_bo_map(staging_rsc->bo);
  }
  
+@@ -826,8 +838,14 @@
+             box->x / util_format_get_blockwidth(format) * rsc->layout.cpp +
+             fd_resource_offset(rsc, level, box->z);
+ 
+-   if (usage & PIPE_MAP_WRITE)
++   if (usage & PIPE_MAP_WRITE) {
+       rsc->valid = true;
++      /* A linear texture or buffer mapped straight into the CPU: the
++       * texture upload path (glTexImage2D / TexSubImage2D of a linear
++       * surface) writes through here, not through a staging resource or
++       * fd_bo_upload. Tell the next submission it must be written back. */
++      fd_bo_mark_cpu_dirty(rsc->bo);
++   }
+ 
+    return buf + offset;
+ }
+@@ -924,6 +942,7 @@
+                trans->staging_box.y = 0;
+                trans->staging_box.z = 0;
+                buf = fd_bo_map(staging_rsc->bo);
++               fd_bo_mark_cpu_dirty(staging_rsc->bo);
+ 
+                ctx->stats.staging_uploads++;
+ 
 --- a/src/gallium/drivers/freedreno/a6xx/fd6_context.cc
 +++ b/src/gallium/drivers/freedreno/a6xx/fd6_context.cc
 @@ -305,6 +305,7 @@

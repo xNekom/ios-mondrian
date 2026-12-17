@@ -1,0 +1,194 @@
+xnu 0655: 256 GPU fence slots; skip draw-state expansion when no group exists
+
+Two measured costs in the GL submit path (2026-12-17):
+
+- The CP fence ring had 64 slots at 0x800 of the memptr page and the flow
+  control gate waited at 48 unanswered submissions. With 34-36 submissions
+  a frame (flush mode 8 on Control Center/home) the gate blocked glFlush for
+  8-18 ms every ~1.4 frames (MONDRIAN JANK: gp submit 17825 us, entries 3).
+  Move the slots to 256 (0x800..0xc00), the wrap marker to 0xc00, and allow
+  240 inflight: about six frames of slack. The fence slots are zeroed on the
+  first user submission (the CP bring-up tests write markers at 0x900/920/930
+  before Mesa ever submits, which could match an early WaitFence target).
+- MondrianGPUUserClient::expandDrawState() allocated two 2 MiB buffers and
+  read/scanned the whole command stream on every submission even when the
+  stream carried no CP_SET_DRAW_STATE group. A free look for the group packet
+  in the top stream and nested indirect buffers skips the allocation and the
+  rewrite when there is nothing to expand: measured uc slice ~20 us per
+  submit.
+
+diff --git a/bsd/dev/mondrian_gpu.c b/bsd/dev/mondrian_gpu.c
+index 4191b09..918dbe0 100644
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -3758,9 +3758,13 @@ no_switch:
+  */
+ #define MONDRIAN_UC_RING_DWORDS	(mondrian_cp_ring.bytes / 4)
+ #define MONDRIAN_UC_FENCE_BASE	0x800u
+-#define MONDRIAN_UC_FENCE_SLOTS	64u
++/* 256 fence slots in the memptr page (0x800..0xc00), leaving the wrap marker
++ * at 0xc00. With 34-36 submissions a frame the old 64-slot ring (48 inflight)
++ * filled every 1.4 frames and glFlush waited 8-18 ms in the gate below
++ * (measured 2026-12-17 in the JANK lines). 240 inflight is ~6 frames. */
++#define MONDRIAN_UC_FENCE_SLOTS	256u
+ /* Submissions unanswered before the next one waits (see the gate in
+- * mondrian_gpu_uc_submit): the fence ring holds 64, so the oldest one
++ * mondrian_gpu_uc_submit): the fence ring holds 256, so the oldest one
+  * asked about is still intact. */
+ #define MONDRIAN_UC_INFLIGHT		(MONDRIAN_UC_FENCE_SLOTS - 16u)
+ 
+@@ -4821,7 +4825,7 @@ mondrian_gpu_uc_flush(uint64_t pa, uint64_t bytes)
+  * the cursor inside a lap (`at 0x810 rptr 0x7bc`) and then reading 0x1fe9 for
+  * the whole next lap, or 0x0, depending on where it is asked.
+  */
+-#define MONDRIAN_UC_WRAP_OFF	0x900u	/* bytes into the CP's memptr page */
++#define MONDRIAN_UC_WRAP_OFF	0xc00u	/* bytes into the CP's memptr page */
+ static uint32_t mondrian_uc_wrap_seq;
+ 
+ /*
+@@ -5087,7 +5091,17 @@ mondrian_gpu_uc_submit(uint64_t ib, uint32_t dwords, uint32_t *fence)
+ 	 * the state in which the ring command was measured.
+ 	 */
+ 	if (!mondrian_uc_voted) {
++		volatile uint32_t *fv =
++		    (volatile uint32_t *)mondrian_cp_memptr_view;
++		uint32_t z;
++
+ 		mondrian_uc_voted = 1;
++		if (fv != NULL) {
++			for (z = 0; z < MONDRIAN_UC_FENCE_SLOTS; z++) {
++				fv[(MONDRIAN_UC_FENCE_BASE >> 2) + z] = 0;
++			}
++			fv[MONDRIAN_UC_WRAP_OFF >> 2] = 0;
++		}
+ 		if (mondrian_uc_active_perf != 0 && mondrian_uc_gmu != 0) {
+ 			int acked = mondrian_uc_vote_perf(mondrian_uc_active_perf);
+ 
+diff --git a/iokit/Kernel/arm/MondrianGPU.cpp b/iokit/Kernel/arm/MondrianGPU.cpp
+index 6a8822c..e46df84 100644
+--- a/iokit/Kernel/arm/MondrianGPU.cpp
++++ b/iokit/Kernel/arm/MondrianGPU.cpp
+@@ -168,6 +168,31 @@ mondrian_buffer_hash(uint32_t handle)
+ 	h ^= h >> 16;
+ 	return h & (kMondrianHashSlots - 1);
+ }
++
++/* Does this PM4 stream carry a CP_SET_DRAW_STATE group (the packet expandGroups rewrites)? */
++static bool
++mondrian_has_state_groups(const uint8_t *in, uint32_t size)
++{
++	uint32_t at = 0;
++
++	while (at + 4 <= size) {
++		uint32_t header, type, count, bytes;
++
++		memcpy(&header, in + at, 4);
++		type = header >> 28;
++		count = type == 7 ? (header & 0x3fff) : 0;
++		bytes = type == 7 ? 4 * (1 + count) : 4;
++		if (at + bytes > size) {
++			break;
++		}
++		if (type == 7 && ((header >> 16) & 0x7f) == 0x43 &&
++		    count >= 3) {
++			return true;
++		}
++		at += bytes;
++	}
++	return false;
++}
+ /* Packets executed from an indirect buffer run unprivileged, so every buffer
+  * a submission touches must be user accessible (the ring and the memptr page
+  * are mapped the same way in the C half). Write lets the CPU fill it. */
+@@ -2499,16 +2524,87 @@ MondrianGPUUserClient::expandDrawState(mondrian_buffer *src, uint32_t offset,
+ 		return kIOReturnUnsupported;
+ 	}
+ 	in = (uint8_t *)IOMalloc(size);
+-	out = (uint8_t *)IOMalloc(kOut);
+-	sub = (uint8_t *)IOMalloc(kIn);
+-	subOut = (uint8_t *)IOMalloc(kOut);
+-	if (in == NULL || out == NULL || sub == NULL || subOut == NULL) {
++	if (in == NULL) {
+ 		result = kIOReturnNoMemory;
+ 		goto done;
+ 	}
+ 	if (src->memory->readBytes(offset, in, size) != size) {
+ 		goto done;
+ 	}
++	/*
++	 * No draw-state group in the stream or in a nested indirect buffer: there is
++	 * nothing to rewrite. The old code allocated four buffers (two of 2 MiB) and
++	 * scanned every submission; with 34 submissions a frame that was ~20 us of
++	 * every glFlush (measured 2026-12-17). Only look at nested targets when the
++	 * top stream has no group itself.
++	 */
++	{
++		bool any = mondrian_has_state_groups(in, size);
++		uint32_t cat = 0;
++
++		while (!any && cat + 4 <= size) {
++			uint32_t header, type, count, bytes;
++
++			memcpy(&header, in + cat, 4);
++			type = header >> 28;
++			count = type == 7 ? (header & 0x3fff) : 0;
++			bytes = type == 7 ? 4 * (1 + count) : 4;
++			if (cat + bytes > size) {
++				break;
++			}
++			if (type == 7 && ((header >> 16) & 0x7f) == 0x3f &&
++			    count == 3) {
++				uint32_t words[3], n, subSize, b;
++				uint64_t addr;
++				mondrian_buffer *target = NULL;
++
++				memcpy(words, in + cat + 4, 12);
++				addr = words[0] | ((uint64_t)words[1] << 32);
++				n = words[2];
++				for (b = 0; b < fBufferCount; b++) {
++					if (addr >= fBuffers[b]->iova &&
++					    addr + 4ull * n <=
++					    fBuffers[b]->iova +
++					    fBuffers[b]->size) {
++						target = fBuffers[b];
++						break;
++					}
++				}
++				subSize = 4u * n;
++				if (target != NULL && subSize != 0 &&
++				    subSize <= kIn) {
++					if (sub == NULL) {
++						sub = (uint8_t *)IOMalloc(kIn);
++					}
++					if (sub != NULL &&
++					    target->memory->readBytes(
++					    addr - target->iova, sub,
++					    subSize) == subSize &&
++					    mondrian_has_state_groups(sub,
++					    subSize)) {
++						any = true;
++					}
++				}
++			}
++			cat += bytes;
++		}
++		if (!any) {
++			goto done;
++		}
++	}
++	out = (uint8_t *)IOMalloc(kOut);
++	subOut = (uint8_t *)IOMalloc(kOut);
++	if (out == NULL || subOut == NULL) {
++		result = kIOReturnNoMemory;
++		goto done;
++	}
++	if (sub == NULL) {
++		sub = (uint8_t *)IOMalloc(kIn);
++		if (sub == NULL) {
++			result = kIOReturnNoMemory;
++			goto done;
++		}
++	}
+ 
+ 	/* pass 1: expand the nested indirect buffers and point the packets at them */
+ 	while (at + 4 <= size) {

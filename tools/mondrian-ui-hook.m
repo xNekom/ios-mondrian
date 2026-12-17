@@ -5468,9 +5468,22 @@ start_heartbeat(void)
 	pthread_t thread;
 
 	mondrian_main_thread = mach_thread_self();
-	(void)pthread_create(&thread, NULL, heartbeat, NULL);
+	/*
+	 * The heartbeat (30 log lines a process in the first minute) and the
+	 * display-link probe (two CADisplayLinks, 120 Hz and 60 Hz, on the main
+	 * run loop of every injected process, plus eight probe threads) are
+	 * bring-up diagnostics: they ran unconditionally in the daily image and
+	 * kept every app's run loop busy. Opt them back in with
+	 * mondrianprobe=1 or the file /private/var/vm/mondrian-dl.
+	 */
+	if (boot_arg_set("mondrianprobe=1")) {
+		(void)pthread_create(&thread, NULL, heartbeat, NULL);
+	}
 	(void)pthread_create(&thread, NULL, run_watcher, NULL);
-	start_display_link_probe();
+	if (boot_arg_set("mondrianprobe=1") ||
+	    mondrian_file_on("/private/var/vm/mondrian-dl")) {
+		start_display_link_probe();
+	}
 	/*
 	 * The stack sampler follows the busiest thread in the process with a
 	 * burst of 200 samples at 1 ms, every 5 s. That suspends the thread it
@@ -15542,41 +15555,17 @@ mondrian_net_note(const char *line)
 static void
 mondrian_net_setup(void)
 {
-	int s, err = 0;
-	struct mondrian_rtmsg m;
-	char line[128];
 	int f;
+	char line[128];
 
-	s = socket(PF_ROUTE, SOCK_RAW, 0);
-	if (s < 0) {
-		mondrian_net_note("MONDRIAN NET: no route socket\n");
-	} else {
-		bzero(&m, sizeof(m));
-		m.hdr.msglen = sizeof(m);
-		m.hdr.version = MONDRIAN_RTM_VERSION;
-		m.hdr.type = MONDRIAN_RTM_ADD;
-		m.hdr.flags = MONDRIAN_RTF_UP | MONDRIAN_RTF_GATEWAY |
-		    MONDRIAN_RTF_STATIC;
-		m.hdr.addrs = MONDRIAN_RTA_DST | MONDRIAN_RTA_GATEWAY |
-		    MONDRIAN_RTA_NETMASK;
-		m.hdr.seq = 1;
-		m.dst.sin_len = sizeof(m.dst);
-		m.dst.sin_family = AF_INET;
-		m.dst.sin_addr.s_addr = htonl(0);               /* default */
-		m.gw.sin_len = sizeof(m.gw);
-		m.gw.sin_family = AF_INET;
-		m.gw.sin_addr.s_addr = htonl(0xc0a80701);       /* .7.1 */
-		m.mask.sin_len = sizeof(m.mask);
-		m.mask.sin_family = AF_INET;
-		m.mask.sin_addr.s_addr = htonl(0);
-		if (write(s, &m, sizeof(m)) < 0) {
-			err = errno;
-		}
-		close(s);
-		snprintf(line, sizeof(line),
-		    "MONDRIAN NET: default route 192.168.7.1 err %d\n", err);
-		mondrian_net_note(line);
-	}
+	/*
+	 * No static default route via 192.168.7.1: it made the USB gadget the
+	 * primary network and hid Wi-Fi. The ring needs only ue0's /24 interface
+	 * route, which its address already creates, and configd picks the primary
+	 * service (Wi-Fi when up; the USB service carries PrimaryRank Last, see
+	 * mondrian_net_publish).
+	 */
+	mondrian_net_note("MONDRIAN NET: default route left to configd\n");
 	f = open("/etc/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (f < 0) {
 		f = open("/private/var/run/resolv.conf",
@@ -15613,13 +15602,16 @@ mondrian_net_publish(void)
 {
 	typedef const void *(*create_f)(CFAllocatorRef, CFStringRef, const void *,
 	    const void *);
+	typedef const void *(*create_opts_f)(CFAllocatorRef, CFStringRef,
+	    const void *, const void *, const void *);
 	typedef unsigned char (*set_f)(const void *, CFStringRef, const void *);
 	void *handle;
 	create_f create;
+	create_opts_f create_opts;
 	set_f set_value;
 	const void *store;
 	CFMutableArrayRef addrs = NULL, masks = NULL, servers = NULL;
-	CFMutableDictionaryRef service = NULL, dns = NULL, global = NULL;
+	CFMutableDictionaryRef service = NULL, dns = NULL, rank = NULL;
 	CFMutableDictionaryRef iface = NULL;
 	unsigned ok = 0;
 
@@ -15630,12 +15622,39 @@ mondrian_net_publish(void)
 		return;
 	}
 	create = (create_f)dlsym(handle, "SCDynamicStoreCreate");
+	create_opts = (create_opts_f)dlsym(handle, "SCDynamicStoreCreateWithOptions");
 	set_value = (set_f)dlsym(handle, "SCDynamicStoreSetValue");
 	if (create == NULL || set_value == NULL) {
 		mondrian_net_note("MONDRIAN NET: no SCDynamicStore\n");
 		return;
 	}
-	store = create(NULL, CFSTR("mondrian-net"), NULL, NULL);
+	store = NULL;
+	if (create_opts != NULL) {
+		/* Session keys (kSCDynamicStoreUseSessionKeys): a cleaner ever
+		 * removes what this process published, so configd rebuilds the
+		 * real service ranking instead of keeping a stale override. */
+		const void *const *sessionp = (const void *const *)dlsym(handle,
+		    "kSCDynamicStoreUseSessionKeys");
+
+		if (sessionp != NULL && *sessionp != NULL) {
+			const void *keys[1], *values[1];
+			const void *opts;
+
+			keys[0] = *sessionp;
+			values[0] = kCFBooleanTrue;
+			opts = CFDictionaryCreate(NULL, keys, values, 1,
+			    &kCFTypeDictionaryKeyCallBacks,
+			    &kCFTypeDictionaryValueCallBacks);
+			if (opts != NULL) {
+				store = create_opts(NULL, CFSTR("mondrian-net"), opts,
+				    NULL, NULL);
+				CFRelease(opts);
+			}
+		}
+	}
+	if (store == NULL) {
+		store = create(NULL, CFSTR("mondrian-net"), NULL, NULL);
+	}
 	if (store == NULL) {
 		mondrian_net_note("MONDRIAN NET: no dynamic store\n");
 		return;
@@ -15647,12 +15666,12 @@ mondrian_net_publish(void)
 	    &kCFTypeDictionaryValueCallBacks);
 	dns = CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
-	global = CFDictionaryCreateMutable(NULL, 3, &kCFTypeDictionaryKeyCallBacks,
+	rank = CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
 	iface = CFDictionaryCreateMutable(NULL, 3, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
 	if (addrs == NULL || masks == NULL || servers == NULL || service == NULL ||
-	    dns == NULL || global == NULL || iface == NULL) {
+	    dns == NULL || rank == NULL || iface == NULL) {
 		mondrian_net_note("MONDRIAN NET: no CF objects\n");
 		return;
 	}
@@ -15666,10 +15685,7 @@ mondrian_net_publish(void)
 	CFDictionarySetValue(service, CFSTR("Router"), CFSTR("192.168.7.1"));
 	CFDictionarySetValue(service, CFSTR("InterfaceName"), CFSTR("ue0"));
 	CFDictionarySetValue(dns, CFSTR("ServerAddresses"), servers);
-	CFDictionarySetValue(global, CFSTR("PrimaryService"),
-	    CFSTR("mondrian-usb"));
-	CFDictionarySetValue(global, CFSTR("PrimaryInterface"), CFSTR("ue0"));
-	CFDictionarySetValue(global, CFSTR("Router"), CFSTR("192.168.7.1"));
+	CFDictionarySetValue(rank, CFSTR("PrimaryRank"), CFSTR("Last"));
 	CFDictionarySetValue(iface, CFSTR("Addresses"), addrs);
 	CFDictionarySetValue(iface, CFSTR("SubnetMasks"), masks);
 
@@ -15678,12 +15694,13 @@ mondrian_net_publish(void)
 	    service);
 	ok += set_value(store, CFSTR("State:/Network/Service/mondrian-usb/DNS"),
 	    dns);
-	ok += set_value(store, CFSTR("State:/Network/Global/IPv4"), global);
-	ok += set_value(store, CFSTR("State:/Network/Global/DNS"), dns);
-	if (ok != 5) {
+	/* PrimaryRank Last: a real Wi-Fi service (First) wins the default
+	 * route; with Wi-Fi off configd picks this one as the fallback. */
+	ok += set_value(store, CFSTR("State:/Network/Service/mondrian-usb"), rank);
+	if (ok != 4) {
 		char line[128];
 
-		snprintf(line, sizeof(line), "MONDRIAN NET: store keys %u of 5\n",
+		snprintf(line, sizeof(line), "MONDRIAN NET: store keys %u of 4\n",
 		    ok);
 		mondrian_net_note(line);
 	}

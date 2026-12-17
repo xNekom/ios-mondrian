@@ -1,0 +1,96 @@
+xnu 0653: gpusubstats=1, the per-submit time and writeback breakdown
+
+The GL profile on the vibrant/blur scenes (Control Center, home pages,
+switcher) puts 21-40 submissions a frame at ~260 us each inside glFlush,
+6-9 ms of a 13 ms frame, while the draws themselves take ~2 ms. Measure
+where the call goes before changing the sync rules: gpusubstats=1 prints,
+every 512 submissions, the average call time, the bufferSync writeback
+slice, the command-loop slice, the bytes written back and the buffers
+synced. Measured on the 16:44 kernel (idle Clock page): 386-669 us a
+submit, 372-435 us of it bufferSync, 9-12 us the command loop, 14 MB
+written back across 18-21 mapped buffers. Off without the boot argument.
+
+(gpuwritethru=1 was tried and removed: reading the clock of the writeback
+right, mapping the client buffers kIOMapWriteThruCache broke the driver's
+submissions, which returned refused after ~250 ms each and left the panel
+on the boot logo.)
+diff --git a/iokit/Kernel/arm/MondrianGPU.cpp b/iokit/Kernel/arm/MondrianGPU.cpp
+index a98d365..1f153cf 100644
+--- a/iokit/Kernel/arm/MondrianGPU.cpp
++++ b/iokit/Kernel/arm/MondrianGPU.cpp
+@@ -374,6 +374,42 @@ mondrian_sub_time(void)
+ 	return on != 0;
+ }
+ 
++static void
++mondrian_substat(uint64_t totalTicks, uint64_t syncNs, uint64_t ucTicks,
++    uint64_t bytes, uint32_t bos)
++{
++	static int on = -1;
++	static uint64_t n, totalT, syncN, ucT, bytesT, bosT;
++
++	if (on < 0) {
++		on = 0;
++		(void)PE_parse_boot_argn("gpusubstats", &on, sizeof(on));
++	}
++	if (on == 0) {
++		return;
++	}
++	n++;
++	totalT += totalTicks;
++	syncN += syncNs;
++	ucT += ucTicks;
++	bytesT += bytes;
++	bosT += bos;
++	if (n >= 512) {
++		uint64_t totNs = 0, ucNs = 0;
++
++		absolutetime_to_nanoseconds(totalT, &totNs);
++		absolutetime_to_nanoseconds(ucT, &ucNs);
++		IOLog("MONDRIAN GPU: submits %llu avg %llu us sync %llu us uc %llu us KiB %llu bos %llu\n",
++		    (unsigned long long)n,
++		    (unsigned long long)(totNs / n / 1000),
++		    (unsigned long long)(syncN / n / 1000),
++		    (unsigned long long)(ucNs / n / 1000),
++		    (unsigned long long)(bytesT / n / 1024),
++		    (unsigned long long)(bosT / n));
++		n = totalT = syncN = ucT = bytesT = bosT = 0;
++	}
++}
++
+ class MondrianGPU : public IOService
+ {
+ 	OSDeclareDefaultStructors(MondrianGPU);
+@@ -1615,6 +1651,7 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 	uint32_t cmd_bytes, bo_bytes;
+ 	uint64_t syncStart, syncedBytes = 0, heldBytes = 0;
+ 	uint64_t submitStart = mach_absolute_time(), syncUsed = 0;
++	uint64_t ucStart = 0, ucTicks = 0;
+ 	uint32_t entries;
+ 	uint32_t synced = 0, held = 0;
+ 
+@@ -1834,6 +1871,7 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 			    (unsigned long long)(heldBytes >> 10), used / 1000);
+ 		}
+ 	}
++	ucStart = mach_absolute_time();
+ 	IOLockLock(fLock);
+ 	fScratchUsed = 0;
+ 	for (i = 0; i < request->nr_cmds; i++) {
+@@ -1987,6 +2025,7 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 		}
+ 	}
+ 	IOLockUnlock(fLock);
++	ucTicks = mach_absolute_time() - ucStart;
+ 	if (result == kIOReturnSuccess) {
+ 		request->fence = fence;
+ 		fLastFence = fence;
+@@ -2027,6 +2066,8 @@ MondrianGPUUserClient::submit(struct msm_gem_submit *request)
+ 			}
+ 		}
+ 	}
++	mondrian_substat(mach_absolute_time() - submitStart, syncUsed, ucTicks,
++	    syncedBytes, synced);
+ 	if (mondrian_sub_time()) {
+ 		uint64_t total = 0;
+ 
