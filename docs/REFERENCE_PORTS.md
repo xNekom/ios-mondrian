@@ -151,7 +151,11 @@ The files worth reading for that question, with the licence each carries:
   `SW_COLLAPSE` until the domain is taken back to SW mode, and a CBCR reading
   `0x0` has `CLK_OFF` clear, so it is running, not dead. `vtvenc.c` registers
   the VideoToolbox hardware encoder and `venusd.c` plus `venus_*` drive the
-  block. This is the native path; `akshaynexus/OneiOS`
+  block. Our `tools/mondrian-venusd.c` speaks the `research/donors/video/venus_proto.h`
+  socket protocol (MIT) over the kernel `0420` decode service, and
+  `tools/build-mondrian-vtvenus.sh` compiles the donor `vtvenus.c` + `venus_hevc.c`
+  (MIT) plug-in against the iOS SDK; the kernel owns the MMIO/PAS/HFI path.
+  This is the native path; `akshaynexus/OneiOS`
   (`kernel/patches/oneios-hosted/codec` and `runtime/bridges/encoder`) is the
   hosted MediaCodec alternative and the reference for iOS 27's tile session.
 - **Metal.** `akshaynexus/iOSPlus10` has the Adreno 730 Metal2Vulkan path

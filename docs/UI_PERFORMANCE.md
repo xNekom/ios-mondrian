@@ -3392,7 +3392,9 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    gradient and slate cards even though the kernel is current. Re-run the
    installer and respring before judging the UI after any failed boot.
    `mondrian_wallpaper_image()` prefers the staged still over the generated
-   gradient. Measured 2026-11-28: the ring logs
+   gradient when a debug opt-in asks for it (since 2026-12-17 it is never
+   painted by default: the system wallpaper draws and the hook leaves it
+   untouched). Measured 2026-11-28: the ring logs
    `MONDRIAN WALLPAPER: stock PNG loaded ...` and a screen capture shows the
    real WWDC 2022 artwork behind the icons and dock. The HEIC asset is never
    committed; only the converter is.
@@ -3485,26 +3487,23 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
    scanned - `mondrian_scan_src0` already programs that address for direct scanout. It costs 18.4 MB
    and one address in the flip; the copy itself stays, and with it the 2.3-3.5 ms.
 
-9. **The App Library streaks are the live backdrop layer, not the panel copy (measured
-   2026-12-16).** On the default GLES boot the App Library shows horizontal streaks over
-   the lower half of its background (two captures are identical apart from the clock;
-   `fps 2` reads `0 panel changes in 2.00 s` at rest, so no swap or copy is running).
-   With `/private/var/vm/mondrian-library-substitute` present the hook painted its own
-   background layer under the library and the same screen rendered clean
-   (`out/applib-sub2.png` against `out/applib2.png`); the gradient fallback was used
-   because `/private/var/vm/mondrian-wallpaper-blur.png` was absent. The hook now paints
-   that substitute by default (`mondrian_fix_on`; a marker containing `0` restores the
-   live backdrop for an A/B), and a respring on the new hook rendered the App Library
-   clean (`out/posthook-applib.png`). After staging `/private/var/vm/mondrian-wallpaper-blur.png`
-   (the host blur of the stock still) the same substitute shows the clean blurred
-   wallpaper behind the cards (`out/posthook-applib3.png`). A kernel build that embeds
-   this hook, flashed to `boot_a`, then a normal boot showed `MONDRIAN GLBLOB ... -> 0`,
-   no `live backdrop, no painted substitute` line, and the App Library again clean with
-   the blurred wallpaper (`out/final-applib.png`, `MONDRIAN LIBRARY: the background is
-   the wallpaper blur`). The live `CABackdropLayer` blur remains the defect on our
-   GLES/Mesa renderer. Point 8's scanout race is therefore not the cause of the
-   persistent streaks; the single-buffer tear question is separate and still unmeasured
-   with a capture on the glass.
+9. **The App Library substitutes are off by default; the system wallpaper shows
+   (measured 2026-12-17).** Earlier boots painted a staged still under the library and
+   its blur into the category cards to hide the live `CABackdropLayer` streaks on the
+   GLES renderer (measured 2026-12-16: `out/posthook-applib3.png`). That replaced the
+   user's own wallpaper in App Library and home. The hook now leaves the system
+   wallpaper and the library backdrop alone by default: `mondrian-wallpaper-fill`,
+   `mondrian-wallpaper-overlay`, `mondrian-library-substitute` and
+   `mondrian-cardblur` are opt-in debug markers only, and the deploy scripts delete old
+   triggers. A kernel with this hook logs `live backdrop, no painted substitute`, no
+   `stock PNG loaded` and no `painted` lines; `out/wp-fix-home.png`,
+   `out/wp-fix-applib.png` and `out/wp-fix-lock.png` show the system Pride wallpaper on
+   home/lock and its live blurred backdrop in App Library with slate card fallbacks
+   (no staged wallpaper layer). The tiny white dot in the black area lower-left of the
+   Apple logo during boot is the system ProgressUI boot progress bar starting to fill
+   (measured 2026-12-17: it grows horizontally from 3 to 6 half-scale pixels in 6 s),
+   not a dead panel pixel. Point 8's scanout race is separate and still unmeasured with
+   a capture on the glass.
 
 10. **The double-buffer prototype alternated frames and was removed (measured 2026-12-16).**
     A second frame at `0xb91a0000` inside the carve-out, with `present()` copying to the

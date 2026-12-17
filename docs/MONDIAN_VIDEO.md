@@ -274,3 +274,42 @@ sample:
 The probe still decodes the fixed `/private/var/vm/venus.hevc` once at boot;
 feeding arbitrary streams per VideoToolbox session is the next kernel-side
 step for the `venusd`/`vtvenus` bridge.
+
+## Streaming decode service on /dev/mondrian-video (2026-12-17)
+
+With `mondrianvideo=1` and without `mondrianvenus=1` the same node is a
+session-oriented decode service (`tools/mondrian_video.h`):
+
+- `MV_IOC_OPEN` (`_IOW('V', 1, struct mv_open_req)`) starts a session with
+  codec/width/height hints; `MV_IOC_EOS` flushes; `MV_IOC_CLOSE` stops it;
+  `MV_IOC_GEOM` reads the output geometry. ioctl data uses the `_IOW`/`_IOR`
+  encoding: a bare constant is not copied and arrives as zeros.
+- `write()` accepts one Annex B access unit per call. The kernel keeps two
+  512 KiB BS slots in flight, blocks the writer when both are busy (the
+  backpressure `venusd` expects) and queues the next AU when the firmware
+  returns a bitstream buffer.
+- `read()` returns decoded frames as the same 32-byte `mv_hdr` plus NV12 from
+  a four-frame kernel ring; the worker copies a filled raw slot out and
+  requeues it immediately.
+
+`tools/mondrian-video-stream.c` (`tools/build-mondrian-video-stream.sh`)
+reads `/private/var/mobile/venus.hevc`, splits its Annex B access units and
+streams them from a reader thread while draining frames. Measured on the
+1280x720 3-frame sample with the stock firmware:
+
+    MONDRIAN VENUS: server: OPEN codec=2 hint=1280x720
+    MONDRIAN VIDEO STREAM: input 38821 bytes -> 3 AUs
+    MONDRIAN VIDEO STREAM: frame 0 1280x720 stride=1280 scan=736 size=1413120 Y[0]=4b Ymean=123
+    MONDRIAN VIDEO STREAM: frame 1 1280x720 stride=1280 scan=736 size=1413120 Y[0]=51 Ymean=123
+    MONDRIAN VIDEO STREAM: frame 2 1280x720 stride=1280 scan=736 size=1413120 Y[0]=51 Ymean=123
+    MONDRIAN VIDEO STREAM: done frames=3 expected=3
+
+`tools/mondrian-venusd.c` implements the donor `venusd` socket protocol
+(HEVC only; H.264 is refused so VideoToolbox keeps the software decoder;
+CREDIT is answered `-ENOTSUP`, the payload copy path) over this device, and
+`tools/build-mondrian-vtvenus.sh` compiles the donor `vtvenus` plug-in into
+`ExampleIPB.videodecoder`. `mediaserverd` loads the plug-in (`MONDRIAN AMFI:
+ExampleIPB.videodecoder`), but `avplay` on a 720p HEVC MP4 still fails with
+`AVFoundationErrorDomain -11819` before the daemon sees a connection, so the
+last step (plugin instance creation / marker and socket visibility inside the
+sandbox) is open.
