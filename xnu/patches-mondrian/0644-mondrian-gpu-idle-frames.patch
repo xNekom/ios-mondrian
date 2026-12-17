@@ -1,0 +1,231 @@
+xnu 0644: vote the GPU idle OPP on presented frames, not submits
+
+0642 counted GPU submits in a second and ignored a submit within 25 ms of
+the previous one as idle. One CoreAnimation frame carries 10-13 submits
+back to back, so the live Clock redraw at 10 frames a second read as 120
+submits a second and as a tight submit pair: the idle vote fired once at
+boot and the next Clock frame brought the active OPP back (measured on the
+14:02 image: `gpuperf 13` at rest on the home screen).
+
+The framebuffer now tells the GPU driver each frame it presents
+(mondrian_gpu_note_present, called from AppleCLCD::present), and the vote
+is decided in mondrian_gpu_idle_tick on a 250 ms window of presented
+frames a second: two consecutive windows at <= 24 frames/s with no finger
+down vote the idle OPP (index 2, 285 MHz); a finger down or a window above
+24 frames/s votes the active OPP back. Submitting alone no longer changes
+the vote.
+diff --git a/bsd/dev/mondrian_gpu.c b/bsd/dev/mondrian_gpu.c
+index d86b3b6..4191b09 100644
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -1152,9 +1152,11 @@ static int mondrian_uc_voted;
+  */
+ static uint32_t mondrian_uc_idle_perf = 2;
+ static uint64_t mondrian_uc_last_submit;
+-static uint64_t mondrian_uc_idle_window; /* start of the 1 s rate window */
+-static uint64_t mondrian_uc_idle_seen;   /* submits at that start */
+-static uint32_t mondrian_uc_idle_low;    /* consecutive seconds at <= 24 submits */
++static uint64_t mondrian_uc_rate_window; /* start of the 250 ms frame-rate window */
++static uint32_t mondrian_uc_rate_seen;   /* presented frames at that start */
++static uint32_t mondrian_uc_frame_rate;  /* presented frames a second, last window */
++static uint32_t mondrian_uc_low_windows; /* consecutive windows at <= 24 frames/s */
++static uint32_t mondrian_uc_frames;      /* presented frames since boot (note_present) */
+ extern int mondrian_touch_is_down(void);
+ static int mondrian_uc_perf_idle;
+ static int mondrian_uc_idle_enable = 1;
+@@ -4030,64 +4032,100 @@ mondrian_uc_vote_perf(uint32_t perf)
+ }
+ 
+ /*
+- * Called once per display tick; votes the idle OPP after a quiet second, and
+- * also when a second carried only a trickle of frames. The live Clock icon on
+- * the home screen (or a spinner) redraws the compositor at about 10 frames a
+- * second for ever, which kept the no-submission rule from ever firing and
+- * left the GPU at 900 MHz on an idle phone (`gpuperf 13` at rest, 2026-12-17;
+- * the same idle profile showed 10 submits a frame). Two consecutive seconds
+- * at <= 24 submits drop the vote unless a finger is down; a submit with a
+- * finger down or within 25 ms of the previous one (interaction, momentum)
+- * brings it back (see the submit path).
++ * Called once per display tick. The idle OPP is voted when the compositor
++ * presents at most 24 frames a second for two 250 ms windows (the live Clock
++ * icon redraws the home screen at about 10 frames a second for ever; the
++ * 0631 "no submission for a second" rule never fired there and left the GPU
++ * at 900 MHz, `gpuperf 13`), and the active OPP comes back at once on a finger
++ * down or on a window above 24 frames a second. Frames are counted by
++ * present(), not by submits: one 10 fps frame carries 10-13 submits, so a
++ * submit-rate rule read the Clock as heavy use.
+  */
++void
++mondrian_gpu_note_present(void)
++{
++	mondrian_uc_frames++;
++}
++
+ void
+ mondrian_gpu_idle_tick(void)
+ {
+-	uint64_t quiet, now, ns = 0;
++	uint64_t now, win, ns = 0;
+ 	uint32_t rate;
+ 
+ 	if (mondrian_uc_idle_enable == 0 || mondrian_uc_voted == 0 ||
+-	    mondrian_uc_perf_idle != 0 || mondrian_uc_last_submit == 0 ||
++	    mondrian_uc_last_submit == 0 ||
+ 	    mondrian_uc_active_perf == 0 || mondrian_uc_idle_perf == 0 ||
+ 	    mondrian_uc_active_perf == mondrian_uc_idle_perf ||
+ 	    mondrian_uc_gmu == 0) {
+ 		return;
+ 	}
+ 	now = mach_absolute_time();
+-	nanoseconds_to_absolutetime(1000000000ULL, &quiet);
+-	if (now - mondrian_uc_last_submit >= quiet) {
+-		rate = 0;               /* nothing at all for a second */
+-	} else {
+-		if (mondrian_uc_idle_window == 0) {
+-			mondrian_uc_idle_window = now;
+-			mondrian_uc_idle_seen = mondrian_uc_submits;
+-			return;
++	if (mondrian_uc_perf_idle != 0 && mondrian_touch_is_down()) {
++		if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
++			mondrian_uc_perf_idle = 0;
++			mondrian_uc_low_windows = 0;
++			printf("MONDRIAN GPU: active vote %u (%u MHz) acked (touch)\n",
++			    mondrian_gpu_perf,
++			    mondrian_gpu_perf != 0 ?
++			    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
++			    1000000u : 0);
++			mondrian_log_flush_now();
+ 		}
+-		if (now - mondrian_uc_idle_window < quiet) {
++		return;
++	}
++	nanoseconds_to_absolutetime(250000000ULL, &win);
++	if (mondrian_uc_rate_window == 0) {
++		mondrian_uc_rate_window = now;
++		mondrian_uc_rate_seen = mondrian_uc_frames;
++		return;
++	}
++	if (now <= mondrian_uc_rate_window ||
++	    now - mondrian_uc_rate_window < win) {
++		return;
++	}
++	{
++		uint64_t span = now - mondrian_uc_rate_window;
++		uint32_t frames = mondrian_uc_frames - mondrian_uc_rate_seen;
++
++		absolutetime_to_nanoseconds(span, &ns);
++		rate = ns != 0 ? (uint32_t)((uint64_t)frames * 1000000000ULL / ns) : 0;
++	}
++	mondrian_uc_rate_window = now;
++	mondrian_uc_rate_seen = mondrian_uc_frames;
++	mondrian_uc_frame_rate = rate;
++	if (mondrian_uc_perf_idle == 0) {
++		if (rate > 24 || mondrian_touch_is_down()) {
++			mondrian_uc_low_windows = 0;
+ 			return;
+ 		}
+-		rate = (uint32_t)(mondrian_uc_submits - mondrian_uc_idle_seen);
+-		mondrian_uc_idle_window = now;
+-		mondrian_uc_idle_seen = mondrian_uc_submits;
+-		if (rate > 24) {
+-			mondrian_uc_idle_low = 0;
++		if (mondrian_uc_low_windows < 0xffffu) {
++			mondrian_uc_low_windows++;
++		}
++		if (mondrian_uc_low_windows < 2) {
+ 			return;
+ 		}
+-		if (mondrian_uc_idle_low < 0xffffu) {
+-			mondrian_uc_idle_low++;
++		if (mondrian_uc_vote_perf(mondrian_uc_idle_perf) == 1) {
++			mondrian_uc_perf_idle = 1;
++			mondrian_uc_low_windows = 0;
++			printf("MONDRIAN GPU: idle vote %u (%u MHz) %u frames/s\n",
++			    mondrian_gpu_perf,
++			    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
++			    1000000u, rate);
++			mondrian_log_flush_now();
+ 		}
+-		if (mondrian_uc_idle_low < 2) {
+-			return;
++	} else if (rate > 24 || mondrian_touch_is_down()) {
++		if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
++			mondrian_uc_perf_idle = 0;
++			mondrian_uc_low_windows = 0;
++			printf("MONDRIAN GPU: active vote %u (%u MHz) acked (%u frames/s)\n",
++			    mondrian_gpu_perf,
++			    mondrian_gpu_perf != 0 ?
++			    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
++			    1000000u : 0, rate);
++			mondrian_log_flush_now();
+ 		}
+ 	}
+-	if (mondrian_uc_vote_perf(mondrian_uc_idle_perf) == 1) {
+-		mondrian_uc_perf_idle = 1;
+-		mondrian_uc_idle_low = 0;
+-		mondrian_uc_idle_window = 0;
+-		printf("MONDRIAN GPU: idle vote %u (%u MHz) %u/s\n", mondrian_gpu_perf,
+-		    mondrian_power_levels[13 - mondrian_gpu_perf].hz / 1000000u, rate);
+-		mondrian_log_flush_now();
+-	}
+ }
+ 
+ 
+@@ -5061,35 +5099,7 @@ mondrian_gpu_uc_submit(uint64_t ib, uint32_t dwords, uint32_t *fence)
+ 			mondrian_log_flush_now();
+ 		}
+ 	}
+-	if (mondrian_uc_perf_idle != 0) {
+-		/*
+-		 * Reactivate only for real work: a finger on the glass, or a
+-		 * submit close behind the previous one (momentum, an app
+-		 * animating at display rate). A lone trickle frame leaves the
+-		 * idle OPP in place.
+-		 */
+-		uint64_t now = mach_absolute_time();
+-		uint64_t gapns = ~0ull;
+-
+-		if (mondrian_uc_last_submit != 0 && now > mondrian_uc_last_submit) {
+-			uint64_t d = now - mondrian_uc_last_submit;
+-
+-			absolutetime_to_nanoseconds(d, &gapns);
+-		}
+-		if (mondrian_touch_is_down() || gapns < 25000000ULL) {
+-			if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
+-				mondrian_uc_perf_idle = 0;
+-				mondrian_uc_idle_low = 0;
+-				mondrian_uc_idle_window = 0;
+-				printf("MONDRIAN GPU: active vote %u (%u MHz) acked\n",
+-				    mondrian_gpu_perf,
+-				    mondrian_gpu_perf != 0 ?
+-				    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
+-				    1000000u : 0);
+-				mondrian_log_flush_now();
+-			}
+-		}
+-	}
++	/* The idle/active vote is decided in mondrian_gpu_idle_tick (0644). */
+ 	if (mondrian_uc_idle_enable != 0) {
+ 		mondrian_uc_last_submit = mach_absolute_time();
+ 	}
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index 64a9e9f..84ad0f3 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -209,6 +209,8 @@ static uint32_t mondrian_fb_selectors_called[MONDRIAN_FB_SELECTORS];
+ /* bsd/dev/mondrian_sample.c: the sampler, ticked from this driver's timer. */
+ extern "C" void mondrian_sample_tick(void);
+ extern "C" void mondrian_touch_vsync(void);
++/* bsd/dev/mondrian_gpu.c: presented frames for the GPU idle vote (0644). */
++extern "C" void mondrian_gpu_note_present(void);
+ extern "C" void mondrian_gpu_idle_tick(void);
+ extern "C" uint32_t mondrian_touch_report_count(void);
+ extern "C" uint32_t mondrian_touch_repeat_count(void);
+@@ -3557,6 +3559,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 	if (elapsed > fCopyMaxTicks) {
+ 		fCopyMaxTicks = elapsed;
+ 	}
++	mondrian_gpu_note_present();
+ 	fPresentCount++;
+ 	fPresentTicks += elapsed;
+ 	if (elapsed > fPresentMaxTicks) {
