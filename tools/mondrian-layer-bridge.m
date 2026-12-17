@@ -48,6 +48,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/sysctl.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -2254,7 +2255,7 @@ bridge_find_view(id view, const char *needle, int depth)
 }
 
 static void
-bridge_switcher_walk(id view, int depth)
+bridge_switcher_walk(id view, int depth, int presented)
 {
 	NSArray *kids;
 	unsigned n, i;
@@ -2269,28 +2270,36 @@ bridge_switcher_walk(id view, int depth)
 		    "SBDeviceApplicationSceneView", 0);
 		id snap = bridge_find_view(view,
 		    "SBAppSwitcherReusableSnapshotView", 0);
+		id liveRoot = bridge_find_view(view,
+		    "SBHitTestExtendedView", 0);
 
-		if (live != nil && snap != nil) {
-			id liveRoot = bridge_find_view(view,
-			    "SBHitTestExtendedView", 0);
+		if (live != nil && snap != nil && liveRoot != nil &&
+		    bridge_find_view(liveRoot,
+		    "SBDeviceApplicationSceneView", 0) != nil) {
+			BOOL hidden = ((BOOL (*)(id, SEL))objc_msgSend)(
+			    liveRoot, sel_registerName("isHidden"));
+
+			if (presented && !hidden) {
+				((void (*)(id, SEL, BOOL))objc_msgSend)(
+				    liveRoot, sel_registerName("setHidden:"),
+				    YES);
+				bridge_chain_line(
+				    "SWLIVE hid live portal view");
+			} else if (!presented && hidden) {
+				/* The same view is the app's visible scene when
+				 * it leaves the switcher; restoring it keeps a
+				 * foreground app from staying black. */
+				((void (*)(id, SEL, BOOL))objc_msgSend)(
+				    liveRoot, sel_registerName("setHidden:"),
+				    NO);
+				bridge_chain_line(
+				    "SWLIVE restored live portal view");
+			}
+		}
+		if (presented && live != nil && snap != nil) {
 			id node = snap;
 			int steps = 0;
 
-			if (liveRoot != nil &&
-			    bridge_find_view(liveRoot,
-			    "SBDeviceApplicationSceneView", 0) != nil) {
-				BOOL hidden = ((BOOL (*)(id, SEL))
-				    objc_msgSend)(liveRoot,
-				    sel_registerName("isHidden"));
-
-				if (!hidden) {
-					((void (*)(id, SEL, BOOL))
-					    objc_msgSend)(liveRoot,
-					    sel_registerName("setHidden:"), YES);
-					bridge_chain_line(
-					    "SWLIVE hid live portal view");
-				}
-			}
 			while (node != nil && node != view && steps++ < 8) {
 				BOOL sh = ((BOOL (*)(id, SEL))
 				    objc_msgSend)(node,
@@ -2331,20 +2340,38 @@ bridge_switcher_walk(id view, int depth)
 	    sel_registerName("subviews"));
 	n = kids != nil ? (unsigned)[kids count] : 0;
 	for (i = 0; i < n; i++) {
-		bridge_switcher_walk([kids objectAtIndex:i], depth + 1);
+		bridge_switcher_walk([kids objectAtIndex:i], depth + 1,
+		    presented);
 	}
 }
 
 static void
 bridge_switcher_live_fix(void)
 {
-	Class app_cls;
+	Class app_cls, coord_cls;
 	id app, wins;
+	id coordinator = nil;
+	int presented;
 	unsigned n, i;
 
 	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") != 0) {
 		return;
 	}
+	/* The switcher window is visible during an app-open transition too;
+	 * hiding its live portal view then leaves the just-opened app black.
+	 * Only the coordinator knows that the switcher is actually presented. */
+	coord_cls = objc_getClass("SBMainSwitcherControllerCoordinator");
+	if (coord_cls != Nil &&
+	    [(id)coord_cls respondsToSelector:sel_registerName("sharedInstance")]) {
+		coordinator = ((id (*)(id, SEL))objc_msgSend)((id)coord_cls,
+		    sel_registerName("sharedInstance"));
+	}
+	if (coordinator == nil || ![coordinator respondsToSelector:
+	    sel_registerName("isAnySwitcherVisible")]) {
+		return;
+	}
+	presented = ((BOOL (*)(id, SEL))objc_msgSend)(coordinator,
+	    sel_registerName("isAnySwitcherVisible")) ? 1 : 0;
 	app_cls = objc_getClass("UIApplication");
 	if (app_cls == Nil) {
 		return;
@@ -2366,8 +2393,8 @@ bridge_switcher_live_fix(void)
 		}
 		hidden = ((BOOL (*)(id, SEL))objc_msgSend)(w,
 		    sel_registerName("isHidden"));
-		if (!hidden) {
-			bridge_switcher_walk(w, 0);
+		if (!hidden || !presented) {
+			bridge_switcher_walk(w, 0, presented);
 		}
 	}
 }
@@ -2377,6 +2404,114 @@ bridge_switcher_live_fix(void)
  * own: one main-queue timer per process, which reads a marker file every two
  * seconds and does nothing else while the file is absent.
  */
+/* Host text injection for tests: /private/var/vm/mondrian-type holds the
+ * text to insert into the focused text field once (never logged). */
+static id
+bridge_find_first_responder(id view, int depth)
+{
+	id kids;
+	unsigned n, i;
+	const char *cn;
+
+	if (view == nil || depth > 24) {
+		return nil;
+	}
+	cn = object_getClassName(view);
+	if (cn != NULL && (strstr(cn, "UITextField") != NULL ||
+	    strstr(cn, "UITextView") != NULL) &&
+	    [view respondsToSelector:sel_registerName("isFirstResponder")] &&
+	    ((BOOL (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("isFirstResponder")) &&
+	    [view respondsToSelector:sel_registerName("insertText:")]) {
+		return view;
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return nil;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n; i++) {
+		id found = bridge_find_first_responder(
+		    [(NSArray *)kids objectAtIndex:i], depth + 1);
+
+		if (found != nil) {
+			return found;
+		}
+	}
+	return nil;
+}
+
+static void
+bridge_host_type(void)
+{
+	static char last[160];
+	char buf[160];
+	struct stat st;
+	FILE *file;
+	size_t len;
+	Class app_cls;
+	id app, wins;
+	unsigned n, i;
+	id field = nil;
+
+	if (stat("/private/var/vm/mondrian-type", &st) != 0 ||
+	    !S_ISREG(st.st_mode)) {
+		last[0] = '\0';
+		return;
+	}
+	file = fopen("/private/var/vm/mondrian-type", "r");
+	if (file == NULL) {
+		last[0] = '\0';
+		return;
+	}
+	len = fread(buf, 1, sizeof(buf) - 1, file);
+	fclose(file);
+	buf[len] = '\0';
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+		buf[--len] = '\0';
+	}
+	if (len == 0) {
+		last[0] = '\0';
+		return;
+	}
+	if (strcmp(buf, last) == 0) {
+		return;
+	}
+	app_cls = objc_getClass("UIApplication");
+	if (app_cls == Nil) {
+		return;
+	}
+	app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls,
+	    sel_registerName("sharedApplication"));
+	wins = app != nil ?
+	    ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows")) :
+	    nil;
+	n = wins != nil ? (unsigned)[(NSArray *)wins count] : 0;
+	for (i = 0; i < n; i++) {
+		field = bridge_find_first_responder(
+		    [(NSArray *)wins objectAtIndex:i], 0);
+		if (field != nil) {
+			break;
+		}
+	}
+	if (field == nil) {
+		return;
+	}
+	{
+		id text = ((id (*)(id, SEL, const char *))objc_msgSend)(
+		    (id)objc_getClass("NSString"),
+		    sel_registerName("stringWithUTF8String:"), buf);
+
+		if (text != nil) {
+			((void (*)(id, SEL, id))objc_msgSend)(field,
+			    sel_registerName("insertText:"), text);
+			strlcpy(last, buf, sizeof(last));
+		}
+	}
+	memset(buf, 0, sizeof(buf));
+}
+
 static dispatch_source_t bridge_timer;
 
 static void
@@ -2398,6 +2533,7 @@ bridge_deep_start(void)
 		bridge_switch_test();
 		bridge_app_snapshot_tick();
 		bridge_switcher_live_fix();
+		bridge_host_type();
 	});
 	dispatch_resume(bridge_timer);
 }

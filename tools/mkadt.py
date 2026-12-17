@@ -259,6 +259,16 @@ def build(board, seed=None, qemu=False, altmem=False):
         ('supported-profiles', u32(0x2ffb)),
         ('coex', u32(2)),
         ('local-mac-address', bytes([0xb1, 0x80, 0xed, 0x2e, 0xed, 0x13])),
+    ]),
+    # com.apple.wifid's launchd plist has _LimitLoadToDeviceTree =
+    # ['wlan', 'marconi-wifi']; launchd's MIG 2887 tests it with
+    # IODTFindMatchingEntries(root, recursive, name), and without either node
+    # wifid is never started, so Settings disables the Wi-Fi switch. The node
+    # only satisfies that lookup; the driver publishes the IO80211 services.
+    node('wlan', [
+        ph(),
+        ('device_type', cstr('wlan')),
+        ('compatible', cstr('wlan')),
     ]), node('disp0', [
         ph(),
         ('device_type', cstr('display-subsystem')),

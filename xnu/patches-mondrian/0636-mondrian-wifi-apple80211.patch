@@ -1,0 +1,1518 @@
+xnu 0636: Apple80211 surface for wifid (Settings Wi-Fi works)
+
+Publish the interface user client IO80211.framework opens (selector 0,
+1 and 7) and handle Apple80211 requests from the board's ifnet ioctl
+(SIOCGA80211/SIOCSA80211) and from that user client: the state, caps,
+supported channels, scan results and current-network queries, and the
+power/scan/associate/disassociate sets driving the board supplicant.
+KEV class-6 events report power, link, SSID/BSSID, association and RSN
+completion. Scanning answers repeated wifid requests from the populated
+BSS snapshot so its list does not change under the rows it reads, and an
+associate request performs a fresh scan first because cfg80211's BSS
+table expires and authenticate resolves the entry there. With the ADT
+wlan node added in tools/mkadt.py, launchd starts wifid; Settings lists
+networks, joins WPA2-PSK after the board's four-way handshake and
+completes DHCP on en0.
+diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
+--- a/bsd/dev/mondrian_wifi_bundle.c
++++ b/bsd/dev/mondrian_wifi_bundle.c
+@@ -56,6 +56,7 @@
+ extern int mondrian_wifi_smmu_arena(uint64_t pa, vm_size_t bytes,
+     uint64_t iova);
+ extern void mondrian_wifi_registry_publish(const uint8_t *mac);
++extern int kev_post_msg(struct kev_msg *);
+ extern int mondrian_wifi_smmu_clear_fault(void);
+ extern uint64_t mondrian_wifi_arena_pa(void);
+ extern int mondrian_wifi_smmu_fault(uint32_t *sctlr,
+@@ -1217,9 +1218,195 @@
+ 	return rr;
+ }
+ 
++/* NW_CONTROL_DEAUTHENTICATE (6) with the BSSID and REASON (8) attributes. */
++static int
++bundle_ctrl_deauth(uint64_t sess, const uint8_t *bssid, uint32_t reason)
++{
++	uint8_t *buf = bundle_alloc(4096);
++	struct nw_control_builder b;
++	int rr = -12;
++
++	if (!buf)
++		return rr;
++	if (!nw_control_begin(&b, buf, 4096, NW_CONTROL_REQUEST, 6, 1, sess,
++	    2, 0)) {
++		(void)nw_control_put(&b, NW_CONTROL_ATTR_BSSID, bssid, 6);
++		(void)nw_control_put_u32(&b, 8, reason);
++		rr = nw_wifi_control_receive(sess, b.length, bundle_ctrl_reader,
++		    buf);
++	}
++	bundle_free(buf);
++	return rr;
++}
++
+ 
+ /* ---- en0: the station data plane (donor events + XNU ifnet) ---- */
+ 
++#define SIOCSA80211 0x802869c8UL
++#define SIOCGA80211 0xc02869c9UL
++
++struct a11_req {
++	char req_if_name[16];
++	int32_t req_type;
++	int32_t req_val;
++	uint32_t req_len;
++	user_addr_t req_data __attribute__((aligned(8)));
++};
++
++enum {
++	kA11Ssid = 1, kA11AuthType = 2, kA11CipherKey = 3, kA11Channel = 4,
++	kA11PowerSave = 5, kA11ProtMode = 6, kA11TxPower = 7, kA11Rate = 8,
++	kA11Bssid = 9,
++	kA11ScanReq = 10, kA11ScanResult = 11, kA11CardCaps = 12,
++	kA11State = 13, kA11PhyMode = 14, kA11OpMode = 15, kA11Rssi = 16,
++	kA11Noise = 17, kA11IntMit = 18, kA11Power = 19, kA11Associate = 20,
++	kA11AssociateResult = 21, kA11Disassociate = 22,
++	kA11SupportedChannels = 27, kA11Locale = 28, kA11Deauth = 29,
++	kA11DriverVersion = 43, kA11HardwareVersion = 44,
++	kA11CountryCode = 51, kA11RadioInfo = 54, kA11WowEnabled = 70,
++	kA11VirtualRole = 96, kA11VirtualParent = 97,
++	kA11ScanReqMultiple = 86, kA11ScanCacheClear = 90,
++	kA11CurrentNetwork = 103, kA11RssiBounds = 106,
++	kA11ChannelsInfo = 207, kA11HwSupportedChannels = 254,
++};
++
++enum {
++	kA11EvPowerChanged = 1, kA11EvSsidChanged = 2,
++	kA11EvBssidChanged = 3, kA11EvLinkChanged = 4,
++	kA11EvAssocDone = 9, kA11EvScanDone = 10,
++	kA11EvRsnHandshakeDone = 20,
++};
++
++enum {
++	kA11AssocOk = 1, kA11AssocFailed = 2,
++	kA11AssocTimeout = 9, kA11AssocBadKey = 21,
++};
++
++#define A11_NW_STA_IDLE		1
++#define A11_NW_STA_SCANNING	2
++#define A11_NW_STA_AUTH		3
++#define A11_NW_STA_ASSOC	4
++#define A11_NW_STA_KEYS		5
++#define A11_NW_RES_TIMEOUT	2
++#define A11_NW_RES_BAD_KEY	4
++
++struct a11_channel {
++	uint32_t version, channel, flags;
++};
++struct a11_channels_list {
++	uint32_t version, count;
++	struct a11_channel list[401];
++	uint32_t unused;
++};
++struct a11_scan_result {
++	uint32_t version;
++	struct a11_channel ch;
++	uint16_t noise_known;
++	int16_t noise, snr, rssi;
++	uint16_t beacon_interval, capability;
++	uint8_t bssid[6];
++	uint8_t rate_count, unused0;
++	uint32_t rates[15];
++	uint8_t ssid_length, ssid[32], unused1[3];
++	uint32_t age_ms;
++	uint8_t flags, unused2;
++	uint16_t elements_length;
++	uint8_t elements[1024];
++};
++struct a11_scan_result24 {
++	struct a11_scan_result legacy;
++	uint8_t reserved[0x8d0 - sizeof(struct a11_scan_result)];
++	uint64_t timestamp_ns;
++};
++struct a11_assoc_request {
++	uint32_t version;
++	uint16_t mode, auth_lower, auth_upper, unused0;
++	uint32_t ssid_length;
++	uint8_t ssid[32];
++	uint8_t bssid[6], unused1[2];
++	uint32_t key_version, key_length, key_cipher;
++	uint16_t key_flags, key_index;
++	uint8_t key[64];
++	uint8_t rest[0x250 - 0x88];
++};
++struct a11_assoc_request24 {
++	uint32_t version;
++	uint16_t mode, unused0;
++	uint32_t auth_lower, auth_upper;
++	uint32_t ssid_length;
++	uint8_t ssid[32], bssid[6], unused1[2];
++	uint32_t key_version, key_length, key_cipher;
++	uint16_t key_flags, key_index;
++	uint8_t key[64], rest[0x384 - 0x8c];
++};
++struct a11_link_event {
++	uint8_t down, unused0[3];
++	int32_t rssi;
++	uint16_t snr, noise;
++	uint8_t unused1[4];
++	uint8_t involuntary, unused2[3];
++	uint32_t reason, subreason;
++	uint8_t unused3[4];
++};
++
++struct a11_join_request {
++	uint8_t ssid[32];
++	size_t ssid_len;
++	uint8_t bssid[6];
++	int has_bssid;
++	int has_key;
++	char pass[65];
++	size_t pass_len;
++};
++static volatile int a11_spin;
++static struct a11_join_request wifi_a11_join;
++static volatile unsigned wifi_a11_join_gen;
++static volatile unsigned wifi_a11_scan_gen;
++static volatile int wifi_a11_scan_cursor;
++static volatile int wifi_a11_power = 1;
++static volatile int wifi_a11_leave;
++static volatile int wifi_a11_assoc_result = kA11AssocOk;
++static volatile int wifi_a11_assoc_keyed;
++
++static void
++a11_lock(void)
++{
++
++	while (__atomic_exchange_n(&a11_spin, 1, __ATOMIC_ACQUIRE))
++		__asm__ volatile("yield");
++}
++
++static void
++a11_unlock(void)
++{
++
++	__atomic_store_n(&a11_spin, 0, __ATOMIC_RELEASE);
++}
++
++static void
++wifi_post_a11_event(uint32_t code, const void *payload, size_t length)
++{
++	uint8_t data[128];
++	struct kev_msg msg;
++
++	if (length > sizeof(data) - 16)
++		length = sizeof(data) - 16;
++	memset(data, 0, 16);
++	strlcpy((char *)data, "en0", 16);
++	if (length)
++		memcpy(data + 16, payload, length);
++	memset(&msg, 0, sizeof(msg));
++	msg.vendor_code = KEV_VENDOR_APPLE;
++	msg.kev_class = 6;
++	msg.kev_subclass = 1;
++	msg.event_code = code;
++	msg.dv[0].data_length = (uint32_t)(16 + length);
++	msg.dv[0].data_ptr = data;
++	kev_post_msg(&msg);
++}
++
++static int mondrian_a11_request(int set, struct a11_req *rq, int kernel);
++
+ static ifnet_t wifi_ifp;
+ static uint8_t wifi_mac[6];
+ static int wifi_dev_opened;
+@@ -1292,6 +1479,11 @@
+ 		(void)ifp;
+ 		return 0;
+ 	}
++	case SIOCSA80211:
++	case SIOCGA80211:
++		if (data == NULL)
++			return EINVAL;
++		return mondrian_a11_request(cmd == SIOCSA80211, data, 0);
+ 	case SIOCSIFADDR:
+ 	case SIOCAIFADDR:
+ 		ifnet_set_flags(ifp, IFF_UP, IFF_UP);
+@@ -1427,20 +1619,46 @@
+ static void
+ wifi_connect_done(int result)
+ {
++	struct nw_wifi_status wst;
+ 
+ 	BUNDLE_LOG("wifi connect_done result=%d", result);
+-	if (wifi_ifp != NULL && result == NW_RES_OK) {
+-		wifi_link_up = 1;
+-		ifnet_set_flags(wifi_ifp, IFF_RUNNING, IFF_RUNNING);
+-		dlil_post_msg(wifi_ifp, KEV_DL_SUBCLASS, KEV_DL_LINK_ON, NULL, 0,
+-		    FALSE);
+-		mondrian_wifi_registry_publish(wifi_mac);
++	nw_wifi_status_get(&wst);
++	if (result == NW_RES_OK) {
++		struct a11_link_event link;
++
++		if (wifi_ifp != NULL) {
++			wifi_link_up = 1;
++			ifnet_set_flags(wifi_ifp, IFF_RUNNING, IFF_RUNNING);
++			dlil_post_msg(wifi_ifp, KEV_DL_SUBCLASS,
++			    KEV_DL_LINK_ON, NULL, 0, FALSE);
++			mondrian_wifi_registry_publish(wifi_mac);
++		}
++		wifi_a11_assoc_result = kA11AssocOk;
++		wifi_post_a11_event(kA11EvAssocDone, NULL, 0);
++		wifi_post_a11_event(kA11EvSsidChanged, NULL, 0);
++		wifi_post_a11_event(kA11EvBssidChanged, NULL, 0);
++		memset(&link, 0, sizeof(link));
++		link.rssi = wst.signal_dbm;
++		link.noise = (uint16_t)-95;
++		link.snr = (uint16_t)(wst.signal_dbm + 95);
++		wifi_post_a11_event(kA11EvLinkChanged, &link, sizeof(link));
++		if (wifi_a11_assoc_keyed)
++			wifi_post_a11_event(kA11EvRsnHandshakeDone, NULL, 0);
++	} else {
++		if (result == A11_NW_RES_BAD_KEY)
++			wifi_a11_assoc_result = kA11AssocBadKey;
++		else if (result == A11_NW_RES_TIMEOUT)
++			wifi_a11_assoc_result = kA11AssocTimeout;
++		else
++			wifi_a11_assoc_result = kA11AssocFailed;
++		wifi_post_a11_event(kA11EvAssocDone, NULL, 0);
+ 	}
+ }
+ 
+ static void
+ wifi_link_lost(int reason)
+ {
++	struct a11_link_event link;
+ 
+ 	BUNDLE_LOG("wifi link_lost reason=%d", reason);
+ 	wifi_rejoin_needed = 1;
+@@ -1450,6 +1668,11 @@
+ 		dlil_post_msg(wifi_ifp, KEV_DL_SUBCLASS, KEV_DL_LINK_OFF, NULL, 0,
+ 		    FALSE);
+ 	}
++	memset(&link, 0, sizeof(link));
++	link.down = 1;
++	link.involuntary = 1;
++	link.reason = (uint32_t)reason;
++	wifi_post_a11_event(kA11EvLinkChanged, &link, sizeof(link));
+ }
+ 
+ static const struct nw_wifi_events wifi_events = {
+@@ -1511,6 +1734,557 @@
+ 	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+ }
+ 
++/* ---- Apple80211 requests from wifid/configd ---- */
++
++static void
++a11_fill_channel(struct a11_channel *c, uint32_t mhz)
++{
++
++	c->version = 1;
++	if (mhz >= 4900) {
++		c->channel = (mhz - 5000) / 5;
++		c->flags = 0x2 | 0x10;
++	} else {
++		c->channel = mhz == 2484 ? 14 : (mhz - 2407) / 5;
++		c->flags = 0x2 | 0x8;
++	}
++}
++
++static void
++a11_fill_result(struct a11_scan_result24 *record,
++    const struct nw_bss_info *b, uint64_t sampled_ns)
++{
++	struct a11_scan_result *r = &record->legacy;
++	uint64_t age_ns;
++
++	memset(record, 0, sizeof(*record));
++	r->version = 1;
++	a11_fill_channel(&r->ch, b->freq_mhz);
++	r->noise_known = 1;
++	r->noise = -95;
++	r->rssi = b->signal_dbm;
++	r->snr = (int16_t)(b->signal_dbm + 95);
++	r->beacon_interval = b->beacon_int;
++	r->capability = b->caps;
++	memcpy(r->bssid, b->bssid, 6);
++	r->ssid_length = b->ssid_len;
++	memcpy(r->ssid, b->ssid, 32);
++	r->age_ms = b->age_ms;
++	r->elements_length = b->ie_len > sizeof(r->elements) ?
++	    sizeof(r->elements) : b->ie_len;
++	memcpy(r->elements, b->ie, r->elements_length);
++	age_ns = ((uint64_t)b->age_ms + 1) * 1000000ull;
++	record->timestamp_ns = sampled_ns > age_ns ? sampled_ns - age_ns : 0;
++}
++
++static int
++a11_copy_out(const struct a11_req *rq, const void *src, size_t size,
++    int kernel)
++{
++	size_t n;
++
++	if (rq->req_len == 0 || rq->req_data == 0)
++		return EINVAL;
++	n = rq->req_len < size ? rq->req_len : size;
++	if (kernel) {
++		memcpy((void *)(uintptr_t)rq->req_data, src, n);
++		return 0;
++	}
++	return copyout(src, rq->req_data, n);
++}
++
++static int
++a11_answer_value(struct a11_req *rq, uint32_t value, int kernel)
++{
++	uint32_t w[2] = { 1, value };
++
++	if (rq->req_len == 0 || rq->req_data == 0) {
++		rq->req_val = (int32_t)value;
++		return 0;
++	}
++	return a11_copy_out(rq, w, sizeof(w), kernel);
++}
++
++static int
++a11_answer_bytes(struct a11_req *rq, const void *src, uint32_t size,
++    int kernel)
++{
++	uint32_t n;
++
++	if (rq->req_data == 0)
++		return EINVAL;
++	n = rq->req_len < size ? rq->req_len : size;
++	rq->req_len = size;
++	if (kernel) {
++		memcpy((void *)(uintptr_t)rq->req_data, src, n);
++		return 0;
++	}
++	return copyout(src, rq->req_data, n);
++}
++
++static int
++a11_copy_in(const struct a11_req *rq, void *dst, size_t size, int kernel)
++{
++	size_t n;
++
++	if (rq->req_data == 0)
++		return EINVAL;
++	memset(dst, 0, size);
++	n = rq->req_len < size ? rq->req_len : size;
++	if (kernel) {
++		memcpy(dst, (const void *)(uintptr_t)rq->req_data, n);
++		return 0;
++	}
++	return copyin(rq->req_data, dst, n);
++}
++
++static void
++a11_country(char cc[3])
++{
++	int best = -200;
++	int i, n = nw_wifi_bss_count();
++
++	cc[0] = 'X';
++	cc[1] = 'X';
++	cc[2] = 0;
++	for (i = 0; i < n; ++i) {
++		struct nw_bss_info b;
++		unsigned o;
++
++		if (nw_wifi_bss_get(i, &b) || b.signal_dbm <= best)
++			continue;
++		for (o = 0; o + 2 <= b.ie_len &&
++		    o + 2 + b.ie[o + 1] <= b.ie_len; o += 2 + b.ie[o + 1]) {
++			if (b.ie[o] == 7 && b.ie[o + 1] >= 2 &&
++			    b.ie[o + 2] >= 'A' && b.ie[o + 2] <= 'Z' &&
++			    b.ie[o + 3] >= 'A' && b.ie[o + 3] <= 'Z') {
++				cc[0] = (char)b.ie[o + 2];
++				cc[1] = (char)b.ie[o + 3];
++				best = b.signal_dbm;
++				break;
++			}
++		}
++	}
++}
++
++static int
++a11_map_state(uint32_t s)
++{
++	switch (s) {
++	case A11_NW_STA_SCANNING: return 1;
++	case A11_NW_STA_AUTH: return 2;
++	case A11_NW_STA_ASSOC:
++	case A11_NW_STA_KEYS: return 3;
++	case NW_STA_UP: return 4;
++	default: return 0;
++	}
++}
++
++static unsigned
++a11_fill_channels(struct a11_channels_list *chans)
++{
++	static const uint16_t freqs[] = {
++		2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457,
++		2462, 2467, 2472,
++		5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320,
++		5500, 5520, 5540, 5560, 5580, 5600, 5620, 5640, 5660, 5680,
++		5700, 5720, 5745, 5765, 5785, 5805, 5825,
++	};
++	unsigned i, n = 0;
++
++	for (i = 0; i < sizeof(freqs) / sizeof(freqs[0]) && n < 401; i++)
++		a11_fill_channel(&chans->list[n++], freqs[i]);
++	chans->version = 1;
++	chans->count = n;
++	return n;
++}
++
++static int
++a11_do_request(int set, struct a11_req *rq, int kernel)
++{
++	struct nw_wifi_status st;
++	uint32_t w[16];
++	int type = rq->req_type;
++
++	nw_wifi_status_get(&st);
++	if (set) {
++		switch (type) {
++		case kA11Power: {
++			uint32_t in[6];
++			int on;
++
++			if (rq->req_len < 12)
++				return EINVAL;
++			if (a11_copy_in(rq, in, sizeof(in), kernel))
++				return EFAULT;
++			on = in[2] != 0;
++			__atomic_store_n(&wifi_a11_power, on, __ATOMIC_RELEASE);
++			if (!on)
++				__atomic_store_n(&wifi_a11_leave, 1,
++				    __ATOMIC_RELEASE);
++			BUNDLE_LOG("80211: power set %d", on);
++			wifi_post_a11_event(kA11EvPowerChanged, NULL, 0);
++			return 0;
++		}
++		case kA11ScanReq:
++		case kA11ScanReqMultiple:
++			if (!__atomic_load_n(&wifi_a11_power,
++			    __ATOMIC_ACQUIRE))
++				return ENETDOWN;
++			if (rq->req_len < 20)
++				return EINVAL;
++			wifi_a11_scan_cursor = 0;
++			__atomic_add_fetch(&wifi_a11_scan_gen, 1,
++			    __ATOMIC_RELEASE);
++			BUNDLE_LOG("80211: scan request gen=%u",
++			    __atomic_load_n(&wifi_a11_scan_gen,
++			    __ATOMIC_ACQUIRE));
++			return 0;
++		case kA11Associate: {
++			struct a11_assoc_request24 a;
++			uint8_t legacy_buf[sizeof(struct a11_assoc_request)];
++			size_t key_offset;
++			int has_bssid, has_key = 0;
++			char pass[65];
++			unsigned key_length = 0;
++			unsigned i;
++
++			if (!__atomic_load_n(&wifi_a11_power,
++			    __ATOMIC_ACQUIRE))
++				return ENETDOWN;
++			memset(&a, 0, sizeof(a));
++			memset(pass, 0, sizeof(pass));
++			if (rq->req_len == sizeof(struct a11_assoc_request24)) {
++				if (a11_copy_in(rq, &a, sizeof(a), kernel))
++					return EFAULT;
++				key_offset = __builtin_offsetof(
++				    struct a11_assoc_request24, key);
++			} else if (rq->req_len ==
++			    sizeof(struct a11_assoc_request)) {
++				struct a11_assoc_request *l =
++				    (struct a11_assoc_request *)legacy_buf;
++
++				if (a11_copy_in(rq, legacy_buf,
++				    sizeof(legacy_buf), kernel))
++					return EFAULT;
++				a.version = l->version;
++				a.mode = l->mode;
++				a.auth_lower = l->auth_lower;
++				a.auth_upper = l->auth_upper;
++				a.ssid_length = l->ssid_length;
++				memcpy(a.ssid, l->ssid, sizeof(a.ssid));
++				memcpy(a.bssid, l->bssid, sizeof(a.bssid));
++				a.key_version = l->key_version;
++				a.key_length = l->key_length;
++				a.key_cipher = l->key_cipher;
++				a.key_flags = l->key_flags;
++				a.key_index = l->key_index;
++				memcpy(a.key, l->key, sizeof(a.key));
++				key_offset = __builtin_offsetof(
++				    struct a11_assoc_request, key);
++				memset(legacy_buf, 0, sizeof(legacy_buf));
++			} else {
++				return EINVAL;
++			}
++			if (a.version != 1 || !a.ssid_length ||
++			    a.ssid_length > 32 || a.key_length > 64 ||
++			    rq->req_len < key_offset + a.key_length) {
++				memset(&a, 0, sizeof(a));
++				return EINVAL;
++			}
++			if (a.auth_upper && a.auth_upper != 8) {
++				memset(&a, 0, sizeof(a));
++				return EOPNOTSUPP;
++			}
++			has_bssid = (a.bssid[0] | a.bssid[1] | a.bssid[2] |
++			    a.bssid[3] | a.bssid[4] | a.bssid[5]) != 0;
++			has_key = a.key_length != 0 && a.key_length <= 64;
++			key_length = a.key_length;
++			if (has_key)
++				memcpy(pass, a.key, a.key_length);
++			if (has_key && a.key_cipher == 6 &&
++			    a.key_length == 32) {
++				static const char hex[] =
++				    "0123456789abcdef";
++
++				for (i = 0; i < 32; i++) {
++					pass[2 * i] = hex[a.key[i] >> 4];
++					pass[2 * i + 1] = hex[a.key[i] & 15];
++				}
++				key_length = 64;
++			}
++			a11_lock();
++			memcpy(wifi_a11_join.ssid, a.ssid, a.ssid_length);
++			wifi_a11_join.ssid_len = a.ssid_length;
++			memcpy(wifi_a11_join.bssid, a.bssid, 6);
++			wifi_a11_join.has_bssid = has_bssid;
++			wifi_a11_join.has_key = has_key;
++			memcpy(wifi_a11_join.pass, pass, key_length);
++			wifi_a11_join.pass_len = has_key ? key_length : 0;
++			memset(wifi_a11_join.pass + wifi_a11_join.pass_len,
++			    0, sizeof(wifi_a11_join.pass) -
++			    wifi_a11_join.pass_len);
++			__atomic_store_n(&wifi_a11_assoc_keyed, has_key,
++			    __ATOMIC_RELEASE);
++			__atomic_store_n(&wifi_a11_assoc_result,
++			    kA11AssocFailed, __ATOMIC_RELEASE);
++			__atomic_add_fetch(&wifi_a11_join_gen, 1,
++			    __ATOMIC_RELEASE);
++			a11_unlock();
++			BUNDLE_LOG("80211: associate ssid=%.*s bssid=%d "
++			    "key=%d cipher=%u keylen=%u",
++			    (int)a.ssid_length, a.ssid, has_bssid, has_key,
++			    a.key_cipher, a.key_length);
++			memset(pass, 0, sizeof(pass));
++			memset(&a, 0, sizeof(a));
++			return 0;
++		}
++		case kA11Disassociate:
++		case kA11Deauth:
++			__atomic_store_n(&wifi_a11_leave, 1,
++			    __ATOMIC_RELEASE);
++			BUNDLE_LOG("80211: leave");
++			return 0;
++		case kA11ProtMode:
++		case kA11IntMit:
++		case kA11ScanCacheClear:
++		case kA11Locale:
++		case kA11CountryCode:
++		case kA11PowerSave:
++		case kA11AuthType:
++		case kA11CipherKey:
++			return 0;
++		default:
++			return EOPNOTSUPP;
++		}
++	}
++	switch (type) {
++	case kA11Power:
++		memset(w, 0, 24);
++		w[0] = 1;
++		w[1] = 1;
++		w[2] = __atomic_load_n(&wifi_a11_power,
++		    __ATOMIC_ACQUIRE) ? 1 : 0;
++		return a11_copy_out(rq, w, 24, kernel);
++	case kA11State:
++		return a11_answer_value(rq,
++		    __atomic_load_n(&wifi_a11_power, __ATOMIC_ACQUIRE) ?
++		    (uint32_t)a11_map_state(st.state) : 0, kernel);
++	case kA11OpMode:
++		return a11_answer_value(rq, 1, kernel);
++	case kA11AuthType:
++		memset(w, 0, 16);
++		w[0] = 1;
++		w[1] = 1;
++		w[2] = __atomic_load_n(&wifi_a11_assoc_keyed,
++		    __ATOMIC_ACQUIRE) ? 0x8 : 0;
++		return a11_copy_out(rq, w, 16, kernel);
++	case kA11PowerSave:
++		return a11_answer_value(rq, 0, kernel);
++	case kA11ProtMode:
++		memset(w, 0, 12);
++		w[0] = 1;
++		return a11_copy_out(rq, w, 12, kernel);
++	case kA11IntMit:
++		return a11_answer_value(rq, 0, kernel);
++	case 57:
++		return a11_answer_value(rq, 0, kernel);
++	case kA11VirtualRole:
++		return a11_answer_value(rq, 0, kernel);
++	case kA11VirtualParent:
++		memset(w, 0, 4);
++		return a11_answer_bytes(rq, w, 0, kernel);
++	case kA11WowEnabled:
++		return a11_answer_value(rq, 0, kernel);
++	case kA11CardCaps: {
++		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
++		uint8_t caps[32];
++		uint32_t bytes;
++		unsigned i;
++
++		memset(caps, 0, sizeof(caps));
++		for (i = 0; i < sizeof(has); i++)
++			caps[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
++		bytes = rq->req_len > 19 ? 19 : rq->req_len;
++		return a11_answer_bytes(rq, caps, bytes, kernel);
++	}
++	case kA11PhyMode:
++		w[0] = 1;
++		w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40;
++		w[2] = st.state == NW_STA_UP ? 0x8 : 0;
++		return a11_copy_out(rq, w, 12, kernel);
++	case kA11Ssid:
++		if (st.state < A11_NW_STA_ASSOC)
++			return ENOENT;
++		return a11_answer_bytes(rq, st.ssid, st.ssid_len, kernel);
++	case kA11Bssid:
++		if (st.state < A11_NW_STA_ASSOC)
++			return ENOENT;
++		return a11_answer_bytes(rq, st.bssid, 6, kernel);
++	case kA11Channel:
++		if (st.state < A11_NW_STA_AUTH)
++			return ENOENT;
++		w[0] = 1;
++		a11_fill_channel((struct a11_channel *)(void *)(w + 1),
++		    st.freq_mhz);
++		return a11_copy_out(rq, w, 16, kernel);
++	case kA11RssiBounds: {
++		int32_t bounds[4] = { 1, -100, -10, -100 };
++
++		return a11_copy_out(rq, bounds, sizeof(bounds), kernel);
++	}
++	case kA11Rssi:
++	case kA11Noise: {
++		uint32_t v;
++		int i;
++
++		if (type == kA11Rssi && st.state != NW_STA_UP)
++			return ENOENT;
++		v = type == kA11Rssi ?
++		    (uint32_t)(int32_t)st.signal_dbm :
++		    (uint32_t)(int32_t)-95;
++		w[0] = 1;
++		w[1] = 1;
++		w[2] = 0;
++		for (i = 3; i < 13; i++)
++			w[i] = v;
++		return a11_copy_out(rq, w, 13 * 4, kernel);
++	}
++	case kA11Rate:
++		return a11_answer_value(rq,
++		    st.state == NW_STA_UP ? 54 : 0, kernel);
++	case kA11TxPower:
++		return a11_answer_value(rq, 15, kernel);
++	case kA11DriverVersion:
++	case kA11HardwareVersion: {
++		char ver[256];
++
++		memset(ver, 0, sizeof(ver));
++		strlcpy(ver, type == kA11DriverVersion ?
++		    "mondrianwifi 1" : "QCA6490 (ath11k/WCN6855)", sizeof(ver));
++		return a11_copy_out(rq, ver, sizeof(ver), kernel);
++	}
++	case kA11CountryCode: {
++		char cc[3];
++
++		a11_country(cc);
++		return a11_answer_bytes(rq, cc, 3, kernel);
++	}
++	case kA11AssociateResult:
++		return a11_answer_value(rq,
++		    (uint32_t)__atomic_load_n(&wifi_a11_assoc_result,
++		    __ATOMIC_ACQUIRE), kernel);
++	case kA11SupportedChannels:
++	case kA11HwSupportedChannels: {
++		struct a11_channels_list *chans;
++		int e;
++
++		chans = bundle_alloc(5120);
++		if (!chans)
++			return ENOMEM;
++		memset(chans, 0, sizeof(*chans));
++		a11_fill_channels(chans);
++		e = a11_copy_out(rq, chans, sizeof(*chans), kernel);
++		bundle_free(chans);
++		return e;
++	}
++	case kA11ScanResult: {
++		struct nw_bss_info b;
++		struct a11_scan_result24 *res;
++		int cursor = wifi_a11_scan_cursor;
++		int count = nw_wifi_bss_count();
++		size_t size;
++		int e;
++
++		if (cursor >= count || nw_wifi_bss_get(cursor, &b)) {
++			wifi_a11_scan_cursor = 0;
++			return EIO;
++		}
++		wifi_a11_scan_cursor = cursor + 1;
++		res = bundle_alloc(2304);
++		if (!res)
++			return ENOMEM;
++		a11_fill_result(res, &b, bundle_ns());
++		size = rq->req_len >= sizeof(*res) ? sizeof(*res) :
++		    sizeof(res->legacy);
++		e = a11_copy_out(rq, res, size, kernel);
++		bundle_free(res);
++		return e;
++	}
++	case kA11CurrentNetwork: {
++		struct nw_bss_info b;
++		struct a11_scan_result24 *res;
++		int i, count = nw_wifi_bss_count();
++		size_t size;
++		int e = ENOENT;
++
++		if (st.state < A11_NW_STA_ASSOC)
++			return ENOENT;
++		res = bundle_alloc(2304);
++		if (!res)
++			return ENOMEM;
++		for (i = 0; i < count; i++) {
++			if (!nw_wifi_bss_get(i, &b) &&
++			    !memcmp(b.bssid, st.bssid, 6)) {
++				a11_fill_result(res, &b, bundle_ns());
++				size = rq->req_len >= sizeof(*res) ?
++				    sizeof(*res) : sizeof(res->legacy);
++				e = a11_copy_out(rq, res, size, kernel);
++				break;
++			}
++		}
++		bundle_free(res);
++		return e;
++	}
++	default:
++		return EOPNOTSUPP;
++	}
++}
++
++static int
++mondrian_a11_request(int set, struct a11_req *rq, int kernel)
++{
++	static unsigned logged;
++	static uint32_t seen[2][8];
++	int first = 0;
++	int type;
++	uint32_t len0;
++	int32_t val0;
++	int result;
++
++	if (rq == NULL)
++		return EINVAL;
++	type = rq->req_type;
++	len0 = rq->req_len;
++	val0 = rq->req_val;
++	if (type >= 0 && type < 256) {
++		uint32_t *bits = seen[set ? 1 : 0];
++		unsigned word = (unsigned)type / 32;
++		unsigned bit = (unsigned)type % 32;
++
++		first = !(bits[word] & (1u << bit));
++		if (first)
++			bits[word] |= 1u << bit;
++	}
++	result = a11_do_request(set, rq, kernel);
++	if (logged < 600 || first) {
++		if (logged < 600)
++			logged++;
++		BUNDLE_LOG("80211: type %d %s len %u val %d -> %d "
++		    "(len %u val %d)", type, set ? "set" : "get", len0,
++		    val0, result, rq->req_len, rq->req_val);
++	}
++	return result;
++}
++
++int
++mondrian_wifi_apple80211_request(int set, void *request, int kernel)
++{
++
++	if (request == NULL)
++		return EINVAL;
++	return mondrian_a11_request(set, (struct a11_req *)request, kernel);
++}
+ 
+ static unsigned
+ wifi_ip_checksum(const uint8_t *data, size_t len)
+@@ -1789,11 +2563,17 @@
+ {
+ 	unsigned long last = 0;
+ 	int stale = 0;
++	int published = 0;
+ 
+ 	for (;;) {
+ 		unsigned long cur = wifi_hb;
+ 
+ 		delay(1000000);
++		if (!published && wifi_ifp != NULL) {
++			published = 1;
++			BUNDLE_LOG("publishing registry from watchdog");
++			mondrian_wifi_registry_publish(wifi_mac);
++		}
+ 		if (cur == last) {
+ 			if (++stale >= 15) {
+ 				BUNDLE_LOG("watchdog: heartbeat stuck "
+@@ -1885,6 +2665,18 @@
+ 		uint64_t rejoin_at = 0;
+ 		uint64_t scan_at = 0;
+ 		int rejoins = 0;
++		unsigned seen_scan_gen = 0;
++		unsigned seen_join_gen = 0;
++		int scan_event_wanted = 0;
++		int scan_pending = 0;
++		int join_req_from_a11 = 0;
++		int join_req_has_bssid = 0;
++		uint8_t join_req_bssid[6];
++		char join_req_pass[65];
++		size_t join_req_pass_len = 0;
++		int join_req_has_key = 0;
++		uint64_t a11_join_deadline = 0;
++		uint64_t cached_scan_at = 0;
+ 
+ 		(void)PE_parse_boot_argn("mondrianwifiscan", &want_scan,
+ 		    sizeof(want_scan));
+@@ -1897,6 +2689,161 @@
+ 			wifi_hb = n;
+ 			busy = nw_wifi_step();
+ 
++			if (__atomic_load_n(&wifi_a11_leave, __ATOMIC_ACQUIRE)) {
++				__atomic_store_n(&wifi_a11_leave, 0,
++				    __ATOMIC_RELEASE);
++				if (ctrl_sess) {
++					struct nw_wifi_status wst;
++
++					nw_wifi_status_get(&wst);
++					if (join_stage > 0 &&
++					    (join_bssid[0] | join_bssid[1] |
++					    join_bssid[2] | join_bssid[3] |
++					    join_bssid[4] | join_bssid[5]))
++						(void)bundle_ctrl_deauth(
++						    ctrl_sess, join_bssid, 3);
++					else if (wst.state >= 3)
++						(void)bundle_ctrl_deauth(
++						    ctrl_sess, wst.bssid, 3);
++				}
++				want_join = 0;
++				join_stage = 0;
++				assoc_tries = 0;
++				wpa_stage = 0;
++				wpa_have_ptk = 0;
++				bundle_ev_scan_done = 0;
++				bundle_ev_assoc_status = -9999;
++				bundle_rep_auth = -9999;
++				bundle_rep_assoc = -9999;
++				bundle_ev_auth_frames = 0;
++				scan_started = 0;
++				scan_at = 0;
++				last_bss = -999;
++				rejoin_at = 0;
++				a11_join_deadline = 0;
++				join_req_from_a11 = 0;
++				if (wifi_ifp != NULL && wifi_link_up) {
++					wifi_link_up = 0;
++					ifnet_set_flags(wifi_ifp, 0,
++					    IFF_RUNNING);
++					dlil_post_msg(wifi_ifp,
++					    KEV_DL_SUBCLASS, KEV_DL_LINK_OFF,
++					    NULL, 0, FALSE);
++				}
++				BUNDLE_LOG("80211 leave handled");
++			}
++			{
++				unsigned sg = __atomic_load_n(
++				    &wifi_a11_scan_gen, __ATOMIC_ACQUIRE);
++
++				if (sg != seen_scan_gen) {
++					seen_scan_gen = sg;
++					wifi_a11_scan_cursor = 0;
++					/* wifid rescans whenever its list refreshes;
++					 * a hardware scan meanwhile changes the BSS
++					 * array under the results it is reading,
++					 * so a populated cache answers instantly. */
++					if (nw_wifi_bss_count() > 0) {
++						cached_scan_at =
++						    bundle_now_ms() + 1500;
++					} else {
++						scan_started = 0;
++						bundle_ev_scan_done = 0;
++						scan_at = 0;
++						last_bss = -999;
++						scan_event_wanted = 1;
++					}
++				}
++			}
++			if (cached_scan_at != 0 &&
++			    bundle_now_ms() >= cached_scan_at) {
++				cached_scan_at = 0;
++				BUNDLE_LOG("80211 scan answered from cache");
++				wifi_post_a11_event(kA11EvScanDone, NULL, 0);
++			}
++			{
++				unsigned jg = __atomic_load_n(
++				    &wifi_a11_join_gen, __ATOMIC_ACQUIRE);
++
++				if (jg != seen_join_gen) {
++					struct a11_join_request req;
++
++					seen_join_gen = jg;
++					a11_lock();
++					req = wifi_a11_join;
++					a11_unlock();
++					join_req_from_a11 = 1;
++					memcpy(join_ssid_filter, req.ssid,
++					    req.ssid_len);
++					join_ssid_filter_len = req.ssid_len;
++					join_ssid_loaded = 1;
++					join_req_has_bssid = req.has_bssid;
++					memcpy(join_req_bssid, req.bssid, 6);
++					join_req_has_key = req.has_key;
++					join_req_pass_len = req.pass_len;
++					memcpy(join_req_pass, req.pass,
++					    sizeof(join_req_pass));
++					memset(&req, 0, sizeof(req));
++					want_join = 1;
++					__atomic_store_n(
++					    &wifi_a11_assoc_result,
++					    kA11AssocFailed, __ATOMIC_RELEASE);
++					__atomic_store_n(&wifi_a11_assoc_keyed,
++					    join_req_has_key, __ATOMIC_RELEASE);
++					join_stage = 0;
++					assoc_tries = 0;
++					wpa_stage = 0;
++					wpa_have_ptk = 0;
++					bundle_ev_scan_done = 0;
++					bundle_ev_assoc_status = -9999;
++					bundle_rep_auth = -9999;
++					bundle_rep_assoc = -9999;
++					bundle_ev_auth_frames = 0;
++					wpa_eapol_seen =
++					    bundle_rx_eapol_count;
++					rejoin_at = 0;
++					cached_scan_at = 0;
++					scan_event_wanted = 0;
++					/* cfg80211's BSS list expires, and authenticate
++					 * resolves the entry there; a fresh scan before
++					 * the join keeps the entry alive. */
++					scan_started = 0;
++					scan_at = 0;
++					bundle_ev_scan_done = 0;
++					bundle_ev_assoc_status = -9999;
++					last_bss = -999;
++					scan_pending = 1;
++					a11_join_deadline =
++					    bundle_now_ms() + 30000;
++					BUNDLE_LOG("80211 join started ssid=%.*s "
++					    "key=%d bssid=%d",
++					    (int)join_ssid_filter_len,
++					    join_ssid_filter, join_req_has_key,
++					    join_req_has_bssid);
++				}
++			}
++			if (scan_event_wanted && bundle_ev_scan_done) {
++				scan_event_wanted = 0;
++				BUNDLE_LOG("80211 scan done bss=%d",
++				    nw_wifi_bss_count());
++				wifi_post_a11_event(kA11EvScanDone, NULL, 0);
++			}
++			if (a11_join_deadline != 0 && join_req_from_a11 &&
++			    !wifi_link_up &&
++			    bundle_now_ms() > a11_join_deadline) {
++				a11_join_deadline = 0;
++				join_req_from_a11 = 0;
++				want_join = 0;
++				join_stage = 0;
++				wpa_stage = 0;
++				wpa_have_ptk = 0;
++				scan_pending = 0;
++				__atomic_store_n(&wifi_a11_assoc_result,
++				    kA11AssocTimeout, __ATOMIC_RELEASE);
++				BUNDLE_LOG("80211 join timeout");
++				wifi_post_a11_event(kA11EvAssocDone, NULL, 0);
++			}
++
+ 			if (wifi_rejoin_needed) {
+ 				wifi_rejoin_needed = 0;
+ 				if (want_join && join_stage == 4) {
+@@ -2003,12 +2950,16 @@
+ 				icmp_sent = 1;
+ 				wifi_icmp_echo(wpa_sta_mac, gw_mac);
+ 			}
+-			if (want_scan && !scan_started &&
+-			    nw_wifi_stats.stage >= 4) {
+-				int ar = nw_wifi_control_attach(&ctrl_sess);
+-
+-				BUNDLE_LOG("scan attach=%d sess=%llu", ar,
+-				    (unsigned long long)ctrl_sess);
++			if ((want_scan || scan_pending || scan_event_wanted) &&
++			    !scan_started && nw_wifi_stats.stage >= 4) {
++				int ar = 0;
++
++				if (ctrl_sess == 0) {
++					ar = nw_wifi_control_attach(&ctrl_sess);
++					BUNDLE_LOG("scan attach=%d sess=%llu", ar,
++					    (unsigned long long)ctrl_sess);
++				}
++				scan_pending = 0;
+ 				if (!ar) {
+ 					uint8_t *buf = bundle_alloc(8192);
+ 
+@@ -2048,6 +2999,7 @@
+ 			    bundle_now_ms() - scan_at > 15000) {
+ 				scan_started = 0;
+ 				scan_at = 0;
++				scan_pending = 1;
+ 				BUNDLE_LOG("wifi rejoin: scan retry");
+ 			}
+ 			if (want_join && join_stage == 1 &&
+@@ -2061,6 +3013,10 @@
+ 				bundle_ev_auth_frames = 0;
+ 				join_stage = 0;
+ 				join_at = bundle_now_ms();
++				scan_started = 0;
++				bundle_ev_scan_done = 0;
++				last_bss = -999;
++				scan_pending = 1;
+ 			}
+ 			if (want_join && join_stage == 0 &&
+ 			    !join_ssid_loaded) {
+@@ -2129,6 +3085,11 @@
+ 						    join_ssid_filter,
+ 						    join_ssid_filter_len)))
+ 							continue;
++						if (join_req_from_a11 &&
++						    join_req_has_bssid &&
++						    memcmp(info.bssid,
++						    join_req_bssid, 6))
++							continue;
+ 						if (!have ||
+ 						    info.signal_dbm > best.signal_dbm) {
+ 							best = info;
+@@ -2142,6 +3103,7 @@
+ 					scan_started = 0;
+ 					bundle_ev_scan_done = 0;
+ 					last_bss = -999;
++					scan_pending = 1;
+ 				}
+ 				if (have) {
+ 					int rr;
+@@ -2274,12 +3236,23 @@
+ 			    bundle_ev_assoc_status == 0) {
+ 				if (wpa_stage == 0) {
+ 					char pskbuf[80];
+-					int got = mondrian_root_read(
+-					    "/private/var/vm/mondrian-wifi-psk",
+-					    pskbuf, sizeof(pskbuf) - 1, 0);
++					int got = 0;
+ 					size_t plen = 0;
+ 
+-					if (got > 0) {
++					memset(pskbuf, 0, sizeof(pskbuf));
++					if (join_req_from_a11) {
++						plen = join_req_pass_len;
++						if (plen > sizeof(pskbuf) - 1)
++							plen = sizeof(pskbuf) - 1;
++						memcpy(pskbuf, join_req_pass, plen);
++						pskbuf[plen] = '\0';
++						got = (int)plen;
++					} else {
++						got = mondrian_root_read(
++						    "/private/var/vm/mondrian-wifi-psk",
++						    pskbuf, sizeof(pskbuf) - 1, 0);
++					}
++					if (!join_req_from_a11 && got > 0) {
+ 						plen = (size_t)got;
+ 						if (plen > sizeof(pskbuf) - 1)
+ 							plen = sizeof(pskbuf) - 1;
+@@ -2301,7 +3274,46 @@
+ 						    pskbuf[plen - 1] == '\0'))
+ 							plen--;
+ 					}
+-					if (plen >= 8 && plen <= 63) {
++					if (join_req_from_a11 && plen == 64) {
++						int i;
++						int ok = 1;
++
++						for (i = 0; i < 32; i++) {
++							unsigned hi, lo;
++							const char *s = pskbuf +
++							    2 * i;
++
++							hi = s[0] <= '9' ?
++							    s[0] - '0' :
++							    (s[0] | 32) - 'a' + 10;
++							lo = s[1] <= '9' ?
++							    s[1] - '0' :
++							    (s[1] | 32) - 'a' + 10;
++							if (hi > 15 || lo > 15) {
++								ok = 0;
++								break;
++							}
++							wpa_pmk[i] =
++							    (uint8_t)(hi << 4 | lo);
++						}
++						if (ok) {
++							struct nw_wifi_status wst;
++
++							nw_wifi_status_get(&wst);
++							memcpy(wpa_sta_mac,
++							    wst.mac, 6);
++							BUNDLE_LOG("wpa pmk "
++							    "loaded hex64 "
++							    "ssid=%.*s",
++							    (int)join_ssid_len,
++							    join_ssid);
++							wpa_stage = 1;
++						} else {
++							BUNDLE_LOG("wpa pmk "
++							    "hex parse failed");
++							wpa_stage = 9;
++						}
++					} else if (plen >= 8 && plen <= 63) {
+ 						struct nw_wifi_status wst;
+ 
+ 						wpa_pbkdf2((const uint8_t *)pskbuf,
+@@ -2316,12 +3328,24 @@
+ 						    wpa_sta_mac[2], wpa_sta_mac[3],
+ 						    wpa_sta_mac[4], wpa_sta_mac[5]);
+ 						wpa_stage = 1;
++					} else if (join_req_from_a11 &&
++					    !join_req_has_key) {
++						struct nw_wifi_status wst;
++						int rr;
++
++						nw_wifi_status_get(&wst);
++						memcpy(wpa_sta_mac, wst.mac, 6);
++						rr = bundle_ctrl_port(ctrl_sess, 1);
++						BUNDLE_LOG("wpa open network, "
++						    "port authorize rr=%d", rr);
++						wpa_stage = 9;
+ 					} else {
+ 						BUNDLE_LOG("wpa no psk file got=%d "
+ 						    "len=%zu; supplicant idle",
+ 						    got, plen);
+ 						wpa_stage = 9;
+ 					}
++					memset(pskbuf, 0, sizeof(pskbuf));
+ 				}
+ 				if ((wpa_stage == 1 || wpa_stage == 2 ||
+ 			    (wpa_stage == 9 && wpa_have_ptk)) &&
+diff --git a/iokit/Kernel/arm/MondrianWifiRegistry.cpp b/iokit/Kernel/arm/MondrianWifiRegistry.cpp
+--- a/iokit/Kernel/arm/MondrianWifiRegistry.cpp
++++ b/iokit/Kernel/arm/MondrianWifiRegistry.cpp
+@@ -3,18 +3,23 @@
+  * Mondrian Wi-Fi registry entries: the IOService objects by which the
+  * network configuration (ipconfigd) and the wireless daemon find the
+  * en0 interface. Adapted from UniXNU-marble's MarbleWifiNet.cpp
+- * registry section (BSD-2-Clause-Patent).
++ * registry section and UniXNU-zizhan's PongWifiNet.cpp Apple80211 user
++ * client (BSD-2-Clause-Patent).
+  *
+  * ipconfigd does not enumerate a bare BSD ifnet: it waits for an
+  * IONetworkStack service, opens it, and only then lists interfaces.
+  * The wireless daemon tells a wireless interface by its class name
+  * (IO80211Interface), so that class is published here with the
+- * interface properties ipconfigd and wifid read.
++ * interface properties ipconfigd and wifid read.  Apple80211 requests
++ * arrive either as SIOCGA80211/SIOCSA80211 socket ioctls on en0 (handled
++ * by the board's ifnet ioctl) or through selector 0 on the interface user
++ * client; both call the same request handler in mondrian_wifi_bundle.c.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+ #if defined(MONDRIAN)
+ #include <IOKit/IOLib.h>
++#include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOUserClient.h>
+ #include <libkern/c++/OSData.h>
+@@ -24,6 +29,31 @@
+ #include <sys/systm.h>
+ #include <string.h>
+ 
++extern "C" int mondrian_wifi_apple80211_request(int set, void *request,
++    int kernel);
++
++/* Layout the IO80211.framework library speaks; the board file owns the
++ * request handler and parses the same request into its own fields. */
++struct MondrianApple80211Request {
++	char req_if_name[16];
++	int32_t req_type;
++	int32_t req_val;
++	uint32_t req_len;
++	uint64_t req_data __attribute__((aligned(8)));
++};
++
++/* Selector 0 envelope of IO80211's interface user client. */
++struct MondrianApple80211MethodRequest {
++	uint32_t command, length;
++	uint8_t bytes[0x3c00];
++	struct MondrianApple80211Request request;
++};
++static_assert(sizeof(MondrianApple80211Request) == 0x28,
++    "apple80211req layout");
++static_assert(sizeof(MondrianApple80211MethodRequest) == 0x3c30 &&
++    __builtin_offsetof(MondrianApple80211MethodRequest, request) == 0x3c08,
++    "Apple80211 selector 0 layout");
++
+ class IO80211Controller : public IOService {
+ 	OSDeclareDefaultStructors(IO80211Controller);
+ };
+@@ -34,18 +64,200 @@
+ };
+ OSDefineMetaClassAndStructors(IONetworkInterface, IOService);
+ 
++class Mondrian80211UserClient : public IOUserClient {
++	OSDeclareDefaultStructors(Mondrian80211UserClient);
++	static uint32_t capacity(IOExternalMethodArguments *a)
++	{
++		return a->structureOutputDescriptor ?
++		    a->structureOutputDescriptorSize : a->structureOutputSize;
++	}
++	static bool output(IOExternalMethodArguments *a, const void *data,
++	    uint32_t bytes)
++	{
++		if (bytes > capacity(a))
++			return false;
++		if (a->structureOutputDescriptor) {
++			IOMemoryDescriptor *memory =
++			    a->structureOutputDescriptor;
++
++			if (bytes) {
++				IOReturn result = memory->prepare(kIODirectionIn);
++
++				if (result != kIOReturnSuccess)
++					return false;
++				const bool copied =
++				    memory->writeBytes(0, data, bytes) == bytes;
++
++				memory->complete(kIODirectionIn);
++				if (!copied)
++					return false;
++			}
++			a->structureOutputDescriptorSize = bytes;
++		} else {
++			if (bytes && !a->structureOutput)
++				return false;
++			if (bytes)
++				memcpy(a->structureOutput, data, bytes);
++			a->structureOutputSize = bytes;
++		}
++		return true;
++	}
++public:
++	bool initWithTask(task_t task, void *security, UInt32 type,
++	    OSDictionary *properties) APPLE_KEXT_OVERRIDE
++	{
++		return type == 0 &&
++		    IOUserClient::initWithTask(task, security, type,
++		    properties);
++	}
++	IOReturn clientClose() APPLE_KEXT_OVERRIDE
++	{
++		terminate();
++		return kIOReturnSuccess;
++	}
++	IOReturn externalMethod(uint32_t selector,
++	    IOExternalMethodArguments *a, IOExternalMethodDispatch *,
++	    OSObject *, void *) APPLE_KEXT_OVERRIDE
++	{
++		static unsigned logged;
++
++		if (!a || a->scalarInputCount || a->scalarOutputCount)
++			return kIOReturnBadArgument;
++		const uint64_t inputBytes = a->structureInputDescriptor ?
++		    a->structureInputDescriptor->getLength() :
++		    a->structureInputSize;
++
++		if (selector == 1 || selector == 7) {
++			if (inputBytes || capacity(a) != 1)
++				return kIOReturnBadArgument;
++			/* Standard ioctl tunnel implemented; Apple's
++			 * separate fast path is not. */
++			const uint8_t supported = selector == 1;
++
++			return output(a, &supported, 1) ?
++			    kIOReturnSuccess : kIOReturnBadArgument;
++		}
++		if (selector != 0)
++			return kIOReturnUnsupported;
++		if (logged++ < 64)
++			IOLog("MONDRIAN WIFI-REG: 80211 client sel 0 in %llu out %u\n",
++			    (unsigned long long)inputBytes,
++			    (unsigned)capacity(a));
++		if (inputBytes != sizeof(MondrianApple80211MethodRequest) ||
++		    capacity(a) > 0x3c00)
++			return kIOReturnBadArgument;
++		MondrianApple80211MethodRequest *packet =
++		    (MondrianApple80211MethodRequest *)IOMallocData(
++		    sizeof(MondrianApple80211MethodRequest));
++
++		if (!packet)
++			return kIOReturnNoMemory;
++		if (a->structureInputDescriptor) {
++			IOMemoryDescriptor *memory =
++			    a->structureInputDescriptor;
++			IOReturn result = memory->prepare(kIODirectionOut);
++
++			if (result != kIOReturnSuccess) {
++				IOFreeData(packet, sizeof(*packet));
++				return result;
++			}
++			const bool copied = memory->readBytes(0, packet,
++			    sizeof(*packet)) == sizeof(*packet);
++
++			memory->complete(kIODirectionOut);
++			if (!copied) {
++				IOFreeData(packet, sizeof(*packet));
++				return kIOReturnNotReadable;
++			}
++		} else {
++			if (!a->structureInput) {
++				IOFreeData(packet, sizeof(*packet));
++				return kIOReturnBadArgument;
++			}
++			memcpy(packet, a->structureInput, sizeof(*packet));
++		}
++		if ((packet->command != 0x802869c8UL &&
++		    packet->command != 0xc02869c9UL) ||
++		    packet->length > sizeof(packet->bytes) ||
++		    strncmp(packet->request.req_if_name, "en0",
++		    sizeof(packet->request.req_if_name))) {
++			IOFreeData(packet, sizeof(*packet));
++			return kIOReturnBadArgument;
++		}
++		const bool set = packet->command == 0x802869c8UL;
++		const uint32_t outCapacity = capacity(a);
++		const bool scalar = !set && !packet->length &&
++		    outCapacity == sizeof(uint32_t);
++		MondrianApple80211Request rq = packet->request;
++
++		rq.req_len = scalar ? 0 :
++		    (packet->length ? packet->length :
++		    (!set ? outCapacity : 0));
++		if (!set && rq.req_len > outCapacity) {
++			IOFreeData(packet, sizeof(*packet));
++			return kIOReturnBadArgument;
++		}
++		rq.req_data = rq.req_len ?
++		    (uint64_t)(uintptr_t)packet->bytes : 0;
++		int result = mondrian_wifi_apple80211_request(set, &rq, 1);
++
++		if (logged <= 64)
++			IOLog("MONDRIAN WIFI-REG: 80211 type %d %s len %u -> %d\n",
++			    rq.req_type, set ? "set" : "get",
++			    (unsigned)packet->length, result);
++		if (result) {
++			IOFreeData(packet, sizeof(*packet));
++			return (IOReturn)result;
++		}
++		bool ok;
++
++		if (set)
++			ok = output(a, nullptr, 0);
++		else {
++			const uint32_t bytes = scalar ? sizeof(rq.req_val) :
++			    (rq.req_len < outCapacity ? rq.req_len :
++			    outCapacity);
++
++			ok = output(a, scalar ?
++			    (const void *)&rq.req_val : packet->bytes, bytes);
++		}
++		IOFreeData(packet, sizeof(*packet));
++		return ok ? kIOReturnSuccess : kIOReturnBadArgument;
++	}
++};
++OSDefineMetaClassAndStructors(Mondrian80211UserClient, IOUserClient);
++
+ class IO80211Interface : public IONetworkInterface {
+ 	OSDeclareDefaultStructors(IO80211Interface);
+ public:
+-	IOReturn newUserClient(task_t, void *, UInt32 type, OSDictionary *,
+-	    IOUserClient **) APPLE_KEXT_OVERRIDE
++	IOReturn newUserClient(task_t task, void *security, UInt32 type,
++	    OSDictionary *properties, IOUserClient **out) APPLE_KEXT_OVERRIDE
+ 	{
+-		static unsigned said;
+-
+-		if (said++ < 4)
++		if (type != 0) {
+ 			IOLog("MONDRIAN WIFI-REG: IO80211 user client type %u "
+-			    "refused (ioctl path)\n", type);
+-		return kIOReturnUnsupported;
++			    "refused\n", type);
++			return kIOReturnUnsupported;
++		}
++		Mondrian80211UserClient *client =
++		    OSTypeAlloc(Mondrian80211UserClient);
++
++		if (!client || !client->initWithTask(task, security, type,
++		    properties)) {
++			OSSafeReleaseNULL(client);
++			return kIOReturnNoMemory;
++		}
++		if (!client->attach(this)) {
++			client->release();
++			return kIOReturnError;
++		}
++		if (!client->start(this)) {
++			client->detach(this);
++			client->release();
++			return kIOReturnError;
++		}
++		IOLog("MONDRIAN WIFI-REG: IO80211 user client opened\n");
++		*out = client;
++		return kIOReturnSuccess;
+ 	}
+ };
+ OSDefineMetaClassAndStructors(IO80211Interface, IONetworkInterface);
+@@ -162,6 +374,7 @@
+ 		}
+ 	}
+ 	controller->setProperty("IOBuiltin", true);
++	controller->setProperty("SelfNamed", true);
+ 	controller = (IO80211Controller *)mondrian_publish(controller,
+ 	    platform, "MondrianWLANController");
+ 	if (!controller) {
+@@ -172,6 +385,12 @@
+ 	wlan->setProperty("IOInterfaceName", "en0");
+ 	wlan->setProperty("BSD Name", "en0");
+ 	wlan->setProperty("IOInterfaceNamePrefix", "en");
++	if (mac) {
++		if (OSData *data = OSData::withBytes(mac, 6)) {
++			wlan->setProperty("IOMACAddress", data);
++			data->release();
++		}
++	}
+ 	if (OSNumber *n = OSNumber::withNumber((unsigned long long)IFT_ETHER, 32)) {
+ 		wlan->setProperty("IOInterfaceType", n);
+ 		n->release();
+@@ -183,6 +402,8 @@
+ 	wlan->setProperty("IOBuiltin", true);
+ 	wlan->setProperty("IOPrimaryInterface", true);
+ 	wlan->setProperty("IO80211InterfaceRole", "Infrastructure");
++	wlan->setProperty("NativeSandboxGrantProcess", "wifid,configd");
++	wlan->setProperty("IOUserClientClass", "Mondrian80211UserClient");
+ 	if (!mondrian_publish(wlan, controller, "MondrianWLAN"))
+ 		IOLog("MONDRIAN WIFI-REG: interface service did not start\n");
+ 	else
