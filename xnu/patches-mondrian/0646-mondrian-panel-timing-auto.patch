@@ -1,0 +1,258 @@
+xnu 0646: switch the panel between 60 and 120 Hz on demand
+
+The panel runs at a fixed 120 Hz timing since 0407 although the home
+screen's live Clock only redraws at 10 frames a second and the panel's own
+scan and emission cost follows its refresh rate. The live device tree's
+panel node carries three timings: timing@0 60 Hz (0x2f 0x02, 0x8b 0x00,
+0xdf 0x21), timing@1 90 Hz (0x2f 0x01, 0x8b 0x10, 0xdf 0x20) and timing@2
+120 Hz (0x2f 0x00, 0x8b 0x00, 0xdf 0x20), with the same porches and the
+same surrounding vendor sequence.
+
+mondrian_panel_timing(fb, mode) sends the sequence for the wanted mode and
+the tick decides on a 250 ms window of presented frames (fPresTotal, never
+reset): a finger down or more than 24 frames a second wants 120 Hz, a
+slower trickle wants 60 Hz. A switch is never closer than 200 ms to the
+last one; three DSI errors disable auto switching at the applied mode; the
+applied timing is resent after the panel is switched on with DCS 0x29.
+The initial switch to 120 Hz after the first brightness write is kept.
+mondrianfb_hz=0 disables the automatic switching. The fps line reports the
+applied rate (`hz`).
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index 3ab5a21..5f0e37b 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -211,6 +211,8 @@ extern "C" void mondrian_sample_tick(void);
+ extern "C" void mondrian_touch_vsync(void);
+ /* bsd/dev/mondrian_gpu.c: presented frames for the GPU idle vote (0644). */
+ extern "C" void mondrian_gpu_note_present(void);
++/* bsd/dev/mondrian_touch.c: a finger down in the published state (0646). */
++extern "C" int mondrian_touch_is_down(void);
+ extern "C" void mondrian_gpu_idle_tick(void);
+ extern "C" uint32_t mondrian_touch_report_count(void);
+ extern "C" uint32_t mondrian_touch_repeat_count(void);
+@@ -978,6 +980,23 @@ public:
+ 	uint64_t      fActivityTicks;     /* no blank before this after input */
+ 	bool          fPanelOnPending;    /* the tick sends DCS display on */
+ 	bool          fMode120;           /* the tick sends the 120 Hz timing */
++	/*
++	 * On-demand refresh (0646): the tick switches the panel timing between
++	 * 120 Hz (timing@2) and 60 Hz (timing@0) with the vendor DCS sequence
++	 * from the live DT. Frames a second come from fPresTotal (never reset);
++	 * a finger down or more than 24 frames a second wants 120 Hz, a slower
++	 * trickle (the live Clock redraws at 10 fps) drops to 60 Hz. Never
++	 * closer than 200 ms to the last switch; three DSI errors turn it off
++	 * and leave the panel at 120 Hz. mondrianfb_hz=0 disables it.
++	 */
++	bool          fHzAuto;
++	bool          fTimingActive;
++	int           fPanelMode;         /* applied timing: 0 60 Hz, 1 90 Hz, 2 120 Hz */
++	uint64_t      fHzWinTicks;        /* start of the 250 ms frame-rate window */
++	uint32_t      fHzWinSeen;         /* fPresTotal at that start */
++	uint64_t      fHzSwitchTicks;     /* last applied timing switch */
++	uint32_t      fHzErrors;          /* failed DSI switches */
++	uint32_t      fPresTotal;         /* presents since boot, never reset */
+ 	/* mondrianfb_test: the band, and the pixels it covers. */
+ 	bool          fTest;
+ 	bool          fTestShown;
+@@ -1443,48 +1462,54 @@ mondrian_dsi_dma_write(AppleCLCD *fb, uint8_t type, const uint8_t *data,
+ }
+ 
+ /*
+- * The panel's 120 Hz timing, from the live device tree's timing@2
+- * (`qcom,mdss-dsi-timing-switch-command`): 0x2f 0x00 and 0x8b 0x00 select the
+- * mode, the 0xf0 page writes set 0xc0 and 0xdf, and 0xce 0x01 commits it. The
+- * ABL leaves the panel in its 60 Hz timing for the splash, and the driver
+- * clears the interface's autorefresh at the first kick, so the panel's own TE
+- * is the only pace left.
++ * The panel timing switch from the live device tree (qcom,mdss_dsi_m11a_42_02_0a_dsc_cmd):
++ * timing@0 is 60 Hz (0x2f 0x02, 0x8b 0x00, 0xdf 0x21), timing@1 90 Hz (0x2f 0x01,
++ * 0x8b 0x10, 0xdf 0x20) and timing@2 120 Hz (0x2f 0x00, 0x8b 0x00, 0xdf 0x20);
++ * the rest of the vendor sequence is common. The ABL leaves the panel in its
++ * 60 Hz timing for the splash; 0646 also switches back to 60 Hz while the
++ * screen only trickles frames and up to 120 Hz on touch or fast frames.
+  */
+ static int
+-mondrian_panel_mode_120(AppleCLCD *fb)
++mondrian_panel_timing(AppleCLCD *fb, int mode)
+ {
+-	static const uint8_t m2f[] = {0x2f, 0x00};
+-	static const uint8_t m8b[] = {0x8b, 0x00};
++	static const uint8_t m2f[3][2] = {{0x2f, 0x02}, {0x2f, 0x01}, {0x2f, 0x00}};
++	static const uint8_t m8b[3][2] = {{0x8b, 0x00}, {0x8b, 0x10}, {0x8b, 0x00}};
++	static const uint8_t mdf[3][2] = {{0xdf, 0x21}, {0xdf, 0x20}, {0xdf, 0x20}};
+ 	static const uint8_t f0a[] = {0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00};
+ 	static const uint8_t m6f3[] = {0x6f, 0x03};
+ 	static const uint8_t mc010[] = {0xc0, 0x10};
+ 	static const uint8_t m6f31[] = {0x6f, 0x31};
+-	static const uint8_t mdf20[] = {0xdf, 0x20};
+ 	static const uint8_t f0b[] = {0xf0, 0x55, 0xaa, 0x52, 0x08, 0x02};
+ 	static const uint8_t mcc30[] = {0xcc, 0x30};
+ 	static const uint8_t mce01[] = {0xce, 0x01};
+ 	int rc = 0;
++	int hz;
++
++	if (mode < 0 || mode > 2) {
++		return -1;
++	}
++	hz = mode == 2 ? 120 : mode == 1 ? 90 : 60;
+ 
+-#define MODE_PACKET(t, d, n) do {					\
++#define TIMING_PACKET(t, d, n) do {					\
+ 	rc = mondrian_dsi_dma_write(fb, (t), (d), (n));			\
+ 	if (rc != 0) {							\
+ 		goto out;						\
+ 	}								\
+ } while (0)
+ 
+-	MODE_PACKET(0x15, m2f, 2);
+-	MODE_PACKET(0x15, m8b, 2);
+-	MODE_PACKET(0x39, f0a, sizeof(f0a));
+-	MODE_PACKET(0x15, m6f3, 2);
+-	MODE_PACKET(0x15, mc010, 2);
+-	MODE_PACKET(0x15, m6f31, 2);
+-	MODE_PACKET(0x15, mdf20, 2);
+-	MODE_PACKET(0x39, f0b, sizeof(f0b));
+-	MODE_PACKET(0x15, mcc30, 2);
+-	MODE_PACKET(0x15, mce01, 2);
+-#undef MODE_PACKET
++	TIMING_PACKET(0x15, m2f[mode], 2);
++	TIMING_PACKET(0x15, m8b[mode], 2);
++	TIMING_PACKET(0x39, f0a, sizeof(f0a));
++	TIMING_PACKET(0x15, m6f3, 2);
++	TIMING_PACKET(0x15, mc010, 2);
++	TIMING_PACKET(0x15, m6f31, 2);
++	TIMING_PACKET(0x15, mdf[mode], 2);
++	TIMING_PACKET(0x39, f0b, sizeof(f0b));
++	TIMING_PACKET(0x15, mcc30, 2);
++	TIMING_PACKET(0x15, mce01, 2);
++#undef TIMING_PACKET
+ out:
+-	IOLog("MONDRIAN FB: panel 120 timing -> %d\n", rc);
++	IOLog("MONDRIAN FB: panel timing %d Hz -> %d\n", hz, rc);
+ 	return rc;
+ }
+ 
+@@ -1955,6 +1980,20 @@ AppleCLCD::start(IOService *provider)
+ 	fBrightCmd = 0x51;
+ 	fBrightPending = false;
+ 	fMode120 = true;
++	fPanelMode = 0;
++	fTimingActive = false;
++	fHzWinTicks = 0;
++	fHzWinSeen = 0;
++	fHzSwitchTicks = 0;
++	fHzErrors = 0;
++	fPresTotal = 0;
++	fHzAuto = true;
++	{
++		int hzauto = 1;
++
++		(void)PE_parse_boot_argn("mondrianfb_hz", &hzauto, sizeof(hzauto));
++		fHzAuto = hzauto != 0;
++	}
+ 	{
+ 		uint64_t pa = MONDRIAN_BL_PHYS;
+ 
+@@ -2465,7 +2504,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	if (fb->fMode120 && fb->fDsi != NULL && fb->fKick &&
+ 	    count >= fb->fKickFrom) {
+ 		fb->fMode120 = false;
+-		mondrian_panel_mode_120(fb);
++		if (mondrian_panel_timing(fb, 2) == 0) {
++			fb->fPanelMode = 2;
++			fb->fTimingActive = true;
++			fb->fHzSwitchTicks = now;
++		}
+ 	}
+ 	/*
+ 	 * A wake that came from input is the same kind of write, and it must not
+@@ -2476,6 +2519,62 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		fb->fPanelOnPending = false;
+ 		if (mondrian_panel_light(fb, true) == 0) {
+ 			IOLog("MONDRIAN FB: panel on (dcs)\n");
++			if (fb->fTimingActive) {
++				(void)mondrian_panel_timing(fb, fb->fPanelMode);
++			}
++		}
++	}
++	/*
++	 * On-demand refresh (0646). A 250 ms window of presented frames: a
++	 * finger down or more than 24 frames a second wants 120 Hz, anything
++	 * slower (the live Clock redraws the home screen at 10 fps) wants
++	 * 60 Hz. A switch is never closer than 200 ms to the last one, and
++	 * three DSI failures turn auto switching off, leaving the applied mode.
++	 */
++	if (fb->fHzAuto && fb->fTimingActive && fb->fDsi != NULL &&
++	    fb->fKick && count >= fb->fKickFrom) {
++		uint64_t win;
++
++		if (fb->fHzWinTicks == 0) {
++			fb->fHzWinTicks = now;
++			fb->fHzWinSeen = fb->fPresTotal;
++		}
++		nanoseconds_to_absolutetime(250000000ULL, &win);
++		if (now > fb->fHzWinTicks && now - fb->fHzWinTicks >= win) {
++			uint64_t span = now - fb->fHzWinTicks;
++			uint64_t spanNs = 0;
++			uint64_t hold;
++			uint32_t frames = fb->fPresTotal - fb->fHzWinSeen;
++			uint32_t rate;
++			int want;
++
++			absolutetime_to_nanoseconds(span, &spanNs);
++			rate = spanNs != 0 ?
++			    (uint32_t)((uint64_t)frames * 1000000000ULL / spanNs) : 0;
++			fb->fHzWinTicks = now;
++			fb->fHzWinSeen = fb->fPresTotal;
++			want = (mondrian_touch_is_down() || rate > 24) ? 2 : 0;
++			nanoseconds_to_absolutetime(200000000ULL, &hold);
++			if (want != fb->fPanelMode &&
++			    fb->fHzSwitchTicks != 0 && now - fb->fHzSwitchTicks >= hold) {
++				int rc = mondrian_panel_timing(fb, want);
++
++				if (rc == 0) {
++					int was = fb->fPanelMode;
++
++					fb->fPanelMode = want;
++					fb->fHzSwitchTicks = now;
++					fb->fHzErrors = 0;
++					IOLog("MONDRIAN FB: timing %d -> %d Hz (rate %u frames/s, %s)\n",
++					    was == 2 ? 120 : was == 1 ? 90 : 60, want == 2 ? 120 : 60,
++					    rate, mondrian_touch_is_down() ? "touch" : "frames");
++				} else if (++fb->fHzErrors >= 3) {
++					fb->fHzAuto = false;
++					IOLog("MONDRIAN FB: timing switch off after %u errors (at %d Hz)\n",
++					    fb->fHzErrors,
++					    fb->fPanelMode == 2 ? 120 : fb->fPanelMode == 1 ? 90 : 60);
++				}
++			}
+ 		}
+ 	}
+ 	/*
+@@ -2622,7 +2721,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 
+ 			intf_delta = (int32_t)(f - fb->fIntfFrames[1]);
+ 		}
+-		IOLog("MONDRIAN FB: fps %u copy avg %llu us max %llu us late avg %llu us max %llu us clean avg %llu us gpuwait avg %llu us mode %s tick %u %u %u %u gap %llu/%llu us vsync %llu/%llu us present %u intf +%d kick %u/%u def %u oth %u flip %u touch %u rep %u ev %u\n",
++		IOLog("MONDRIAN FB: fps %u copy avg %llu us max %llu us late avg %llu us max %llu us clean avg %llu us gpuwait avg %llu us mode %s tick %u %u %u %u gap %llu/%llu us vsync %llu/%llu us present %u intf +%d kick %u/%u def %u oth %u flip %u touch %u rep %u ev %u hz %d\n",
+ 		    n, copy_avg / 1000, copy_max / 1000, late_avg / 1000, late_max / 1000,
+ 		    clean_avg / 1000, gpuwait_avg / 1000,
+ 		    (mondrian_fb_nocopy > 0 &&
+@@ -2633,7 +2732,8 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		    gap_avg / 1000, gap_max / 1000, vsync_avg / 1000, vsync_max / 1000,
+ 		    fb->fPresentCount, intf_delta, fb->fKickDone, fb->fKickBusy,
+ 		    fb->fCopyDef, fb->fCopyOther, fb->fFlipDone, fb->fTouchRate,
+-		    fb->fTouchRepeatRate, fb->fTouchEventRate);
++		    fb->fTouchRepeatRate, fb->fTouchEventRate,
++		    fb->fPanelMode == 2 ? 120 : fb->fPanelMode == 1 ? 90 : 60);
+ 		if (mondrian_fb_verbose) {
+ 		IOLog("MONDRIAN FB: gap avg %llu us min %llu us max %llu us lt15 %u 15-18 %u 18-21 %u 21-26 %u 26-34 %u gt34 %u\n",
+ 		    gap_avg / 1000, gap_min / 1000, gap_max / 1000, fb->fGapUnder15,
+@@ -3626,6 +3726,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 		fCopyMaxTicks = elapsed;
+ 	}
+ 	mondrian_gpu_note_present();
++	fPresTotal++;
+ 	fPresentCount++;
+ 	fPresentTicks += elapsed;
+ 	if (elapsed > fPresentMaxTicks) {

@@ -1,0 +1,25 @@
+xnu 0647: make the early framebuffer alias cover both panel frames
+
+The early alias maps MONDRIAN_EARLY_FB_BLOCKS 32 MiB blocks from
+0xb8000000: one frame (18,432,000 bytes) fits in one block, so the alias
+was 32 MiB. 0645 double-buffers the panel with the back frame at the next
+64 KiB boundary (0xb91a0000..0xba334000), which crosses the end of that
+32 MiB alias by about 3.2 MiB: fPixels + 0x11a0000 + y*rowBytes went past
+the mapped alias into whatever follows it, corrupting kernel memory on
+the first present (the swap loop stopped after swap 1 and the screen
+stayed on the boot frame). Map two frames' worth (two blocks, 64 MiB) so
+the whole back frame is inside the alias.
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 30baae8..7997570 100755
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1837,7 +1837,8 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+  * 2MB block per 2MB of framebuffer, not the single block 16KB pages used.
+  */
+ #define MONDRIAN_EARLY_FB_VA (LOW_GLOBAL_BASE_ADDRESS + ARM_TT_L2_SIZE)
+-#define MONDRIAN_EARLY_FB_SIZE (1440ULL * 3200ULL * 4ULL)
++/* Two frames: 0645 double-buffers the panel, back frame right after the front. */
++#define MONDRIAN_EARLY_FB_SIZE (2ULL * 1440ULL * 3200ULL * 4ULL)
+ #define MONDRIAN_EARLY_FB_BLOCKS ((MONDRIAN_EARLY_FB_SIZE + ARM_TT_L2_SIZE - 1) / ARM_TT_L2_SIZE)
+ 
+ static boolean_t

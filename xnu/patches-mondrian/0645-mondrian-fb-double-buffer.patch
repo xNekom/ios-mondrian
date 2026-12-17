@@ -1,0 +1,222 @@
+xnu 0645: double-buffer the panel in command mode
+
+The panel memory is a single frame: present() copies the compositor's
+surface into the frame the SSPP is scanning, so the display reads memory
+the CPU is rewriting and a copy racing the fetch leaves a torn frame. The
+0633 prototype flipped two frames on every present; it alternated the
+unlock screen with SpringBoard because present() also ran on records that
+wrote nothing (the default surface was skipped) and flipped for them too.
+
+Two full frames fit in the carve-out: the ABL frame at fPhys and a second
+frame at the next 64 KiB boundary (fPhys + 0x11a0000 = 0xb91a0000, within
+0x2b00000 of the base; the early alias is one 32 MiB mapping, so the back
+frame is reachable at fPixels + its offset). present() now copies a
+full-panel layer into the draw frame (partial layers such as the 1125x2436
+surface still write the front directly) and sets fFlipPending. In the tick
+kick path, only when CTL_START is clear, the driver writes SRC0 of both
+fetch streams to the new front, swaps front/draw, then flushes and starts
+the frame as before. The panel therefore never scans the frame being
+written. `mondrianfb_dbuf=0` restores the single buffer; direct scanout
+(mfs) keeps it off. The fps line reports flips a second (`flip`).
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index 84ad0f3..3ab5a21 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -881,7 +881,14 @@ public:
+ 	uint64_t      fPhys;
+ 	uint32_t      fWidth, fHeight, fRowBytes;      /* the panel and its scanout */
+ 	uint32_t      fCanvasWidth, fCanvasHeight;    /* what CoreAnimation renders */
+-	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
++	uintptr_t     fPixels;          /* kernel mapping of the panel memory (front frame) */
++	uint64_t      fFrontPhys;       /* frame the display scans next */
++	uint64_t      fDrawPhys;        /* frame present() writes (double buffer) */
++	uintptr_t     fDrawPixels;      /* kernel mapping of the draw frame */
++	bool          fDoubleBuf;       /* second frame in the carve-out, flip on a full frame */
++	bool          fFlipPending;     /* a full frame waits in the draw frame for the tick */
++	uint32_t      fFlipCount;       /* flips done since boot */
++	uint32_t      fFlipDone;        /* flips done this fps period */
+ 	IOMemoryMap  *fMap;
+ 	MondrianSurface *fSurface;         /* the panel memory as an IOSurface */
+ 	IOLock       *fLock;            /* swaps and client list */
+@@ -1692,6 +1699,40 @@ AppleCLCD::start(IOService *provider)
+ 	fSurface = mondrian_surface_create_vm(fCanvasWidth, fCanvasHeight,
+ 	    fCanvasWidth * 4, MONDRIAN_FB_FORMAT_BGRA);
+ 	fPixels = (uintptr_t)mondrian_early_fb_va();
++	/*
++	 * Two panel frames in the carve-out during 0707's prototype: the ABL
++	 * splash frame at fPhys and a second full frame right after it (the
++	 * early alias is one 32 MiB mapping, so the back frame is reachable at
++	 * fPixels + its offset). present() copies a complete frame into the
++	 * back frame and the tick flips the SSPP to it once the previous
++	 * START has cleared; the panel never reads memory the CPU is writing.
++	 * Off with mondrianfb_dbuf=0 or with direct scanout (mfs) active.
++	 */
++	fFrontPhys = fPhys;
++	fDrawPhys = fPhys;
++	fDrawPixels = fPixels;
++	fDoubleBuf = false;
++	fFlipPending = false;
++	fFlipCount = 0;
++	fFlipDone = 0;
++	{
++		int dbuf = 1, mfs = 0;
++		uint64_t frameBytes = (uint64_t)fRowBytes * (uint64_t)fHeight;
++		uint64_t backPhys = (fPhys + frameBytes + 0xffffULL) & ~0xffffULL;
++
++		(void)PE_parse_boot_argn("mondrianfb_dbuf", &dbuf, sizeof(dbuf));
++		(void)PE_parse_boot_argn("mfs", &mfs, sizeof(mfs));
++		if (dbuf != 0 && mfs == 0 && fPhys == 0xb8000000ULL &&
++		    frameBytes != 0 &&
++		    backPhys + frameBytes <= fPhys + 0x2b00000ULL) {
++			fDoubleBuf = true;
++			fDrawPhys = backPhys;
++			fDrawPixels = fPixels + (uintptr_t)(backPhys - fPhys);
++		}
++	}
++	IOLog("MONDRIAN FB: double buffer %d front 0x%llx draw 0x%llx\n",
++	    fDoubleBuf ? 1 : 0, (unsigned long long)fFrontPhys,
++	    (unsigned long long)fDrawPhys);
+ 	gMondrianFB = this;
+ 	fWorkLoop = IOWorkLoop::workLoop();
+ 	if (fLock == NULL || fPresentLock == NULL || fClients == NULL ||
+@@ -2377,6 +2418,19 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 			bool want = fb->fKickPending || fb->fTest;
+ 
+ 			if (want && (start & 1u) == 0) {
++				if (fb->fDoubleBuf && fb->fFlipPending && !fb->fTest) {
++					uintptr_t tp = fb->fPixels;
++					uint64_t tph = fb->fFrontPhys;
++
++					fb->fPixels = fb->fDrawPixels;
++					fb->fFrontPhys = fb->fDrawPhys;
++					fb->fDrawPixels = tp;
++					fb->fDrawPhys = tph;
++					mondrian_scan_src0(fb->fMdp, (uint32_t)fb->fFrontPhys);
++					fb->fFlipPending = false;
++					fb->fFlipCount++;
++					fb->fFlipDone++;
++				}
+ 				__asm__ volatile("dsb sy" ::: "memory");
+ 				mondrian_mdp_wr(fb->fMdp, ctl + MONDRIAN_CTL_FLUSH, 0xC00607FFu);
+ 				for (uint32_t c = 0; c < MONDRIAN_CTL_N; c++) {
+@@ -2568,7 +2622,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 
+ 			intf_delta = (int32_t)(f - fb->fIntfFrames[1]);
+ 		}
+-		IOLog("MONDRIAN FB: fps %u copy avg %llu us max %llu us late avg %llu us max %llu us clean avg %llu us gpuwait avg %llu us mode %s tick %u %u %u %u gap %llu/%llu us vsync %llu/%llu us present %u intf +%d kick %u/%u def %u oth %u touch %u rep %u ev %u\n",
++		IOLog("MONDRIAN FB: fps %u copy avg %llu us max %llu us late avg %llu us max %llu us clean avg %llu us gpuwait avg %llu us mode %s tick %u %u %u %u gap %llu/%llu us vsync %llu/%llu us present %u intf +%d kick %u/%u def %u oth %u flip %u touch %u rep %u ev %u\n",
+ 		    n, copy_avg / 1000, copy_max / 1000, late_avg / 1000, late_max / 1000,
+ 		    clean_avg / 1000, gpuwait_avg / 1000,
+ 		    (mondrian_fb_nocopy > 0 &&
+@@ -2578,8 +2632,8 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		    fb->fTickRec[0], fb->fTickRec[1], fb->fTickRec[2], fb->fTickRec[3],
+ 		    gap_avg / 1000, gap_max / 1000, vsync_avg / 1000, vsync_max / 1000,
+ 		    fb->fPresentCount, intf_delta, fb->fKickDone, fb->fKickBusy,
+-		    fb->fCopyDef, fb->fCopyOther, fb->fTouchRate, fb->fTouchRepeatRate,
+-		    fb->fTouchEventRate);
++		    fb->fCopyDef, fb->fCopyOther, fb->fFlipDone, fb->fTouchRate,
++		    fb->fTouchRepeatRate, fb->fTouchEventRate);
+ 		if (mondrian_fb_verbose) {
+ 		IOLog("MONDRIAN FB: gap avg %llu us min %llu us max %llu us lt15 %u 15-18 %u 18-21 %u 21-26 %u 26-34 %u gt34 %u\n",
+ 		    gap_avg / 1000, gap_min / 1000, gap_max / 1000, fb->fGapUnder15,
+@@ -2658,6 +2712,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		fb->fPresentGapOver18 = fb->fPresentGapOver30 = 0;
+ 		fb->fQueueDrop = 0;
+ 		fb->fKickDone = fb->fKickBusy = fb->fCopyDef = fb->fCopyOther = 0;
++		fb->fFlipDone = 0;
+ 		IOLog("MONDRIAN FB: panel %u/%u sampled ticks changed\n",
+ 		    fb->fPanelChanges, fb->fPanelTicks);
+ 		fb->fPanelChanges = 0;
+@@ -2916,6 +2971,8 @@ AppleCLCD::present(const uint8_t *rec)
+ 	uint64_t elapsed;
+ 	bool scanned = false;
+ 	bool drew = false;              /* copied or scanned a layer: the tick kicks */
++	bool fullDrew = false;          /* a complete panel frame went to the draw frame */
++	uintptr_t dst = fPixels;        /* where layers and the probe read/write this present */
+ 
+ 	/*
+ 	 * Two callers: the tick, and a swap() that has to present at once when
+@@ -3195,8 +3252,10 @@ AppleCLCD::present(const uint8_t *rec)
+ 				}
+ 			}
+ 			uint64_t scaleBegan = mach_absolute_time();
+-			bool wide = ((uintptr_t)fPixels & 15u) == 0 &&
++			dst = fDoubleBuf ? fDrawPixels : fPixels;
++			bool wide = ((uintptr_t)dst & 15u) == 0 &&
+ 			    (fRowBytes & 15u) == 0;
++			fullDrew = true;
+ 			/*
+ 			 * 1440/1125 is exactly 32/25, so one row is a whole number of
+ 			 * identical 32-from-25 blocks and the index of every output
+@@ -3210,7 +3269,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 			for (int32_t y = 0; exact && y < (int32_t)fHeight; y++) {
+ 				const uint32_t *srow = (const uint32_t *)(src + s->offset +
+ 				    (uint64_t)csy * s->bytesPerRow);
+-				uint32_t *drow = (uint32_t *)(fPixels + (uint64_t)y * fRowBytes);
++				uint32_t *drow = (uint32_t *)(dst + (uint64_t)y * fRowBytes);
+ 
+ 				const uint32_t *sp = srow;
+ 				uint32_t *dp = drow;
+@@ -3274,7 +3333,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 			for (int32_t y = 0; !exact && fColMap != NULL && y < (int32_t)fHeight; y++) {
+ 				const uint32_t *srow = (const uint32_t *)(src + s->offset +
+ 				    (uint64_t)csy * s->bytesPerRow);
+-				uint32_t *drow = (uint32_t *)(fPixels + (uint64_t)y * fRowBytes);
++				uint32_t *drow = (uint32_t *)(dst + (uint64_t)y * fRowBytes);
+ 				int32_t x = 0;
+ 
+ 				if (wide) {
+@@ -3427,8 +3486,15 @@ AppleCLCD::present(const uint8_t *rec)
+ 				fCleanTicks += mach_absolute_time() - cleanBegan;
+ 				cleaned = true;
+ 			}
++			bool full = (dx == 0 && dy == 0 && w == (int32_t)fWidth &&
++			    h == (int32_t)fHeight);
++			dst = (fDoubleBuf && full) ? fDrawPixels : fPixels;
++
++			if (full) {
++				fullDrew = true;
++			}
+ 			for (int32_t y = 0; y < h; y++) {
+-				memcpy((void *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
++				memcpy((void *)(dst + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
+ 				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+ 				    (size_t)w * 4);
+ 			}
+@@ -3463,7 +3529,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 				if (fWidth >= 800 && fHeight >= 2200 &&
+ 				    fRowBytes >= fWidth * 4) {
+ 					uint32_t *panel =
+-					    (uint32_t *)(fPixels +
++					    (uint32_t *)(dst +
+ 					    (uint64_t)2126 * fRowBytes) + 640;
+ 					uint32_t stride = fRowBytes / 4;
+ 					unsigned cx;
+@@ -3522,7 +3588,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 			int32_t row;
+ 
+ 			for (row = 0; row < 64 && row < (int32_t)fHeight; row++) {
+-				const uint32_t *p = (const uint32_t *)(fPixels +
++				const uint32_t *p = (const uint32_t *)(dst +
+ 				    (uint64_t)row * fRowBytes);
+ 
+ 				if (row == 0) {
+@@ -3550,7 +3616,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 	 */
+ 	if (!scanned && fScanID != 0) {
+ 		fScanID = 0;
+-		mondrian_scan_src0(fMdp, (uint32_t)fPhys);
++		mondrian_scan_src0(fMdp, (uint32_t)fFrontPhys);
+ 		drew = true;
+ 	}
+ 
+@@ -3565,6 +3631,9 @@ AppleCLCD::present(const uint8_t *rec)
+ 	if (elapsed > fPresentMaxTicks) {
+ 		fPresentMaxTicks = elapsed;
+ 	}
++	if (fDoubleBuf && fullDrew) {
++		fFlipPending = true;
++	}
+ 	if (drew) {
+ 		fKickPending = true;
+ 	}
