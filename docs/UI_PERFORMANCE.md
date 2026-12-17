@@ -3727,8 +3727,8 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `group_flat` programs (the vibrant-group fade) use `gl_LastFragData`
     outside `flush_before_draw()`'s program tracking, so no submit was made
     before them. `picture_read_flush()` now submits before every such draw
-    (2026-12-17: the triangle disappeared on the glass; mode 8 uncoalesced
-    keeps it gone). The sampled-texture hazard is also checked now on
+    (2026-12-17: the triangle disappeared on the glass; it stays gone with
+    the coalesced default). The sampled-texture hazard is also checked now on
     picture-reading draws (the old early return skipped it). `0656` adds
     `RLH1`/`RLU1` to the USB control channel (`tools/usb-ring.py hold`/`up`)
     so a finger can stay down mid-gesture while the slow panel capture is
@@ -3748,28 +3748,40 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     tried; the card still stayed black until SpringBoard's snapshot
     completed, and both experiments were reverted. Open.
 
-    **Open: intermittent boot GPU wedge (measured 2026-12-17).** On 2 of 7
-    diagnostic boots the CP stopped during the boot home-screen build with
-    the fence gate waiting for the same boot-time submission
-    (`uc fence gate seq 2690 waits for 2450 after 200000 us`, `fw 0x892`,
-    `int 0x1`, `rbbm 0x800005`; the latched `fsr 0x80000402` is the stale
-    bring-up fault), then refused every later submit (`-5`) and left a
-    stale/corrupted home frame on the panel. The same image and workload
-    ran normally on the other boots. No root cause yet.
+    **Open: intermittent boot GPU wedge (measured 2026-12-17).** With
+    `gpusyncwrites=1`, 3 of 14 boots (two diagnostic, one standard image with
+    the coalesced default) stopped the CP during the boot home-screen build
+    with the fence gate waiting for the same boot-time submission
+    (`uc fence gate seq 2690 waits for 2450 after 200000 us` uncoalesced;
+    `seq 1408 waits for 1168` with coalescing, the same frame at half the
+    submits; `fw 0x892`/`0x390`, `int 0x1`, `rbbm 0x800005`; the latched
+    `fsr` is the stale bring-up fault), then refused every later submit
+    (`-5`) and left a stale/corrupted home frame on the panel. With
+    `gpusyncwrites=0` four consecutive boots were clean (`fence_gate=0
+    submit_failed=0`), but 0 of 4 against 3 of 14 is still within chance.
+    A `gpusynclog=1` capture of a submit's BO table cross-referenced with a
+    temporary Mesa map-name log shows the mapped BOs held back are
+    `pipe-control`, the per-stage bindless descriptor BOs
+    (`VS/TCS/TES/GS/FS bindless`), the shader BOs (`VERT/FRAG/BVERT`) and
+    untouched heap blocks; every one is either GPU-written or marked when
+    written, so no unmarked BO was identified that way and the root cause is
+    still open (a rare CP command race is as likely as a writeback miss).
 
     **Where the frame still goes.** With the 64 KiB heaps and 256 fence
     slots the synthetic Control Center / home gesture run reads a median
-    75-77 fps (max 111), Settings scrolls stay 120 fps, and the eagl
-    profile's submits are 13-24 a frame in mode 8 or ~10-11 in mode 4.
-    Mode 4 (no program-read submit) still glitches the Control Center
-    next-song button, so the program-read submit stays. A flush now costs
-    ~96-107 us in eagl against a 71-73 us active kernel submit (most of the
-    old ~260 us userspace overhead was the submit's buffer lists, now
-    12-20 buffers), so the remaining lever is the number of submits per
-    frame: the runtime digit 0 coalesced file (`out/synth-mode0.sh`) is the
-    A/B for that. The gap is also in the GL draws (~1.5 ms) and the app/CA
-    work outside eagl's measured frame. The app-side frame cadence still
-    quantises to the 120 Hz tick: frames whose render+CA work fits in
-    8.33 ms land every tick, the rest every second tick. Heat is unchanged
-    by these changes (idle 58-65 C, thermal level 0; the GPU idle vote
-    still drops to 285 MHz on a quiet screen).
+    75-77 fps (max 111), Settings scrolls stay 120 fps. Same-boot A/B of the
+    coalesced picture-read rule (`coalesce_reads = 1`, the compiled default
+    since 2026-12-17) against the uncoalesced rule (runtime digit 8), same
+    home swipes + Control Center open/close: **coalesced 24-27 submits a
+    frame and 4.2-5.1 ms in GL calls against 39-42 submits and 7.3-10.2 ms
+    uncoalesced**; the Control Center capture was clean in both. Mode 4 (no
+    program-read submit) still glitches the Control Center next-song button,
+    so the program-read submit stays. A flush now costs ~96-107 us in eagl
+    against a 71-73 us active kernel submit (most of the old ~260 us
+    userspace overhead was the submit's buffer lists, now 12-20 buffers).
+    The gap is also in the GL draws (~1.5 ms) and the app/CA work outside
+    eagl's measured frame. The app-side frame cadence still quantises to the
+    120 Hz tick: frames whose render+CA work fits in 8.33 ms land every tick,
+    the rest every second tick. Heat is unchanged by these changes (idle
+    58-65 C, thermal level 0; the GPU idle vote still drops to 285 MHz on a
+    quiet screen).

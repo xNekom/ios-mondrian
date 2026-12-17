@@ -134,19 +134,26 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   small-heap `libOSMesa.8.dylib` at `/private/var/vm/libOSMesa.8.dylib` on
   this phone; the 16 KiB variant measured 78-84 us / 28 buffers),
   `picture_read_flush()` removes the Control Center triangle glitch, and the
-  compiled eagl default is the uncoalesced picture-read submit (runtime
-  digit 8). `0656` adds `hold`/`up` to the USB ring (`RLH1`/`RLU1`): a
-  finger held mid-gesture so the slow panel capture can be taken. Remaining:
-  the focused Settings card is black while sliding into the app switcher
-  until SpringBoard's snapshot completes (the bridge timer hides the broken
-  live portal; the completed snapshot is patched with the app PNG, and a
-  blank snapshot capture is now rejected by `bridge_image_is_blank()`),
-  Control Center/home blur scenes run a median 75-77 fps (Settings 120),
-  the number of eagl submits a frame (~13-24 in mode 8) is the next lever,
-  and an intermittent boot GPU wedge (2 of 7 diagnostic boots: CP stops at
-  the boot home-screen frame, fence gate waits ~240 submits then refuses
-  everything with -5, panel left on a stale home frame) is open and has no
-  root cause yet. See `docs/UI_PERFORMANCE.md` item 15 and
+  compiled eagl default is the coalesced picture-read submit
+  (`coalesce_reads = 1`; runtime digit 8 selects the uncoalesced A/B; same
+  boot: 24-27 submits a frame and 4.2-5.1 ms of GL calls coalesced against
+  39-42 submits and 7.3-10.2 ms). `0656` adds `hold`/`up` to the USB ring
+  (`RLH1`/`RLU1`): a finger held mid-gesture so the slow panel capture can
+  be taken. Remaining: the focused Settings card is black while sliding
+  into the app switcher until SpringBoard's snapshot completes (the bridge
+  timer hides the broken live portal; the completed snapshot is patched
+  with the app PNG, and a blank snapshot capture is now rejected by
+  `bridge_image_is_blank()`), Control Center/home blur scenes run a median
+  75-77 fps (Settings 120), and an intermittent boot GPU wedge (3 of 14
+  boots with `gpusyncwrites=1` - diagnostic and standard image - and 0 of 4
+  with `gpusyncwrites=0`, still within chance: CP stops at the boot
+  home-screen frame - fence 2450 uncoalesced, 1168 with coalescing - fence
+  gate waits ~240 submits then refuses everything with -5, panel left on a
+  stale home frame). The held mapped BOs of a submit were named
+  (pipe-control, bindless and shader BOs, untouched heap blocks), all
+  legitimately GPU-written or marked on write, so no unmarked BO was
+  identified and the cause stays open; a boot that looks glitched after
+  `ring up` should be reset. See `docs/UI_PERFORMANCE.md` item 15 and
   `docs/MONDIAN_GPU.md`.
   The App Library's lower-half streaks are the live `CABackdropLayer` blur on
   the GLES renderer, not the panel copy: at rest `fps 2` reads 0 panel changes.

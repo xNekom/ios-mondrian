@@ -356,7 +356,7 @@ profile counters so `mondrian-gl: profile`/`submits` describe the new mode alone
 
 | Digit | Name | Rule |
 | --- | --- | --- |
-| 0 | coalesced (runtime) | coalesced program-read submit (one per run of picture-reading draws) + texture-written submit + fetch flush |
+| 0 | **compiled default** | coalesced program-read submit (one per run of picture-reading draws) + texture-written submit + fetch flush |
 | 1 | experimental | no program-read submit at all (texture-written submit only, fetch flush off) |
 | 2 | narrow | like 1, and a texture counts as written only when a draw targets it (draw-time mark) |
 | 3 | none | no shim submits at all |
@@ -364,7 +364,7 @@ profile counters so `mondrian-gl: profile`/`submits` describe the new mode alone
 | 5 | narrow + fetch | like 4, written textures marked at draw time instead of bind time |
 | 6 | narrow | program-read submit + draw-time texture marks + fetch flush |
 | 7 | no fetch flush | program-read submit + texture-written submit, fetch flush off |
-| 8 | **compiled default** | uncoalesced: submit before every picture-reading draw, plus texture-written submit + fetch flush |
+| 8 | uncoalesced (runtime A/B) | submit before every picture-reading draw, plus texture-written submit + fetch flush |
 | 9 | no texture submit | no program-read submit, no texture-written submit, fetch flush only |
 
 Every mode checks the sampled-texture hazard on **all** draws, a picture-reading draw included
@@ -377,9 +377,9 @@ another app's icon tile over the Calendar and Stocks text when Control Center op
 quickly (urgent fix, measured 2026-12-17: the triangle disappeared once the flush was added).
 
 Boot args keep their old meaning (`glflushdraws=N`; `glfbflush=0` turns the fetch flush off);
-without the file the compiled default is the uncoalesced picture-read submit (the digit 8 rule:
-`program_read_submit = 1`, `coalesce_reads = 0`, texture-written submit and fetch flush on).
-The runtime digit 0 still selects the coalesced variant for the A/B.
+without the file the compiled default is the coalesced picture-read submit (the digit 0 rule:
+`program_read_submit = 1`, `coalesce_reads = 1`, texture-written submit and fetch flush on).
+The runtime digit 8 selects the old uncoalesced rule for the A/B.
 
 Measured on the widget page (40-120 frames a mode, same GL build): the original mode 0 cost
 14.7-14.9 ms a frame in GL calls with 38-39 submits (25-26 program-read, 12 texture-written, 2
@@ -404,5 +404,9 @@ coalescing: they read `gl_LastFragData` but are bound inside `group_draw_begin()
 program-read tracking, so `flush_before_draw()` never submitted before them. `picture_read_flush()`
 now submits before every such draw, and the sampled-texture check runs on picture-reading draws
 too. With that in place the compiled default went back to the uncoalesced picture-read submit
-(digit 8) because it is the conservative rule while the submit cost itself is being brought down
-(see `docs/UI_PERFORMANCE.md` item 15); the runtime digit 0 still selects the coalesced rule.
+(digit 8) while the submit cost itself was being brought down (see `docs/UI_PERFORMANCE.md`
+item 15). Once the submit was 39-44 us idle / 71-73 us active (64 KiB freedreno heaps, 64 KiB
+uploader) the same-boot A/B (home page swipes plus Control Center open/close) gave coalesced
+24-27 submits a frame and 4.2-5.1 ms of GL calls against 39-42 submits and 7.3-10.2 ms
+uncoalesced, with the Control Center capture clean in both; the compiled default is coalesced
+again (`coalesce_reads = 1`) and the runtime digit 8 is the A/B for the uncoalesced rule.
