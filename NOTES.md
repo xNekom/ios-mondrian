@@ -230,7 +230,27 @@ Current blockers, in order:
    14:02 image). On the 14:10 image the vote holds at idle: `idle vote 2
    (285 MHz) 3 frames/s`, `gpuperf 2` for a minute on the home screen with
    the live Clock, and the idle reading is 66.9-68.9 °C against 70-71 °C
-   before (level 0). `0641` reads one 26-byte touch block a tick (status 0 means
+   before (level 0). `0645` double-buffers the panel (present copies a
+   full frame into the back frame at 0xb91a0000; the tick flips SRC0 of
+   both fetch streams to it only when START is clear; partial layers such
+   as the 1125x2436 surface still write the front). `0647` extends the
+   early framebuffer alias from one 32 MiB block to two: the back frame
+   ends at 0xba334000, 3.2 MiB past a 32 MiB alias, and without the
+   extension the first present corrupted kernel memory and swaps stopped
+   after swap 1 (UI never showed; capture read the boot console). `0646`
+   switches the panel timing by the vendor DCS sequence from the live DT:
+   60 Hz (timing@0) when frames trickle at <= 24 a second and no finger is
+   down, 120 Hz (timing@2) on a finger or > 24 frames a second, 200 ms
+   minimum hold, off after three DSI errors (`mondrianfb_hz=0` disables).
+   Measured on the 14:45 kernel (diagnostic fps=1): idle Clock page
+   `present 10 flip 10 def 5 oth 5 hz 60`; swipe `present 25 flip 21 kick
+   21/4`; `timing 60 -> 120 Hz (rate 31 frames/s)` and `timing 120 -> 60 Hz
+   (rate 15 frames/s)`; capture clean (`out/dbuf-fixed.png`). Flashed
+   standard image 14:45 from `boot_a`: idle 62.3-63.0 °C level 0 with
+   `gpuperf 2` held for a minute (against 66.9-68.9 after 0644 alone and
+   about 70 before). One `runningboardd` SIGSEGV at that boot (far
+   0x145c2c000), restarted as pid 165: watch for recurrence.
+   `0641` reads one 26-byte touch block a tick (status 0 means
    nothing new, both checksums checked, 0xC0/1 sent once and acknowledged:
    `report rate 0xC0/1 (480 Hz) -> 0`), makes the proven IRQ gate the
    default (`mondriantouchpoll=1` restores polling) and exports fresh blocks

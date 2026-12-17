@@ -731,7 +731,11 @@ frame carries 10-13 submits, so `gpuperf` stayed 13 at rest on the home
 screen (measured on the 14:02 image). On the 14:10 image the vote holds at
 idle: `idle vote 2 (285 MHz) 3 frames/s`, `gpuperf 2` for a full minute on
 the home screen with the live Clock, and the idle reading is 66.9-68.9 °C
-against 70-71 °C before (level 0). The panel is also kicked only when a frame changed (`0640`): at rest on
+against 70-71 °C before (level 0). On the 14:45 image the panel also drops
+to its 60 Hz timing whenever frames trickle (`0646`: <= 24 a second and no
+finger down, back to 120 Hz on touch or fast frames), and the double
+buffer (`0645`/`0647`) removes the copy race: idle on the home screen is
+62.3-63.0 °C, level 0, with `gpuperf 2` held for a minute. The panel is also kicked only when a frame changed (`0640`): at rest on
 the Clock page `fps 10 present 10 intf +10 kick 10/0` instead of 120 kicks a
 second for an unchanged frame (`fps 0 ... intf +0 kick 0/0` on a page without
 the Clock). The CPU-clocked TDM thread (`adspsoft`) busy-waited on

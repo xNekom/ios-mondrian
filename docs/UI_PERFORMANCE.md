@@ -3631,3 +3631,27 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     the double buffer (copy a complete frame to the back buffer, flip with
     SRC0 of VIG0/VIG1 and one flush after START clears), then 60/120 Hz
     switching by kick and timing DCS.
+
+13. **Double buffer and on-demand 60/120 Hz (measured 2026-12-17, kernel
+    14:45).** `0645` copies a complete panel frame into a back frame at
+    `0xb91a0000` and flips SRC0 of both fetch streams to it in the tick,
+    only when `CTL_START` reads clear (partial layers such as the
+    1125x2436 surface still write the front directly). `0647` maps two
+    32 MiB blocks in the early framebuffer alias: with the old one-block
+    32 MiB alias the back frame ran 3.2 MiB past the end, the first
+    present corrupted kernel memory and swaps stopped after swap 1 (the
+    screen stayed on the boot frame; `mondrianfb_dbuf=0` worked). With
+    both, the diagnostic boot reads at rest on the Clock page `present 10
+    intf +10 kick 10/0 def 5 oth 5 flip 10 hz 60` and during a swipe
+    `present 25 flip 21 kick 21/4`. `0646` switches the timing with the
+    vendor DCS sequence from the live DT: 60 Hz (timing@0: 0x2f 0x02,
+    0x8b 0x00, 0xdf 0x21) when frames trickle at <= 24 a second and no
+    finger is down, 120 Hz (timing@2: 0x2f 0x00, 0x8b 0x00, 0xdf 0x20) on
+    a finger or > 24 frames a second; 200 ms minimum hold, three DSI
+    errors turn it off, `mondrianfb_hz=0` disables it. Measured switches:
+    `timing 60 -> 120 Hz (rate 31 frames/s)`, `timing 120 -> 60 Hz (rate
+    15 frames/s)`. The flashed standard image idles at 62.3-63.0 °C, level
+    0, with `gpuperf 2` held for a minute (66.9-68.9 °C before 0646, about
+    70 °C before 0644); capture `out/dbuf-fixed.png` / `out/final-dbuf.png`
+    show the UI clean. One `runningboardd` SIGSEGV was seen at that boot
+    and it restarted.
