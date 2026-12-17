@@ -297,6 +297,17 @@ the three camera rails high 100 ms, low 100 ms and high again (an inverted
 enable would show), and pulses the reset with 20 ms on each side, reading 0x10
 after each level. A bus that never moves under all that is a hardware wall.
 
+**Measured with `0637` in (2026-12-17): the remaining always-on rails do not
+move the bus either.** The live DT has `CAMERA_ULTRA_AVDD`, `CAMERA_MACRO_AVDD`
+and `CAMERA_MACRO_IOVDD` as fixed regulators under `pm8350c_bob` (phandle
+`0x30d`, cmd-db `bobc1`), and Android keeps `pm8350c_bob` at 3296000 uV,
+`pm8350c_l9` at 3.2 V and `pm8350_l2` at 3.075 V. The probe votes `bobc1` 3296
+mV, `ldoc9` 3200 mV and `ldob2` 3075 mV: all three print `-> ... mV on`
+(`bobc1 -> 3296 mV on`, `ldoc9 -> 3200 mV on`, `ldob2 -> 3075 mV on`) and the
+bus stays `0/0`; the 0x10 read still returns `id 0x0000 rc 5`. With the clock,
+MMCX, GDSC, pads, reset and every rail from the Android snapshot voted, the bus
+reading is an electrical question for the meter.
+
 ## Audio
 
 - ALSA card 0 `waipio-mtp-snd-card`; the speaker path is

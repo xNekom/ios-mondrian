@@ -224,12 +224,12 @@ Current blockers, in order:
    answers with its window fixed, `titan_top_gdsc` is on, MCLK2 runs, the MCLK
    pad is muxed and the wide sensor's rails are enabled; every CCI pair reads
    `sda 0 scl 0` idle with the vendor's own pull-up while pad 126 reads 1.
-   Several PMIC rail votes did not change it, and the address (`0x10`, id
-   `0x5664`) is the one Android probes (`docs/ANDROID_CAPTURE.md`). One
-   software vote has not been tried: `pm8350c_bob` (named as an AVDD/IOVDD
-   source in `docs/MONDIAN_REFERENCE.md`). If that still leaves the bus at 0,
-   the remaining suspect is the module I/O rail or a level shifter, which needs
-   a meter on the board.
+   `0637` votes the last software candidates from the Android snapshot,
+   `pm8350c_bob` (`bobc1`, the parent of CAMERA_ULTRA_AVDD / MACRO_AVDD /
+   MACRO_IOVDD, 3296 mV), `pm8350c_l9` (3200 mV) and `pm8350_l2` (3075 mV);
+   all three votes land and the bus still reads `0/0` (`docs/ANDROID_CAPTURE.md`).
+   The remaining suspect is the module I/O rail or a level shifter, which needs
+   a meter on the board at the camera connector.
 8. **No suspend, sensors or charging yet.** The GPU stays powered for the whole
    boot; there is no sleep driver, so Wi-Fi sleep retention cannot be tested.
    ALS, IMU, proximity and compass sit behind SLPI/SSC; the SLPI has not been
@@ -306,12 +306,13 @@ a meter, and each has a yes/no answer.
    After the LPASS SWR haptics stream lands, repeat the self-test
    (`/private/var/vm/mondrian-hapself`, then `respring`) and answer whether the
    motor moves.
-3. **Camera I/O rail**: first let the software vote `pm8350c_bob`, which has
-   never been enabled. If the CCI bus still reads `sda 0 scl 0`, probe with the
-   battery connected and the boot at the point where the driver has enabled the
-   rails (the wide module's LDOs are TLMM 2/70/97): the module's DVDD (1.1 V),
-   AVDD (2.8 V) and DOVDD (1.86 V) at the camera connector, the CCI lines
-   (TLMM 112/113) idle high or low, and whether a level shifter sits between the
+3. **Camera I/O rail**: `pm8350c_bob` (`bobc1`), `pm8350c_l9` and
+   `pm8350_l2` are now voted by `0637` and the CCI bus still reads `sda 0 scl 0`.
+   Probe with the battery connected and the boot at the point where the driver
+   has enabled the rails (the wide module's LDOs are TLMM 2/70/97): the module's
+   DVDD (1.1 V), AVDD (2.8 V) and DOVDD (1.86 V) at the camera connector, the
+   CCI lines (TLMM 112/113) idle high or low, and whether a level shifter sits
+   between the
    SoC and the module. The software side already votes the other rails and reads
    the pad levels (`docs/ANDROID_CAPTURE.md`), so a reading of these points is
    what decides the next code change.

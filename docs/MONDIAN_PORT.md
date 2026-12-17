@@ -335,7 +335,7 @@ measurement date.
 | Thermal | works | `0635` four steps 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; level 1/2/3 caps measured (2026-12-17) | `docs/MONDIAN_POWER.md` | sensor calibration; GPU-domain cooling policy |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
 | Video | blocked | `SETTINGS_CHANGE` answers, raw buffers empty; mapping/re-queue/format/sample/stride all negative | `docs/MONDIAN_VIDEO.md` | HFI `RESUME` on both ports |
-| Camera | blocked | CCI reads 0/0 under pull-up; `pm8350c_bob` never voted | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | try `pm8350c_bob`, then user meter reading |
+| Camera | blocked | CCI reads 0/0; `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and the bus stays 0/0 | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | user meter reading at the camera connector |
 | Modem / mobile data | unknown | not started; `modem` FAT not stock since 2026-12-01 | `NOTES.md`; `docs/REFERENCE_PORTS.md` | separate project; user approval to restore FAT |
 | Stability | partial | `mediaserverd` 2, `bluetoothd` 2, `driverkitd` 3 crashes per boot | `NOTES.md` | fixed by the rows above |
 | Security / DRM | limit | emulated key store, no passcode; no SEP, Touch ID, FairPlay, Apple Pay, App Store/iCloud | `docs/MONDIAN_WIRELESS.md` | declare, do not attempt |
@@ -360,7 +360,8 @@ measurement date.
 6. **F5 — energy.** PMIC GLINK battery, IOPMrootDomain idle overflow fix,
    suspend-to-idle with RPMh votes, then SLPI sensors.
 7. **F6 — video and camera.** `RESUME` on both ports and the VideoToolbox
-   bridge; `pm8350c_bob`, then the user's meter reading.
+   bridge; `pm8350c_bob` voted in `0637` (still 0/0), now the user's meter
+   reading.
 8. **F7 — modem and close-out.** MPSS/IPA/QRTR from redfin as its own project;
    combined soak, probe cleanup, final tag.
 
