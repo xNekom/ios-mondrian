@@ -250,6 +250,21 @@ Current blockers, in order:
    `gpuperf 2` held for a minute (against 66.9-68.9 after 0644 alone and
    about 70 before). One `runningboardd` SIGSEGV at that boot (far
    0x145c2c000), restarted as pid 165: watch for recurrence.
+   On glass (2026-12-17) the user then saw glitches in the blur/switcher
+   transitions and missed touches on rapid swipes with the finger lifted.
+   A/B boots: `mondrianfb_hz=0` (dbuf on) still glitched; `dbuf=0`
+   (timing on) still glitched; `dbuf=0` + `hz=0` still glitched; switching
+   `/private/var/vm/mondrian-gl-flush` to `0` at run time removed them:
+   the glitches were GL flush mode 1 (no picture-read submit / fetch
+   flush), not the display patches. The coalesced mode 0 (one submit per
+   run of picture-reading draws) logs 4 submits / 1.6-2.5 ms GL at rest
+   and up to 7 submits / 3.6 ms during swipes on the 15:17 image (was 39 /
+   14.7 ms). `0649` returns the touch thread to the 10 ms poll default
+   (the 0641 IRQ gate missed fast retouches; the gate is
+   `mondriantouchpoll=0`). `0645`/`0648` double buffer stay in the kernel
+   but `mondrianfb_dbuf=0` is the board default until proven on glass.
+   The 15:17 standard image (flushed to `boot_a`): user reports no
+   glitches, touch better but still improvable, drag not fluid yet.
    `0641` reads one 26-byte touch block a tick (status 0 means
    nothing new, both checksums checked, 0xC0/1 sent once and acknowledged:
    `report rate 0xC0/1 (480 Hz) -> 0`), makes the proven IRQ gate the

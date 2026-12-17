@@ -359,6 +359,11 @@ MONDRIAN = Board(
              # (docs/UI_PERFORMANCE.md, measured 2026-12-05). 0 keeps the UI
              # presenting; only a real display power state may blank it.
              'mondrianfb_blank=0 '
+             # Double buffer (0645/0648) is opt-in: on the 15:00 image the user
+             # still saw glitches in the blur and switcher transitions, and the
+             # touch stopped answering rapid swipe bursts; the single buffer is
+             # the stable default until the flip is proven on glass.
+             'mondrianfb_dbuf=0 '
              # The hook in SpringBoard (0x4) renders: lock screen, home screen,
              # Control Center, apps; the whole hook in backboardd or
              # runningboardd leaves the glass black, measured 2026-11-16

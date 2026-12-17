@@ -3655,3 +3655,23 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     70 °C before 0644); capture `out/dbuf-fixed.png` / `out/final-dbuf.png`
     show the UI clean. One `runningboardd` SIGSEGV was seen at that boot
     and it restarted.
+
+14. **The flush mode is the source of the swipe glitches; touch goes back to
+    polling (measured 2026-12-17).** The user saw glitches when sliding
+    between home and widgets / App Library and when moving a foreground
+    card in the switcher, and the touch missed fast retouches. A/B boots:
+    with the double buffer off and the timing switch off the glitches
+    stayed, and switching `/private/var/vm/mondrian-gl-flush` to `0` at run
+    time (no reboot) made them disappear: the glitch source was GL flush
+    mode 1 (no program-read submit / fetch flush), not the display
+    patches. Mode 0 is the compiled default again, with its picture-read
+    submit coalesced to one per run of picture-reading draws: the 15:17
+    image logs 4 submits a frame and 1.6-2.5 ms GL at rest, up to 7 submits
+    and 3.6 ms during swipes (was 39 / 14.7 ms). `0649` puts the touch
+    report thread back on the 10 ms poll default because the IRQ gate of
+    `0641` missed rapid swipes with the finger lifted between them; the
+    gate stays behind `mondriantouchpoll=0`. `0645`/`0648` double buffer
+    and `0646` timing switching stay in the kernel; the double buffer is
+    off by default (`mondrianfb_dbuf=0` in `tools/boards.py`) until it is
+    proven on the glass. On the 15:17 image the user reports no glitches,
+    touch better but improvable, and the drag still not fluid.

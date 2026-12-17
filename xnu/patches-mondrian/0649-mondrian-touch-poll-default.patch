@@ -1,0 +1,35 @@
+xnu 0649: poll the touch report block again by default
+
+0641 made the IRQ gate the default. On the 14:45 and 15:00 images the
+user reported that with many rapid swipes, releasing the finger between
+them, the touch sometimes stopped answering; the same touch thread on the
+10 ms poll default (before 0641, and 0581) did not. Put the 10 ms poll
+back as the default and keep the gate behind mondriantouchpoll=0 for the
+latency A/B. The single 26-byte checked read per tick from 0641, the
+0xC0/1 480 Hz command and the fresh/repeat/event counters stay.
+diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
+index c535b79..18a96bd 100644
+--- a/bsd/dev/mondrian_touch.c
++++ b/bsd/dev/mondrian_touch.c
+@@ -1448,14 +1448,14 @@ mondrian_touch_vsync(void)
+ }
+ static uint16_t mondrian_touch_cmd_len;
+ /*
+- * The IRQ gate is the default: the pad asserts low on contact (measured
+- * 2026-12-16: with the gate the line stayed high idle and a held finger raised
+- * the low count), so while nothing is down the thread only reads the TLMM
+- * level and does no SPI transfer at all. A poll boot-arg,
+- * `mondriantouchpoll=1`, restores reading the block every tick (the 2026-12-10
+- * default; that early conclusion is superseded, docs/MONDIAN_TOUCH.md).
++ * Poll the report block every tick again (0649): with the IRQ gate of 0641
++ * as the default the user saw the touch stop answering during bursts of
++ * rapid swipes with the finger lifted between them (2026-12-17). The gate
++ * stays behind `mondriantouchpoll=0` for the latency A/B: the pad asserts low
++ * on contact (measured 2026-12-16), but a gate that skips ticks whenever the
++ * line reads high missed quick retouches.
+  */
+-static int mondrian_touch_poll;
++static int mondrian_touch_poll = 1;
+ 
+ /*
+  * The register block at 0x10070 is the packed goodix_ic_info. The parm block

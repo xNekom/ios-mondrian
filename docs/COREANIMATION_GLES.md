@@ -356,19 +356,27 @@ profile counters so `mondrian-gl: profile`/`submits` describe the new mode alone
 
 | Digit | Name | Rule |
 | --- | --- | --- |
-| 0 | old default | program-reads-the-picture submit + texture-written submit + fetch flush |
-| 1 | **default** | texture-written submit only (no program-read submit, fetch flush off) |
+| 0 | **default** | coalesced program-read submit (one per run of picture-reading draws) + texture-written submit + fetch flush |
+| 1 | experimental | no program-read submit at all (texture-written submit only, fetch flush off) |
 | 2 | narrow | like 1, and a texture counts as written only when a draw targets it (draw-time mark) |
 | 3 | none | no shim submits at all |
 
-Boot args keep their old meaning (`glflushdraws=N`, `glfbflush=1`); without the file the compiled
-default is mode 1 (`glflushdraws=3`, `fetch_flush_on = 0`).
+Boot args keep their old meaning (`glflushdraws=N`; `glfbflush=0` turns the fetch flush off);
+without the file the compiled default is mode 0 (`glflushdraws=2`, `fetch_flush_on = 1`).
 
-Measured on the widget page (40-120 frames a mode, same build): mode 0 cost 14.7-14.9 ms a frame
-in GL calls with 38-39 submits (25-26 program-read, 12 texture-written, 2 draw-after-read); mode 1
-cost **7.1 ms** with 13 submits; mode 2 6.7-6.9 ms with 23 submits; mode 3 6.1 ms with 0-1. In
-captures mode 0 and mode 3 showed a dark band across the lower widget page while mode 1 drew the
-blurred wallpaper continuously (`out/glab-mode1.png` vs `out/glab-mode0.png`, `out/glab-mode3.png`);
-Control Center was clean and identical in modes 1 and 0 (`out/cc-mode1.png`, `out/cc-mode0.png`).
-The program-read submit and the fetch flush rely on the driver's colour-cache barrier in
-`tools/mesa/mondrian-darwin.patch` (`fd6_draw.cc`).
+Measured on the widget page (40-120 frames a mode, same GL build): the original mode 0 cost
+14.7-14.9 ms a frame in GL calls with 38-39 submits (25-26 program-read, 12 texture-written, 2
+draw-after-read); mode 1 cost 7.1 ms with 13 submits; mode 2 6.7-6.9 ms with 23 submits; mode 3
+6.1 ms with 0-1. **Mode 1 is not usable on the phone**: with it the user saw glitches during the
+blur and switcher transitions (home <-> widgets / App Library, moving a card in the switcher),
+and switching to mode 0 at run time made them disappear (2026-12-17). The driver's colour-cache
+barrier (`tools/mesa/mondrian-darwin.patch`, `fd6_draw.cc`) is therefore not a substitute for the
+submit in every case.
+
+The default mode 0 now **coalesces** the picture-reading submit: one flush at the start of a run
+of consecutive picture-reading draws instead of one before each draw (consecutive
+picture-reading draws are ordered by the hardware). Measured on the 15:17 image
+(`tools/gpu/eagl.c` log, standard image): at rest (10 fps Clock page) 4 submits a frame,
+1.6-2.5 ms in GL calls; during swipes up to 7 submits a frame and 3.6 ms in GL calls, against
+39 submits and 14.7 ms for the uncoalesced mode 0. The user reported no glitches with this build
+(2026-12-17), touch improved but still improvable and the drag not fluid yet.

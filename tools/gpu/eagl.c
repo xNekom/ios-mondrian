@@ -353,6 +353,7 @@ struct eagl {
 	GLuint fetch_programs[128];     /* the programs whose fragment shader reads the picture */
 	unsigned fetch_program_count;
 	bool program_reads_picture;     /* the program in use is one of those (flush_before_draw()) */
+	int fetch_run;                  /* previous draw read the picture (coalesced submits) */
 	unsigned plain_said;
 };
 
@@ -2001,6 +2002,7 @@ frame_end(struct eagl *e, bool finished)
 	e->upload_bytes = e->attaching = e->flushing = 0;
 	e->fetch_flush_us = e->fetch_flush_n = e->fetch_flush_max = 0;
 	bzero(e->fetch_cause, sizeof(e->fetch_cause));
+	e->fetch_run = 0;
 }
 
 #ifndef GL_BLEND
@@ -3904,13 +3906,10 @@ group_draw_end(struct eagl *e, const GLint enabled[4])
  * submission wrote. On this driver that read came back with pixels of another tile -- fragments
  * of other icons inside the blurred glass, changing while the glass moved -- until the batch was
  * ended before it: what the earlier draws wrote is then in memory, not only in the colour cache
- * the read does not see. One submit per run of such draws, which is what a frame costs here.
- *
- * Off since 2026-12-17 (the default flush mode 1): the driver's own barrier before a draw that
- * reads the picture after one that does not covers it (tools/mesa/mondrian-darwin.patch), and
- * with it off the Control Center capture out/cc-mode1.png is clean. glfbflush=1 turns it on.
+ * the read does not see. One submit per run of such draws. On by default; glfbflush=0 turns it
+ * off for the runtime experiments (mode 1 also disables it).
  */
-static int fetch_flush_on;
+static int fetch_flush_on = 1;
 static unsigned fetch_flushes_told;
 
 /*
@@ -3918,19 +3917,18 @@ static unsigned fetch_flushes_told;
  * glflushdraws=1: end the submission before every draw, which is the valve for a frame whose
  *   pieces read pixels another draw wrote and see the old ones (a black band where the lock
  *   screen's clock was, a blurred strip built of pieces of an older frame).
- * glflushdraws=2: only before a draw that samples a texture written since the last
- *   submit, or whose shader reads the picture it draws into. Measured 2026-11-21: with 0 the
- *   Control Center's module backdrop captured the frame before it -- the wallpaper where the
- *   Bluetooth pane should be, a sheared cyan block -- and the media module's next glyph was a blue
- *   blob. With 2 both are drawn correctly and the Control Center's frames stay at 12-17 ms.
- * glflushdraws=3 (the default since 2026-12-17, runtime mode 1): the texture-written rule only;
- *   the program-reads-the-picture submit is gone, covered by the driver's colour-cache barrier
- *   (tools/mesa/mondrian-darwin.patch, fd6_draw.cc). Measured in the 2026-12-17 A/B on the
- *   widget page (40-120 frames a mode): 14.7 ms a frame in GL calls and 39 submits with 2,
- *   against 7.1 ms and 13 submits with 3; Control Center, widget page and home captures clean
- *   (out/cc-mode1.png, out/glab-mode1.png). glflushdraws=2 brings the old behaviour back.
+ * glflushdraws=2 (the default, runtime mode 0): before a draw that samples a texture written
+ *   since the last submit, or at the start of a run of draws whose shader reads the picture it
+ *   draws into (consecutive picture-reading draws are ordered by the hardware and share a
+ *   submit). Measured 2026-11-21: with 0 the Control Center's module backdrop captured the frame
+ *   before it -- the wallpaper where the Bluetooth pane should be, a sheared cyan block -- and
+ *   the media module's next glyph was a blue blob.
+ * glflushdraws=3 (runtime mode 1): no program-read submit at all. Measured 2026-12-17: 7.1 ms a
+ *   frame and 13 submits against 14.7 ms and 39, but on the phone the blur and switcher
+ *   transitions glitched (user, 2026-12-17: home <-> widgets / App Library and moving a card in
+ *   the switcher); with mode 0 the same gestures were clean. Mode 1 stays as an experiment only.
  */
-static int flush_draws = 3;
+static int flush_draws = 2;
 
 /*
  * What each of those submits costs at the boundary: every glFlush below is a
@@ -3961,34 +3959,35 @@ static void
 flush_before_draw(struct eagl *e)
 {
 	if (flush_draws == 0) {
+		e->fetch_run = 0;
 		return;
 	}
 	if (flush_draws == 1) {
 		flush_for(e, 4);
 		e->written_count = 0;
 		e->fetch_flushes++;
+		e->fetch_run = 0;
 		return;
 	}
 	/*
-	 * 3 and 4 (the runtime switch /private/var/vm/mondrian-gl-flush): no
-	 * submit for a program that reads the picture; the texture-written
-	 * rule stays, and 4 narrows it to textures actually drawn into.
-	 * 2 (the default, boot-arg glflushdraws=2) is unchanged.
+	 * 2 (the default, runtime mode 0): the draw reads a texture something has been drawn into
+	 * since the last submit, or its shader reads the picture it draws into (gl_LastFragData,
+	 * EXT_shader_framebuffer_fetch). The picture-reading submit is coalesced: one per run of
+	 * consecutive picture-reading draws (the hardware orders those among themselves), because
+	 * an earlier draw that did not read the picture may not have left it in memory yet.
+	 * Runtime modes 1 and 2 (flush_draws 3 and 4) skip that submit; mode 1 glitched on the
+	 * phone during blur/switcher transitions, so 0 is the default again.
 	 */
-	/*
-	 * 2: the draw reads a texture something has been drawn into since the last submit, or its
-	 * shader reads the picture it draws into (gl_LastFragData, EXT_shader_framebuffer_fetch).
-	 * On this driver that read comes back with what was in memory before those draws:
-	 * CoreAnimation's snapshot of the screen (the strip it blurs, the group it flattens) came
-	 * out black, and the piece drawn back was a black rectangle over what it covered; a shader
-	 * that reads the picture saw pixels of another tile, or none at all.
-	 */
-	if (e->program_reads_picture && flush_draws <= 2) {
-		flush_for(e, 0);
-		e->written_count = 0;
-		e->fetch_flushes++;
+	if (e->program_reads_picture) {
+		if (flush_draws <= 2 && e->fetch_run == 0) {
+			flush_for(e, 0);
+			e->written_count = 0;
+			e->fetch_flushes++;
+		}
+		e->fetch_run = 1;
 		return;
 	}
+	e->fetch_run = 0;
 	for (unsigned i = 0; i < 8; i++) {
 		if (e->bound[i] == 0) {
 			continue;
@@ -6019,8 +6018,7 @@ install(void)
 		trace_lit = strstr(arguments, "gltrace_lit=1") != NULL;
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		fetch_offered = fetch_switch() && strstr(arguments, "glfetch=0") == NULL;
-		fetch_flush_on = strstr(arguments, "glfbflush=1") != NULL &&
-		    strstr(arguments, "glfbflush=0") == NULL;
+		fetch_flush_on = strstr(arguments, "glfbflush=0") == NULL;
 		if ((argument = strstr(arguments, "glflushdraws=")) != NULL) {
 			flush_draws = (int)strtoul(argument + 13, NULL, 10);
 		}
