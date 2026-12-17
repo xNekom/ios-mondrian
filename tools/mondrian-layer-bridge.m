@@ -915,7 +915,6 @@ bridge_get_contents(id self, SEL cmd)
 			}
 		}
 	}
-
 	/*
 	 * The commit keeps the surface the layer was given; building a picture
 	 * for it is what hid the app's surface and left the knob zero. Every
@@ -1988,6 +1987,56 @@ bridge_app_window(void)
 	return fallback;
 }
 
+/*
+ * A hierarchy draw that produced no visible content (a uniform dark frame):
+ * seen on the Settings app at resign-active, where the 12.9 KB blank PNG
+ * replaced the previous 120 KB picture and left a grey switcher card. Keep
+ * the previous PNG instead of publishing a blank one.
+ */
+static int
+bridge_image_is_blank(CGImageRef cg)
+{
+	CGColorSpaceRef rgb;
+	CGContextRef ctx;
+	uint8_t small[8 * 16 * 4];
+	int lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 };
+	int x, y, c;
+
+	if (cg == NULL) {
+		return 0;
+	}
+	rgb = CGColorSpaceCreateDeviceRGB();
+	if (rgb == NULL) {
+		return 0;
+	}
+	memset(small, 0, sizeof(small));
+	ctx = CGBitmapContextCreate(small, 8, 16, 8, 8 * 4, rgb,
+	    kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+	CGColorSpaceRelease(rgb);
+	if (ctx == NULL) {
+		return 0;
+	}
+	CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+	CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 16), cg);
+	CGContextRelease(ctx);
+	for (y = 0; y < 16; y++) {
+		for (x = 0; x < 8; x++) {
+			const uint8_t *p = small + (y * 8 + x) * 4;
+
+			for (c = 0; c < 3; c++) {
+				if (p[c] < lo[c]) {
+					lo[c] = p[c];
+				}
+				if (p[c] > hi[c]) {
+					hi[c] = p[c];
+				}
+			}
+		}
+	}
+	return (hi[0] - lo[0]) + (hi[1] - lo[1]) +
+	    (hi[2] - lo[2]) < 24;
+}
+
 static void
 bridge_app_snapshot(int report)
 {
@@ -2055,6 +2104,18 @@ bridge_app_snapshot(int report)
 		    "APPSNAP %s drew %d no image", bid, (int)drew);
 		bridge_chain_line(line);
 		return;
+	}
+	if ([image respondsToSelector:sel_registerName("CGImage")]) {
+		CGImageRef check = ((CGImageRef (*)(id, SEL))objc_msgSend)(
+		    image, sel_registerName("CGImage"));
+
+		if (check != NULL && bridge_image_is_blank(check)) {
+			snprintf(line, sizeof(line),
+			    "APPSNAP %s drew %d blank, kept previous", bid,
+			    (int)drew);
+			bridge_chain_line(line);
+			return;
+		}
 	}
 	data = UIImagePNGRepresentation(image);
 	if (data == nil) {
@@ -2433,6 +2494,9 @@ bridge_switcher_live_fix(void)
 		}
 		last_presented = 0;
 		open_ticks = 0;
+		if (was == 1) {
+			bridge_chain_line("SWLIVE presented 0");
+		}
 		if (was == -1) {
 			return;
 		}
@@ -2440,6 +2504,7 @@ bridge_switcher_live_fix(void)
 		if (last_presented != 1) {
 			last_presented = 1;
 			open_ticks = 0;
+			bridge_chain_line("SWLIVE presented 1");
 		}
 		open_ticks++;
 		/*

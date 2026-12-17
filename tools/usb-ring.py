@@ -14,6 +14,10 @@ The kernel's USB gadget (bsd/dev/mondrian_usb.c, boot-arg usb=2) answers on
   tap X Y       one synthetic touch, panel pixels (1440x3200)
   swipe X1 Y1 X2 Y2 [MS]
                 a straight synthetic swipe, sampled every 8 ms
+  hold X1 Y1 X2 Y2 [MS]
+                press and swipe like `swipe`, but keep the finger down so a
+                slow `screen` capture can be taken mid-gesture (kernel 0656)
+  up X Y        release the finger left down by `hold` at panel pixels X Y
   key N [down|up]
                 0 power, 1 volume up, 2 volume down, 3 home, 4 brightness up,
                 5 brightness down; a bare `key N` presses and releases
@@ -637,6 +641,7 @@ def main():
     parser.add_argument("command",
                         choices=("dump", "prev", "wfile", "pos", "reboot", "hardreset", "recovery", "respring", "poweroff", "mem", "tap", "swipe",
                                  "key", "screen", "bl", "dcs", "rd", "rr", "ww", "sr", "sw", "si", "sf", "smw", "sa", "sav", "keys", "bcb", "blob", "rtc",
+                                 "hold", "up",
                                  "execdeny", "gpukeep", "gpustat", "gpuperf", "temp", "tsens",
                                  "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw", "spmimap",
                                  "btuart", "wififw", "wifibhi", "wifistat",
@@ -854,6 +859,21 @@ def main():
         ms = int(args.args[4]) if len(args.args) > 4 else 300
         touch(x1, y1, x2, y2, ms)
         print(f"swipe {x1},{y1} -> {x2},{y2} in {ms} ms")
+        return 0
+    if args.command == "hold":
+        x1, y1, x2, y2 = (int(v) for v in args.args[:4])
+        ms = int(args.args[4]) if len(args.args) > 4 else 300
+        s = open_socket(2.0)
+        s.sendto(b"RLH1" + struct.pack("<5H", x1, y1, x2, y2, ms), PHONE)
+        s.close()
+        print(f"hold {x1},{y1} -> {x2},{y2} in {ms} ms")
+        return 0
+    if args.command == "up":
+        x, y = int(args.args[0]), int(args.args[1])
+        s = open_socket(2.0)
+        s.sendto(b"RLU1" + struct.pack("<2H", x, y), PHONE)
+        s.close()
+        print(f"up {x},{y}")
         return 0
     if args.command == "mkdir":
         if not args.args:
