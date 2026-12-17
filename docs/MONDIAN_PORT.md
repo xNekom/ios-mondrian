@@ -334,7 +334,7 @@ measurement date.
 | Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
 | Thermal | works | `0635` four steps 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; level 1/2/3 caps measured (2026-12-17) | `docs/MONDIAN_POWER.md` | sensor calibration; GPU-domain cooling policy |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
-| Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), release Bank 0/Bank 1, AU streaming: 128x128 HEVC decodes 1/1 and 60/60 frames (`data=24576`), 320x240 decodes 6/6 (`data=147456`, stride from IPSC) (2026-12-17); VideoToolbox bridge open | `docs/MONDIAN_VIDEO.md` | VideoToolbox bridge, 720p slots/SMMU table |
+| Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), Bank 0/Bank 1, streaming: 128x128 1/1 and 60/60 (`data=24576`), 320x240 6/6 (`data=147456`), 1280x720 3/3 (`data=1413120`, bigger slots + 512 KiB SMMU table) (2026-12-17); VideoToolbox bridge open | `docs/MONDIAN_VIDEO.md` | VideoToolbox/userspace bridge |
 | Camera | blocked | CCI reads 0/0; `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and the bus stays 0/0 | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | user meter reading at the camera connector |
 | Modem / mobile data | unknown | not started; `modem` FAT not stock since 2026-12-01 | `NOTES.md`; `docs/REFERENCE_PORTS.md` | separate project; user approval to restore FAT |
 | Stability | partial | `mediaserverd` 2, `bluetoothd` 2, `driverkitd` 3 crashes per boot | `NOTES.md` | fixed by the rows above |
@@ -698,10 +698,11 @@ raw index 0 with `data=24576` (a full NV12 frame), `Y 4f 2a 4f 2a`, and an IDR
 128x128 stream splits into 60 Annex B access units, keeps two input buffers in
 flight and decodes all 60 (`frames=60 expected=60`); one whole-file buffer
 decodes only the first frame and queueing all AUs before `RESUME` fails with
-`0x5000003`. The output stride/size now comes from the first port change: a
-320x240 6-frame stream decodes 6/6 (`data=147456`, `stride=0x1800100/0x1800080`).
-Details and the dual-SID reset trap are in `docs/MONDIAN_VIDEO.md`; userspace
-VideoToolbox wiring and 720p buffer/SMMU sizing come next.
+`0x5000003`. The output stride/size comes from the first port change: 320x240 decodes 6/6
+(`data=147456`, `stride=0x1800100/0x1800080`) and 1280x720 decodes 3/3
+(`data=1413120`, `stride=0x50002e0/0x5000170`) with 8 x 1.5 MiB DPB/RAW slots,
+8 MiB COMV per bank and a 512 KiB SMMU table. Details and the dual-SID reset
+trap are in `docs/MONDIAN_VIDEO.md`; userspace VideoToolbox wiring comes next.
 
 The ADSP authenticates and the graph plays (2026-12-04): the phone's own
 `adsp.mbn` reaches PAS1 `rc=0`, the APM answers, and `adspkeepgraph=1` starts

@@ -213,8 +213,38 @@ AUs and reports `fw_min=5`:
     MONDRIAN VENUS: pas shutdown(9) -> rc=0 transport=0 result=0
 
 The Y samples advance across frames (`47 8b d2 26`, `47 8b d2 29`,
-`49 93 d2 2b`). 128x128 and 320x240 fit the current fixed DPB (1 MiB), raw
-(256 KiB) and internal buffer slots. Larger frames (640x360 raw = 368,640
-bytes; 720p raw = 1,413,120 bytes) need bigger raw/DPB slots and therefore a
-larger SMMU page-table pool than the current 32-page (128 KiB) table, which
-uses 30 pages after the bank-1 map.
+`49 93 d2 2b`).
+
+## 720p: 1280x720 decodes 3/3 (2026-12-17)
+
+The buffer window was repacked so 720p fits without crossing the UC region:
+
+- DPB and RAW: 8 slots of 1.5 MiB each (720p QC08C DPB = 1,445,888 bytes,
+  raw NV12 = 1,413,120 bytes); COMV: 8 MiB per bank (720p x 8 = 7,373,312
+  bytes); BIN 8 MiB, NON_COMV/LINE 2 MiB, PARTIAL/PERSIST 1 MiB.
+- The layout fills `0xa7800000..0xabe00000` (70 MiB); the SMMU page-table pool
+  grows from 128 KiB to 512 KiB (128 pages), with the canary moved to
+  `0x80000` inside the aux window (SFR at `0xe0000`, PAS metadata at
+  `0xf0000`).
+- Annex B AUs are packed at 4 KiB alignment in the second half of the 2 MiB
+  bitstream window instead of a fixed 8 KiB stride, so a 22 KB 720p access
+  unit fits.
+
+Measured with the 38,821-byte 1280x720 HEVC sample (3 AUs, max AU 22,352
+bytes) and the stock firmware:
+
+    MONDRIAN VENUS: V23 bitstream 38821 bytes -> 3 AUs, packed 45056
+    MONDRIAN VENUS: V22 subcr res=0x50002d0 depth=0x80008 min=5 prof=2 lvl=4 tier=0 color=0x34021202
+    MONDRIAN VENUS: V24 picture 1280x720 dst=1280x736 stride=0x50002e0/0x5000170 raw=1413120
+    MONDRIAN VENUS: V23 capture buffers queued slots=5
+    MONDRIAN VENUS: HFI buffer type=2 index=0 size=1572864 data=1413120 flags=0x0
+    MONDRIAN VENUS: HFI raw 0 Y 4b 4c 51 51
+    MONDRIAN VENUS: HFI buffer type=2 index=2 size=1572864 data=0 flags=0x10000000
+    MONDRIAN VENUS: V23 decode wait done frames=3 expected=3 requeued=4 next_au=3 drain=1
+    MONDRIAN VENUS: V19 PASS INPUT START
+    MONDRIAN VENUS: pas shutdown(9) -> rc=0 transport=0 result=0
+
+The 720p Y samples change between frames (`4b 4c 51 51`, `51 4c 51 51`,
+`51 93 ...`), and the session closes cleanly. Larger than 720p (1080p raw =
+3,133,440 bytes per slot) would need another layout change; the present one is
+sized for the frames a VideoToolbox bridge needs first.
