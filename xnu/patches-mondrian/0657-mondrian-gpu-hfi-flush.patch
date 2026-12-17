@@ -1,0 +1,63 @@
+xnu 0657: clean the GMU HFI queue before the doorbell
+
+The HFI queue is cacheable kernel memory that the GMU reads from DRAM
+through the SMMU. mondrian_gpu_hfi_send wrote the command, did dsb and
+rang the GMU doorbell; the cache clean only happened afterwards in
+mondrian_gpu_hfi_wait's poll loop. When the GMU took the doorbell first it
+read stale queue words and never answered: boot logs show hfi perf/bw/core
+r 1 then hfi vote r 0 cnt 0, hfi oob info 0x5, hfi hold r 0, gfx pwr clk
+0x2, cp clock cntl readback 0x0 and no MondrianGPU service (3 of the last
+12 boots, also in the 18:04 and 20:49 rings). Use the manual dc civac
+helper mondrian_dcache_flush_pa for the 16 KiB HFI buffer before the
+doorbell, before the CM3 start, and before each reply poll.
+
+diff --git a/bsd/dev/mondrian_gpu.c b/bsd/dev/mondrian_gpu.c
+index 918dbe0..f8bae16 100644
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -1056,7 +1056,18 @@ mondrian_gpu_hfi_send(vm_offset_t gmu, vm_offset_t hfi, uint32_t id,
+ 		data[(write + i) & 1023] = 0xfafafafau;
+ 	}
+ 	q[11] = (write + padded) & 1023;
++	/*
++	 * The HFI queue lives in cacheable kernel memory and the GMU reads it
++	 * through the SMMU from DRAM. Cleaning only in hfi_wait, after this
++	 * doorbell, lets the GMU read stale queue words and drop the command:
++	 * noisy boots showed `hfi perf/bw/core r 1`, then `hfi vote r 0 cnt 0`,
++	 * `hfi oob info 0x5` and `hfi hold r 0`, leaving GX unclocked
++	 * (`gfx pwr clk 0x2`) and the CP start refused at
++	 * `cp clock cntl readback 0x0` with no MondrianGPU service published.
++	 * Clean the queue lines before waking the GMU.
++	 */
+ 	__builtin_arm_dsb(0xf);
++	mondrian_dcache_flush_pa(mondrian_hfi_pa, 0x4000);
+ 	mondrian_gpu_write(gmu, GMU_OFF(0x1f994u), 1u);
+ }
+ 
+@@ -1389,7 +1400,7 @@ mondrian_gpu_hfi_wait(vm_offset_t gmu, vm_offset_t hfi, uint64_t hfi_pa,
+ 	int i, r = 0;
+ 
+ 	for (i = 0; i < 100; i++) {
+-		flush_dcache64((addr64_t)hfi_pa, 0x4000, TRUE);
++		mondrian_dcache_flush_pa(hfi_pa, 0x4000);
+ 		r = mondrian_gpu_hfi_poll(hfi, seq, out, &count);
+ 		if (r != 0) {
+ 			break;
+@@ -1716,7 +1727,7 @@ mondrian_gpu_gmu_bringup(vm_offset_t gpucc, vm_offset_t gpu, vm_offset_t gmu,
+ 			v[2] = (q == 2 ? 0x2800u : 0xa00u) | q;
+ 			v[3] = 1024;
+ 		}
+-		flush_dcache64((addr64_t)hfi.pa, hfi.bytes, TRUE);
++		mondrian_dcache_flush_pa(hfi.pa, hfi.bytes);
+ 	}
+ 	mondrian_log_flush_now();
+ 
+@@ -2635,7 +2646,7 @@ mondrian_gpu_hfi_vote(vm_offset_t gmu, uint32_t on)
+ 	s = mondrian_hfi_seq++;
+ 	mondrian_gpu_hfi_send(gmu, mondrian_hfi_va, 30, vote, 3, s);
+ 	for (i = 0; i < 200; i++) {
+-		flush_dcache64((addr64_t)mondrian_hfi_pa, 0x4000, TRUE);
++		mondrian_dcache_flush_pa(mondrian_hfi_pa, 0x4000);
+ 		r = mondrian_gpu_hfi_poll(mondrian_hfi_va, s, out, &count);
+ 		if (r != 0) {
+ 			break;
