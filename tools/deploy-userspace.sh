@@ -16,13 +16,14 @@
 #                            silently falls back to Mesa GLES
 #   mondrian-ui-hook.dylib   the UI hook (the kernel's own copy needs a writable
 #                            /private/var/vm, which this unit has never had)
-#   mondrian-wallpaper.png   the stock still the hook paints behind the icons,
-#   mondrian-wallpaper-blur.png  and its blur, the App Library's card material
+#   mondrian-wallpaper.png   the stock still (only for opt-in diagnostics)
+#   mondrian-wallpaper-blur.png  its blur (only for opt-in diagnostics)
 #
-# The paint trigger (`/private/var/vm/mondrian-wallpaint`) is deliberately NOT
-# armed: iOS's own wallpaper draws on this stack, and the hook's still is a
-# diagnostic stand-in for the boards where the wallpaper renderer does not -
-# arming it overwrites the user's wallpaper (e.g. Pride) with the staged PNG.
+# The hook leaves the system wallpaper and the App Library backdrop alone by
+# default: no overlay (`mondrian-wallpaper-overlay`), wallpaper fill
+# (`mondrian-wallpaper-fill`), library substitute (`mondrian-library-substitute`)
+# or card blur (`mondrian-cardblur`) trigger is armed. Old `/private/var/vm`
+# triggers from earlier images are removed so the system default stays visible.
 #
 # The boot arguments, the kernel and the rest of the root are the image's job.
 # The caches are deliberately not touched: they are part of the product (see
@@ -81,11 +82,13 @@ $R mkdir "$ca_dir" >/dev/null 2>&1 || true
 push "$ca_dir/Info.plist" "$CA_BUNDLE/Info.plist" "plist"
 push "$ca_dir/MondrianMetal" "$CA_BUNDLE/MondrianMetal" "HakiosMetal"
 
-printf '1\n' > /tmp/mondrian-wallpaint
-# Disarm, never arm: see the header. A leftover trigger from an older image or
-# an experiment would paint the still over the user's wallpaper.
-if $R rf /private/var/vm/mondrian-wallpaint 0 1 2>/dev/null | grep -q .; then
-	$R del /private/var/vm/mondrian-wallpaint >/dev/null 2>&1 || true
-	echo "disarmed /private/var/vm/mondrian-wallpaint (the system wallpaper draws)"
-fi
+# Disarm, never arm: see the header. Leftover triggers from older images or
+# experiments would paint staged stills over the user's wallpaper.
+for t in mondrian-wallpaint mondrian-wallpaper-overlay mondrian-wallpaper-fill \
+    mondrian-library-substitute mondrian-cardblur mondrian-replica-paint; do
+	if $R rf "/private/var/vm/$t" 0 1 2>/dev/null | grep -q .; then
+		$R del "/private/var/vm/$t" >/dev/null 2>&1 || true
+		echo "disarmed /private/var/vm/$t (the system wallpaper draws)"
+	fi
+done
 echo "done: reboot or respring, then check the home screen"

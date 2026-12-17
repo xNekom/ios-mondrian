@@ -3,12 +3,10 @@
 #
 #   tools/install-mondrian-metal.sh
 #
-# Three files, and all three are needed: the provider and runtime
-# (libmondrianmetal.dylib), the Vulkan driver it opens (libvulkan_freedreno,
-# Turnip), and the wpaint trigger that lets the UI hook paint the still. Without
-# Turnip the provider answers "mondrian-metal: no device for <process>" and the
-# poster extensions abort (WallpaperKit needs Metal); with it they report
-# `device "Turnip Adreno (TM) 725"` and the wallpaper editor renders.
+# The Metal runtime and Turnip are needed for the poster extensions to report
+# `device "Turnip Adreno (TM) 725"` and for the wallpaper editor to render.
+# The hook does not paint a staged wallpaper by default: the system wallpaper
+# stays visible. Leftover wallpaper-override triggers are removed here.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -39,7 +37,8 @@ PY
 
 push /private/var/vm/libmondrianmetal.dylib out/m2v/out/libmondrianmetal.dylib "mondrian-metal: loaded"
 push /private/var/vm/libvulkan_freedreno.dylib out/mesa-turnip/stage/libvulkan_freedreno.dylib "Turnip"
-push /private/var/vm/mondrian-wallpaper.png out/wallpaper.png "IHDR"
-printf '1\n' > /tmp/mondrian-wallpaint
-$R wfile /private/var/vm/mondrian-wallpaint /tmp/mondrian-wallpaint >/dev/null
+for t in mondrian-wallpaint mondrian-wallpaper-overlay mondrian-wallpaper-fill \
+    mondrian-library-substitute mondrian-cardblur mondrian-replica-paint; do
+	$R del "/private/var/vm/$t" >/dev/null 2>&1 || true
+done
 echo "done: reboot or respring; the poster needs the Metal injection (mondrian_ui_hook bit 0x8)"

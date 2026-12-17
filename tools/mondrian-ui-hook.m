@@ -7011,13 +7011,14 @@ mondrian_library_cards(id view, unsigned depth, unsigned *painted)
 			 * opened.
 			 */
 			CALayer *card = [CALayer layer];
-			CGImageRef blur = mondrian_wallpaper_blur_image();
+			CGImageRef blur = mondrian_file_on("/private/var/vm/mondrian-cardblur") ?
+			    mondrian_wallpaper_blur_image() : NULL;
 
 			[card setCornerRadius:side * 0.16];
 			[card setMasksToBounds:YES];
 			if (blur != NULL) {
-				/* The icon bitmap is transparent between its four tiles,
-				 * so the wallpaper's own blur reads through the card. */
+				/* Opt-in debug blur (mondrian-cardblur); default is the
+				 * plain card material below, not a staged wallpaper. */
 				[card setContents:(id)blur];
 				[card setContentsGravity:(NSString *)@"resize"];
 			} else if (mondrian_fix_on("/private/var/vm/mondrian-cardmaterial")) {
@@ -9642,7 +9643,7 @@ mondrian_wallpaint(void)
 	id app, windows, home = nil;
 	unsigned count, i;
 
-	if (!mondrian_file_on("/private/var/vm/mondrian-wallpaint")) {
+	if (!mondrian_file_on("/private/var/vm/mondrian-wallpaper-overlay")) {
 		if (mondrian_wall_layer != nil) {
 			((void (*)(id, SEL))objc_msgSend)(mondrian_wall_layer,
 			    sel_registerName("removeFromSuperlayer"));
@@ -10692,8 +10693,9 @@ mondrian_relabel_arm(void)
  * Library's material samples that window, so it gets the same picture rather than a
  * substitute laid on top of the library.
  *
- * Armed by /private/var/vm/mondrian-wallpaper; `0` stops the refresh, so the A/B is a
- * write and needs no build.
+ * Off by default: iOS's own wallpaper draws on this port and must not be
+ * replaced by the staged still. A diagnostic boot can opt in with
+ * /private/var/vm/mondrian-wallpaper-fill.
  */
 static CGImageRef mondrian_wallpaper;
 
@@ -10860,7 +10862,7 @@ mondrian_wallpaper_step(void)
 	id app, windows;
 	unsigned count, i;
 
-	if (!mondrian_fix_on("/private/var/vm/mondrian-nowallpaper") || now - pasted < 2.0 ||
+	if (!mondrian_file_on("/private/var/vm/mondrian-wallpaper-fill") || now - pasted < 2.0 ||
 	    mondrian_wallpaper_image() == NULL || app_cls == Nil ||
 	    (method = class_getClassMethod(app_cls, sel_registerName("sharedApplication"))) == NULL) {
 		return;
@@ -11332,7 +11334,7 @@ mondrian_lockscreen_clock_step(id app)
  * library's own folder view, under its cards. It is the same gradient the wallpaper
  * carries, dimmed, because that is what the library's material does to it.
  *
- * Armed by /private/var/vm/mondrian-library; `0` takes the layer away again.
+ * Only used for the opt-in /private/var/vm/mondrian-library-substitute debug marker.
  */
 static CGImageRef mondrian_library_picture;
 
@@ -11447,13 +11449,11 @@ mondrian_library_step(void)
 	unsigned count, i;
 	int on = mondrian_fix_on("/private/var/vm/mondrian-nolibrary");
 	/*
-	 * The library's live CABackdropLayer renders horizontal streaks over its
-	 * lower half on this port's GLES renderer (measured 2026-12-16: the live
-	 * backdrop showed the streaks; the substitute layer rendered clean). Paint
-	 * the substitute by default; a file containing `0` restores the live
-	 * backdrop for an A/B.
+	 * Leave the system's own App Library backdrop alone by default: a staged
+	 * still layered under the library is a substitute for the user's wallpaper.
+	 * The debug substitute is opt-in through /private/var/vm/mondrian-library-substitute.
 	 */
-	int substitute = mondrian_fix_on("/private/var/vm/mondrian-library-substitute");
+	int substitute = mondrian_file_on("/private/var/vm/mondrian-library-substitute");
 
 	if (!substitute) {
 		static unsigned said;
