@@ -1,0 +1,35 @@
+xnu 0637: vote the camera module's pm8350c_bob and always-on rails
+
+The live device tree makes CAMERA_ULTRA_AVDD, CAMERA_MACRO_AVDD and
+CAMERA_MACRO_IOVDD fixed regulators under pm8350c_bob (vin-supply phandle
+0x30d), and the Android regulator snapshot keeps pm8350c_bob enabled at
+3296000 uV, pm8350c_l9 at 3.2 V and pm8350_l2 at 3.075 V. The probe had
+voted ldoc12, ldoc2, smpc1 and smpb10 but never these three, which is the
+remaining software hypothesis for the CCI bus reading 0/0. Vote bobc1,
+ldoc9 and ldob2 through the cmd-db after the earlier rails and log the bus
+idle level after each.
+diff --git a/bsd/dev/mondrian_audio_probe.c b/bsd/dev/mondrian_audio_probe.c
+--- a/bsd/dev/mondrian_audio_probe.c
++++ b/bsd/dev/mondrian_audio_probe.c
+@@ -2787,6 +2787,21 @@
+ 		if (cam_vrm_vote("smpb10", 1800) == 0) {
+ 			cam_bus_idle_log("smpb10 on");
+ 		}
++		/*
++		 * The camera module's fixed AVDD/IOVDD regulators are children
++		 * of pm8350c_bob (live DT vin-supply phandle 0x30d); Android
++		 * keeps it on at 3296000 uV. pm8350c_l9 (3.2 V) and pm8350_l2
++		 * (3.075 V) are also on in the Android regulator snapshot.
++		 */
++		if (cam_vrm_vote("bobc1", 3296) == 0) {
++			cam_bus_idle_log("bobc1 on");
++		}
++		if (cam_vrm_vote("ldoc9", 3200) == 0) {
++			cam_bus_idle_log("ldoc9 on");
++		}
++		if (cam_vrm_vote("ldob2", 3075) == 0) {
++			cam_bus_idle_log("ldob2 on");
++		}
+ 		cam_drive(vdig, 1);
+ 		cam_drive(vana, 1);
+ 		cam_drive(c1, 1);
