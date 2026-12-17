@@ -75,6 +75,14 @@ static int mondrian_file_on(const char *path);
 static CGImageRef mondrian_wallpaper_image(void);
 static void mondrian_touch(const char *path);
 static void *mondrian_surface_owner(void *unused);
+static id (*mondrian_pui_init_orig)(id, SEL, unsigned long, long, float);
+static void (*mondrian_pui_layout_orig)(id, SEL);
+static void (*mondrian_pui_visible_orig)(id, SEL, BOOL);
+static volatile int mondrian_pui_swizzled;
+static volatile int mondrian_pui_layout_swizzled;
+static volatile int mondrian_pui_visible_swizzled;
+static volatile int mondrian_pui_draw_swizzled;
+static unsigned mondrian_pui_init_count;
 
 /*
  * The bootstrap namespace lives in libSystem and the SDK ships no servers/
@@ -6180,6 +6188,8 @@ static unsigned mondrian_icon_view_count;
 static unsigned mondrian_live_count;
 static volatile unsigned mondrian_icon_late_done;
 static volatile unsigned mondrian_icon_dump_done;
+static void mondrian_icon_view_update(id view, id icon, unsigned *loaded,
+    int create);
 
 static void
 mondrian_set_icon(id self, SEL selector, id icon)
@@ -6189,6 +6199,15 @@ mondrian_set_icon(id self, SEL selector, id icon)
 	if (original_set_icon != NULL) {
 		original_set_icon(self, selector, icon);
 	}
+	/*
+	 * SpringBoard recycles SBIconView objects: a view painted for one icon
+	 * is later handed another icon with this same call and its tagged
+	 * subview would keep the old picture (measured 2026-12-17: Health and
+	 * Settings, Clock and Podcasts, Maps and News traded artwork after a
+	 * layout rebuild). Repaint or clear our own subview whenever the model
+	 * changes. A nil icon clears it; the view is about to be reused.
+	 */
+	mondrian_icon_view_update(self, icon, NULL, 1);
 	/*
 	 * Only the calls that carry an icon say anything: SpringBoard clears
 	 * its recycled views with `setIcon:nil` (measured, ring212: the first
@@ -6531,7 +6550,7 @@ mondrian_icon_force_artwork(void)
 	id *views = mondrian_live_views;
 	id *objects = mondrian_live_objects;
 	unsigned count = mondrian_live_count;
-	unsigned i, f;
+	unsigned i;
 	unsigned loaded = 0;
 	char line[240];
 
@@ -6541,107 +6560,7 @@ mondrian_icon_force_artwork(void)
 	}
 
 	for (i = 0; i < count; i++) {
-		id view = views[i];
-		id icon = objects[i];
-		id image_view;
-		NSString *path = mondrian_icon_bundle_path(icon);
-		const char *label = mondrian_icon_label(icon);
-		CGRect bounds;
-
-		if (path == nil) {
-			snprintf(line, sizeof(line),
-			    "MONDRIAN UI: icon %s no artwork path\n", label);
-			say(line);
-			continue;
-		}
-		/*
-		 * Always an image view of our own, never one of SpringBoard's.
-		 * Writing theirs makes SpringBoard rebuild the icon at the
-		 * model's image info, and that request is 84 pt against a pool
-		 * whose maximum slot is 80 pt: `requested slot length (64512)
-		 * larger than maximum slotLength (57600)` is an uncaught
-		 * exception, so SpringBoard dies and restarts (measured,
-		 * ring227: 52 assertions and 24 restarts, after the second
-		 * pass repainted its views). Our own UIImageView has a layer
-		 * of its own -- the compositor draws it and no icon image is
-		 * ever requested -- and it is placed at the icon view's bounds
-		 * and above its siblings.
-		 */
-		bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view,
-		    sel_registerName("bounds"));
-		/*
-		 * The icon view is the icon plus its label (60x74 on the home
-		 * screen); the artwork is square and sits at the top, so a
-		 * square of the view's width is the right frame -- stretching a
-		 * 60x60 PNG over 60x74 would show a squashed icon.
-		 */
-		bounds.size.height = bounds.size.width;
-		image_view = mondrian_icon_own_view(view);
-		if (image_view == NULL) {
-			Class ui_image_view = objc_getClass("UIImageView");
-
-			if (ui_image_view == Nil) {
-				continue;
-			}
-			image_view = ((id (*)(id, SEL))objc_msgSend)(
-			    (id)ui_image_view, sel_registerName("alloc"));
-			image_view = ((id (*)(id, SEL, CGRect))objc_msgSend)(
-			    image_view, sel_registerName("initWithFrame:"), bounds);
-			((void (*)(id, SEL, long))objc_msgSend)(image_view,
-			    sel_registerName("setTag:"), (long)MONDRIAN_ICON_TAG);
-			/*
-			 * An app-icon PNG is a full square; SpringBoard masks it
-			 * with a continuous-corner shape. The radius is the same
-			 * silhouette to the eye, and the compositor pays nothing
-			 * for it on this port.
-			 */
-			{
-				id layer = mondrian_send(image_view, "layer");
-
-				if (layer != NULL) {
-					((void (*)(id, SEL, double))objc_msgSend)(
-					    layer, sel_registerName("setCornerRadius:"),
-					    (double)bounds.size.width * 0.2237);
-					((void (*)(id, SEL, BOOL))objc_msgSend)(
-					    image_view, sel_registerName("setClipsToBounds:"),
-					    YES);
-				}
-			}
-			((void (*)(id, SEL, id))objc_msgSend)(view,
-			    sel_registerName("addSubview:"), image_view);
-			snprintf(line, sizeof(line),
-			    "MONDRIAN UI: icon %s own view %.0fx%.0f\n", label,
-			    bounds.size.width, bounds.size.height);
-			say(line);
-		}
-		for (f = 0; f < sizeof(mondrian_icon_files) /
-		    sizeof(mondrian_icon_files[0]); f++) {
-			char file[512];
-			id image;
-			Class ui_image = objc_getClass("UIImage");
-
-			snprintf(file, sizeof(file), "%s/%s",
-			    [path UTF8String], mondrian_icon_files[f]);
-			if (access(file, R_OK) != 0) {
-				continue;
-			}
-			image = ui_image != Nil
-			    ? ((id (*)(id, SEL, id))objc_msgSend)((id)ui_image,
-			        sel_registerName("imageWithContentsOfFile:"),
-			        [NSString stringWithUTF8String:file]) : nil;
-			if (image == NULL) {
-				continue;
-			}
-			((void (*)(id, SEL, id))objc_msgSend)(image_view,
-			    sel_registerName("setImage:"), image);
-			loaded++;
-			snprintf(line, sizeof(line),
-			    "MONDRIAN UI: icon %s <- %s\n", label,
-			    mondrian_icon_files[f]);
-			say(line);
-			mondrian_icon_check_one(image_view, label);
-			break;
-		}
+		mondrian_icon_view_update(views[i], objects[i], &loaded, 1);
 	}
 	snprintf(line, sizeof(line), "MONDRIAN UI: icons loaded from the bundle %u\n",
 	    loaded);
@@ -6758,6 +6677,196 @@ mondrian_icon_file_image(NSString *path)
 		}
 	}
 	return nil;
+}
+
+static char mondrian_icon_artwork_key;
+
+/*
+ * Put (or refresh) the bundle artwork on one SBIconView. Always an image view
+ * of our own, never one of SpringBoard's: writing theirs makes SpringBoard
+ * rebuild the icon at the model's image info, and that request is 84 pt against
+ * a pool whose maximum slot is 80 pt (`requested slot length (64512) larger
+ * than maximum slotLength (57600)` is an uncaught exception, so SpringBoard
+ * dies and restarts; measured ring227, 52 assertions and 24 restarts after the
+ * second pass repainted its views). Our own UIImageView has a layer of its
+ * own -- the compositor draws it and no icon image is ever requested.
+ *
+ * The view's model changes as SpringBoard recycles SBIconViews, and the tagged
+ * subview follows the view object: repaint it when the icon pointer differs
+ * (measured 2026-12-17, after a layout rebuild Calendar showed Maps, Clock
+ * showed Podcasts, News showed Clock, Settings showed Health and Health showed
+ * Settings). The icon is kept as an associated object of the image view so
+ * the comparison is identity, not a stale label. A model without a readable
+ * bundle icon clears the image instead of leaving the previous app's icon
+ * behind.
+ */
+static void
+mondrian_icon_view_update(id view, id icon, unsigned *loaded, int create)
+{
+	id own;
+	NSString *path;
+	const char *label;
+	CGRect bounds, current;
+	unsigned f;
+	char line[240];
+
+	if (view == nil) {
+		return;
+	}
+	own = mondrian_icon_own_view(view);
+	if (icon == nil) {
+		if (own != NULL) {
+			((void (*)(id, SEL, id))objc_msgSend)(own,
+			    sel_registerName("setImage:"), nil);
+			objc_setAssociatedObject(own, &mondrian_icon_artwork_key,
+			    nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		}
+		return;
+	}
+	if (own != NULL &&
+	    objc_getAssociatedObject(own, &mondrian_icon_artwork_key) == icon) {
+		/*
+		 * Same model, already painted. Still follow the view's bounds:
+		 * an early setIcon: pass can precede layout.
+		 */
+		bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("bounds"));
+		bounds.size.height = bounds.size.width;
+		current = ((CGRect (*)(id, SEL))objc_msgSend)(own,
+		    sel_registerName("frame"));
+		if (bounds.size.width > 0.0 &&
+		    (current.size.width != bounds.size.width ||
+		    current.size.height != bounds.size.height)) {
+			((void (*)(id, SEL, CGRect))objc_msgSend)(own,
+			    sel_registerName("setFrame:"), bounds);
+		}
+		return;
+	}
+	label = mondrian_icon_label(icon);
+	path = mondrian_icon_bundle_path(icon);
+	if (path == nil) {
+		if (own != NULL) {
+			((void (*)(id, SEL, id))objc_msgSend)(own,
+			    sel_registerName("setImage:"), nil);
+			objc_setAssociatedObject(own, &mondrian_icon_artwork_key,
+			    nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		}
+		snprintf(line, sizeof(line),
+		    "MONDRIAN UI: icon %s no artwork path\n", label);
+		say(line);
+		return;
+	}
+	if (own == NULL && !create) {
+		return;
+	}
+	{
+		Class ui_image = objc_getClass("UIImage");
+		id image = nil;
+		unsigned found = 0;
+
+		for (f = 0; ui_image != Nil &&
+		    f < sizeof(mondrian_icon_files) /
+		    sizeof(mondrian_icon_files[0]); f++) {
+			char file[512];
+
+			snprintf(file, sizeof(file), "%s/%s",
+			    [path UTF8String], mondrian_icon_files[f]);
+			if (access(file, R_OK) != 0) {
+				continue;
+			}
+			image = ((id (*)(id, SEL, id))objc_msgSend)(
+			    (id)ui_image,
+			    sel_registerName("imageWithContentsOfFile:"),
+			    [NSString stringWithUTF8String:file]);
+			if (image != NULL) {
+				found = f + 1;
+				break;
+			}
+		}
+		if (found == 0) {
+			if (own != NULL) {
+				((void (*)(id, SEL, id))objc_msgSend)(own,
+				    sel_registerName("setImage:"), nil);
+				objc_setAssociatedObject(own,
+				    &mondrian_icon_artwork_key, nil,
+				    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+			}
+			snprintf(line, sizeof(line),
+			    "MONDRIAN UI: icon %s no bundle image in %s\n",
+			    label, [path UTF8String]);
+			say(line);
+			return;
+		}
+		bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("bounds"));
+		/*
+		 * The icon view is the icon plus its label (60x74 on the home
+		 * screen); the artwork is square and sits at the top, so a
+		 * square of the view's width is the right frame -- stretching
+		 * a 60x60 PNG over 60x74 would show a squashed icon.
+		 */
+		bounds.size.height = bounds.size.width;
+		if (own == NULL) {
+			Class ui_image_view = objc_getClass("UIImageView");
+
+			if (ui_image_view == Nil) {
+				return;
+			}
+			own = ((id (*)(id, SEL))objc_msgSend)(
+			    (id)ui_image_view, sel_registerName("alloc"));
+			own = ((id (*)(id, SEL, CGRect))objc_msgSend)(own,
+			    sel_registerName("initWithFrame:"), bounds);
+			((void (*)(id, SEL, long))objc_msgSend)(own,
+			    sel_registerName("setTag:"), (long)MONDRIAN_ICON_TAG);
+			/*
+			 * An app-icon PNG is a full square; SpringBoard masks
+			 * it with a continuous-corner shape. The radius is the
+			 * same silhouette to the eye, and the compositor pays
+			 * nothing for it on this port.
+			 */
+			{
+				id layer = mondrian_send(own, "layer");
+
+				if (layer != NULL) {
+					((void (*)(id, SEL, double))objc_msgSend)(
+					    layer,
+					    sel_registerName("setCornerRadius:"),
+					    (double)bounds.size.width * 0.2237);
+					((void (*)(id, SEL, BOOL))objc_msgSend)(
+					    own,
+					    sel_registerName("setClipsToBounds:"),
+					    YES);
+				}
+			}
+			((void (*)(id, SEL, id))objc_msgSend)(view,
+			    sel_registerName("addSubview:"), own);
+			snprintf(line, sizeof(line),
+			    "MONDRIAN UI: icon %s own view %.0fx%.0f\n",
+			    label, bounds.size.width, bounds.size.height);
+			say(line);
+		} else {
+			current = ((CGRect (*)(id, SEL))objc_msgSend)(own,
+			    sel_registerName("frame"));
+			if (bounds.size.width > 0.0 &&
+			    (current.size.width != bounds.size.width ||
+			    current.size.height != bounds.size.height)) {
+				((void (*)(id, SEL, CGRect))objc_msgSend)(own,
+				    sel_registerName("setFrame:"), bounds);
+			}
+		}
+		((void (*)(id, SEL, id))objc_msgSend)(own,
+		    sel_registerName("setImage:"), image);
+		objc_setAssociatedObject(own, &mondrian_icon_artwork_key, icon,
+		    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		if (loaded != NULL) {
+			(*loaded)++;
+		}
+		snprintf(line, sizeof(line),
+		    "MONDRIAN UI: icon %s <- %s (%s)\n", label,
+		    mondrian_icon_files[found - 1], [path UTF8String]);
+		say(line);
+		mondrian_icon_check_one(own, label);
+	}
 }
 
 /* What a category icon might answer with its children; the first that returns a
@@ -9834,6 +9943,132 @@ mondrian_tree_walk(id view, unsigned depth, unsigned *printed)
 	return hits;
 }
 
+/*
+ * Temporary boot diagnostic: with /private/var/vm/mondrian-boottree present,
+ * dump every window's view and layer tree for the first 24 s so a layer can be
+ * matched to a pixel seen on the glass during boot.
+ */
+static void
+mondrian_bt_layer(id layer, unsigned depth, unsigned *printed)
+{
+	id kids, contents;
+	unsigned n, i;
+	CGRect frame, bounds;
+	CGPoint pos;
+	BOOL hid;
+	float opacity;
+	const char *cl, *cc;
+	char line[256];
+
+	if (layer == nil || depth > 9 || *printed >= 220) {
+		return;
+	}
+	frame = ((CGRect (*)(id, SEL))objc_msgSend)(layer, sel_registerName("frame"));
+	bounds = ((CGRect (*)(id, SEL))objc_msgSend)(layer, sel_registerName("bounds"));
+	pos = ((CGPoint (*)(id, SEL))objc_msgSend)(layer, sel_registerName("position"));
+	hid = ((BOOL (*)(id, SEL))objc_msgSend)(layer, sel_registerName("isHidden"));
+	opacity = ((float (*)(id, SEL))objc_msgSend)(layer, sel_registerName("opacity"));
+	contents = mondrian_send(layer, "contents");
+	cl = object_getClassName(layer);
+	cc = contents != nil ? object_getClassName(contents) : "nil";
+	(*printed)++;
+	snprintf(line, sizeof(line),
+	    "MONDRIAN BT: L%u %s f=%.1f,%.1f %.1fx%.1f b=%.1fx%.1f p=%.1f,%.1f hid=%d op=%.2f cont=%s\n",
+	    depth, cl != NULL ? cl : "?", (double)frame.origin.x,
+	    (double)frame.origin.y, (double)frame.size.width, (double)frame.size.height,
+	    (double)bounds.size.width, (double)bounds.size.height, (double)pos.x,
+	    (double)pos.y, (int)hid, (double)opacity, cc);
+	say(line);
+	kids = mondrian_send(layer, "sublayers");
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n && i < 16; i++) {
+		mondrian_bt_layer([(NSArray *)kids objectAtIndex:i], depth + 1, printed);
+	}
+}
+
+static void
+mondrian_bt_view(id view, unsigned depth, unsigned *printed)
+{
+	id kids, layer;
+	unsigned n, i;
+	CGRect frame;
+	BOOL hid;
+	const char *cl, *lc;
+	char line[220];
+
+	if (view == nil || depth > 8 || *printed >= 120) {
+		return;
+	}
+	frame = ((CGRect (*)(id, SEL))objc_msgSend)(view, sel_registerName("frame"));
+	hid = ((BOOL (*)(id, SEL))objc_msgSend)(view, sel_registerName("isHidden"));
+	layer = mondrian_send(view, "layer");
+	cl = object_getClassName(view);
+	lc = layer != nil ? object_getClassName(layer) : "-";
+	(*printed)++;
+	snprintf(line, sizeof(line),
+	    "MONDRIAN BT: V%u %s f=%.1f,%.1f %.1fx%.1f hid=%d layer=%s\n",
+	    depth, cl != NULL ? cl : "?", (double)frame.origin.x,
+	    (double)frame.origin.y, (double)frame.size.width, (double)frame.size.height,
+	    (int)hid, lc != NULL ? lc : "?");
+	say(line);
+	kids = mondrian_send(view, "subviews");
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n && i < 20; i++) {
+		mondrian_bt_view([(NSArray *)kids objectAtIndex:i], depth + 1, printed);
+	}
+}
+
+static void
+mondrian_boottree_step(void)
+{
+	static double last;
+	static unsigned dumps;
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	Class app_cls = objc_getClass("UIApplication");
+	Method method;
+	id app, windows;
+	unsigned count, i;
+
+	if (dumps >= 16 || !mondrian_file_on("/private/var/vm/mondrian-boottree")) {
+		return;
+	}
+	if (now - last < 1.5) {
+		return;
+	}
+	last = now;
+	dumps++;
+	if (app_cls == Nil ||
+	    (method = class_getClassMethod(app_cls, sel_registerName("sharedApplication"))) == NULL) {
+		return;
+	}
+	app = ((id (*)(id, SEL))method_getImplementation(method))((id)app_cls,
+	    sel_registerName("sharedApplication"));
+	if (app == nil) {
+		return;
+	}
+	windows = mondrian_send(app, "windows");
+	count = windows != nil ? (unsigned)[(NSArray *)windows count] : 0;
+	say("MONDRIAN BT: ==== dump\n");
+	for (i = 0; i < count && i < 16; i++) {
+		id window = [(NSArray *)windows objectAtIndex:i];
+		const char *name = object_getClassName(window);
+		CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
+		BOOL hid = ((BOOL (*)(id, SEL))objc_msgSend)(window, sel_registerName("isHidden"));
+		CGFloat level = ((CGFloat (*)(id, SEL))objc_msgSend)(window, sel_registerName("windowLevel"));
+		unsigned lp = 0, vp = 0;
+		char line[200];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN BT: win %u %s f=%.1f,%.1f %.1fx%.1f hid=%d lvl=%.0f\n",
+		    i, name != NULL ? name : "?", (double)frame.origin.x,
+		    (double)frame.origin.y, (double)frame.size.width,
+		    (double)frame.size.height, (int)hid, (double)level);
+		say(line);
+		mondrian_bt_layer(mondrian_send(window, "layer"), 0, &lp);
+		mondrian_bt_view(window, 0, &vp);
+	}
+}
+
 static void
 mondrian_tree_probe(void)
 {
@@ -10395,9 +10630,19 @@ mondrian_hide_step(void)
 	int wall = mondrian_file_on("/private/var/vm/mondrian-hide-wall");
 	int replica = mondrian_file_on("/private/var/vm/mondrian-hide-replica");
 	unsigned walls = 0, replicas = 0;
+	static int applied_wall;
 
 	if (app_cls == Nil || (method = class_getClassMethod(app_cls,
 	    sel_registerName("sharedApplication"))) == NULL) {
+		return;
+	}
+	/*
+	 * With both debug markers off there is nothing to hide: do not walk
+	 * the window list and message every wallpaper window on every tick.
+	 * Once a marker was applied, keep walking so releasing it restores
+	 * the window.
+	 */
+	if (!wall && !replica && applied_wall == 0) {
 		return;
 	}
 	app = ((id (*)(id, SEL))method_getImplementation(method))((id)app_cls,
@@ -10411,15 +10656,19 @@ mondrian_hide_step(void)
 		if (name == NULL) {
 			continue;
 		}
-		if (strstr(name, "Wallpaper") != NULL && [window respondsToSelector:sel_registerName("setHidden:")]) {
+		if (wall != applied_wall && strstr(name, "Wallpaper") != NULL &&
+		    [window respondsToSelector:sel_registerName("setHidden:")]) {
 			((void (*)(id, SEL, BOOL))objc_msgSend)(window, sel_registerName("setHidden:"),
 			    wall ? YES : NO);
+		}
+		if (strstr(name, "Wallpaper") != NULL) {
 			walls++;
 		}
 		if (replica || (!replica && said[1] != 0)) {
 			replicas += mondrian_hide_walk(window, 0, "SnapshotReplica", replica ? YES : NO);
 		}
 	}
+	applied_wall = wall;
 	if ((wall && !said[0]) || (replica && !said[1]) || (!wall && !replica && (said[0] || said[1]))) {
 		char line[192];
 
@@ -11443,6 +11692,7 @@ static void
 mondrian_library_step(void)
 {
 	static unsigned painted;
+	static unsigned pass_tick;
 	Class app_cls = objc_getClass("UIApplication");
 	Method method;
 	id app, windows;
@@ -11455,6 +11705,16 @@ mondrian_library_step(void)
 	 */
 	int substitute = mondrian_file_on("/private/var/vm/mondrian-library-substitute");
 
+	/*
+	 * The card walk visits every subview of the home window; doing that on
+	 * every two-second tick is main-thread work while the switcher or an
+	 * app transition animates. Every fifth tick (ten seconds) delayed the
+	 * first card paint after the App Library opened by up to that long,
+	 * which reads as lag, so the walk runs on every tick again; already
+	 * painted cards skip their artwork through the mondrianCardArt guard
+	 * in mondrian_library_cards.
+	 */
+	(void)pass_tick;
 	if (!substitute) {
 		static unsigned said;
 
@@ -12152,6 +12412,7 @@ mondrian_lock_step(void *context)
 		mondrian_replica_paint_step();
 		mondrian_lockscreen_clock_step(app);
 		mondrian_lock_state_step(app);
+		mondrian_boottree_step();
 		mondrian_library_step();
 		mondrian_layer_report();
 		mondrian_relabel_arm();
@@ -13817,6 +14078,266 @@ mondrian_cc_gesture_thread(void *unused)
 		mondrian_cc_gestures_pass();
 	}
 	return NULL;
+}
+
+/*
+ * The boot screen's progress bar. PUIProgressWindow stores options bit 0 in
+ * `_showsProgressBar`; `_layoutScreen` builds the progress layer only when it
+ * is set and adds the Apple logo layer separately. Clear bit 0 so the bar is
+ * never created, whichever process hosts ProgressUI, and make
+ * `_drawProgressLayerInContext:` a no-op in case another path still draws the
+ * layer. The Apple logo layer stays.
+ *
+ * Measured 2026-12-17 with the injector's hooks in backboardd: both
+ * PUIProgressWindow instances there already get options 0, their root has only
+ * the 194x237 logo sublayer, and the visible boot logo still appears while a
+ * small sliver is sampled on the black screen earlier. SpringBoard also loads
+ * ProgressUI and its own instance was never instrumented. Log every instance,
+ * layout and visibility call here, and hide PUI only when the test marker
+ * `/private/var/vm/mondrian-hide-pui` exists, so the next boot tells whether
+ * the logo or the sliver belongs to this process.
+ */
+static void *
+mondrian_pui_ivar(id obj, const char *name)
+{
+	Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+
+	return iv != NULL ? (char *)obj + ivar_getOffset(iv) : NULL;
+}
+
+static void
+mondrian_pui_dump_layer(id layer, unsigned depth, unsigned *lines)
+{
+	id kids;
+	unsigned n, i;
+	CGRect frame;
+	id contents;
+
+	if (layer == nil || depth > 3 || *lines >= 24) {
+		return;
+	}
+	(*lines)++;
+	kids = mondrian_send(layer, "sublayers");
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	frame = ((CGRect (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("frame"));
+	contents = mondrian_send(layer, "contents");
+	{
+		char line[200];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN PUI L%u %s %.1fx%.1f at %.1f,%.1f cont %s sub %u\n",
+		    depth, object_getClassName(layer), frame.size.width,
+		    frame.size.height, frame.origin.x, frame.origin.y,
+		    contents != nil ? object_getClassName(contents) : "nil", n);
+		say(line);
+	}
+	for (i = 0; i < n && i < 8; i++) {
+		mondrian_pui_dump_layer([(NSArray *)kids objectAtIndex:i],
+		    depth + 1, lines);
+	}
+}
+
+static int
+mondrian_pui_hide_armed(void)
+{
+	FILE *file = fopen("/private/var/vm/mondrian-hide-pui", "r");
+	int on = 0;
+
+	if (file != NULL) {
+		on = 1;
+		(void)fclose(file);
+	}
+	return on;
+}
+
+static void
+mondrian_pui_log_ivar(id self, const char *why)
+{
+	static unsigned instances;
+	unsigned char *shows = mondrian_pui_ivar(self, "_showsProgressBar");
+	id *logo = mondrian_pui_ivar(self, "_appleLogo");
+	id *root = mondrian_pui_ivar(self, "_layer");
+	id *prog = mondrian_pui_ivar(self, "_progressLayer");
+	id *ios = mondrian_pui_ivar(self, "_ioSurfaceLayer");
+	id *status = mondrian_pui_ivar(self, "_statusTextLayer");
+	double *pw = mondrian_pui_ivar(self, "_progressWidth");
+	double *ph = mondrian_pui_ivar(self, "_progressHeight");
+	double *px = mondrian_pui_ivar(self, "_progressXDelta");
+	double *py = mondrian_pui_ivar(self, "_progressYDelta");
+	char line[280];
+	unsigned lines = 0;
+
+	if (instances++ >= 12) {
+		return;
+	}
+	snprintf(line, sizeof(line),
+	    "MONDRIAN PUI %s self=%p shows=%d root=%p logo=%p prog=%p ios=%p status=%p pw=%.1f ph=%.1f px=%.1f py=%.1f\n",
+	    why, (void *)self, shows != NULL ? (int)*shows : -1,
+	    root != NULL ? (void *)*root : NULL,
+	    logo != NULL ? (void *)*logo : NULL,
+	    prog != NULL ? (void *)*prog : NULL,
+	    ios != NULL ? (void *)*ios : NULL,
+	    status != NULL ? (void *)*status : NULL,
+	    pw != NULL ? *pw : -1.0, ph != NULL ? *ph : -1.0,
+	    px != NULL ? *px : -1.0, py != NULL ? *py : -1.0);
+	say(line);
+	if (root != NULL && *root != nil) {
+		mondrian_pui_dump_layer(*root, 0, &lines);
+	}
+}
+
+static id
+mondrian_pui_init(id self, SEL cmd, unsigned long options, long level,
+    float appearance)
+{
+	static int said;
+	char line[200];
+
+	if (!said) {
+		said = 1;
+		say("MONDRIAN UI: ProgressUI progress bar disabled\n");
+	}
+	if (++mondrian_pui_init_count <= 8) {
+		snprintf(line, sizeof(line),
+		    "MONDRIAN PUI init self=%p options=0x%lx level=%ld appearance=%.2f\n",
+		    (void *)self, options, level, (double)appearance);
+		say(line);
+	}
+	if (mondrian_pui_init_orig == NULL) {
+		return nil;
+	}
+	return mondrian_pui_init_orig(self, cmd, options & ~1UL, level,
+	    appearance);
+}
+
+static void
+mondrian_pui_layout(id self, SEL cmd)
+{
+	static unsigned calls;
+	if (mondrian_pui_layout_orig != NULL) {
+		mondrian_pui_layout_orig(self, cmd);
+	}
+	if (++calls <= 8) {
+		mondrian_pui_log_ivar(self, "layout");
+	}
+	if (mondrian_pui_hide_armed()) {
+		id *root = mondrian_pui_ivar(self, "_layer");
+		id *ios = mondrian_pui_ivar(self, "_ioSurfaceLayer");
+		id *prog = mondrian_pui_ivar(self, "_progressLayer");
+		if (root != NULL && *root != nil) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(*root,
+			    sel_registerName("setHidden:"), YES);
+		}
+		if (ios != NULL && *ios != nil) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(*ios,
+			    sel_registerName("setHidden:"), YES);
+		}
+		if (prog != NULL && *prog != nil) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(*prog,
+			    sel_registerName("setHidden:"), YES);
+		}
+		say("MONDRIAN PUI hidden by marker\n");
+	}
+}
+
+static void
+mondrian_pui_visible(id self, SEL cmd, BOOL visible)
+{
+	static unsigned calls;
+	int hide = mondrian_pui_hide_armed();
+	char line[200];
+
+	if (++calls <= 8) {
+		snprintf(line, sizeof(line),
+		    "MONDRIAN PUI setVisible self=%p visible=%d hide=%d\n",
+		    (void *)self, (int)visible, hide);
+		say(line);
+	}
+	if (mondrian_pui_visible_orig != NULL) {
+		mondrian_pui_visible_orig(self, cmd, hide ? NO : visible);
+	}
+}
+
+static void
+mondrian_pui_draw(__unused id self, __unused SEL cmd, __unused void *ctx)
+{
+	static unsigned calls;
+
+	if (++calls <= 8) {
+		say("MONDRIAN PUI drawProgress called (suppressed)\n");
+	}
+}
+
+static void
+mondrian_pui_try_hook(void)
+{
+	Class cls;
+	Method method;
+
+	if (mondrian_pui_swizzled && mondrian_pui_layout_swizzled &&
+	    mondrian_pui_visible_swizzled && mondrian_pui_draw_swizzled) {
+		return;
+	}
+	cls = objc_getClass("PUIProgressWindow");
+	if (cls == Nil) {
+		return;
+	}
+	if (!mondrian_pui_swizzled) {
+		method = class_getInstanceMethod(cls,
+		    sel_registerName("initWithOptions:contextLevel:appearance:"));
+		if (method != NULL) {
+			mondrian_pui_init_orig = (void *)method_setImplementation(
+			    method, (IMP)mondrian_pui_init);
+			mondrian_pui_swizzled = 1;
+		}
+	}
+	if (!mondrian_pui_layout_swizzled) {
+		method = class_getInstanceMethod(cls, sel_registerName("_layoutScreen"));
+		if (method != NULL) {
+			mondrian_pui_layout_orig = (void *)method_setImplementation(
+			    method, (IMP)mondrian_pui_layout);
+			mondrian_pui_layout_swizzled = 1;
+		}
+	}
+	if (!mondrian_pui_visible_swizzled) {
+		method = class_getInstanceMethod(cls, sel_registerName("setVisible:"));
+		if (method != NULL) {
+			mondrian_pui_visible_orig = (void *)method_setImplementation(
+			    method, (IMP)mondrian_pui_visible);
+			mondrian_pui_visible_swizzled = 1;
+		}
+	}
+	if (!mondrian_pui_draw_swizzled) {
+		method = class_getInstanceMethod(cls,
+		    sel_registerName("_drawProgressLayerInContext:"));
+		if (method != NULL) {
+			(void)method_setImplementation(method,
+			    (IMP)mondrian_pui_draw);
+			mondrian_pui_draw_swizzled = 1;
+		}
+	}
+	if (mondrian_pui_swizzled || mondrian_pui_layout_swizzled ||
+	    mondrian_pui_visible_swizzled || mondrian_pui_draw_swizzled) {
+		say("MONDRIAN UI: ProgressUI hooked\n");
+	}
+}
+
+static void
+mondrian_pui_image_added(__unused const struct mach_header *mh,
+    __unused intptr_t slide)
+{
+	mondrian_pui_try_hook();
+}
+
+static void
+install_pui_progress_hooks(void)
+{
+	mondrian_pui_try_hook();
+	if (!mondrian_pui_swizzled || !mondrian_pui_layout_swizzled ||
+	    !mondrian_pui_visible_swizzled) {
+		_dyld_register_func_for_add_image(mondrian_pui_image_added);
+	}
 }
 
 static void
@@ -22258,6 +22779,7 @@ mondrian_install_ui_hooks(void)
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC),
 		    dispatch_get_main_queue(), NULL, mondrian_bl_retry);
 		install_screen_size_hooks();
+		install_pui_progress_hooks();
 		install_touch_probe();
 	} else {
 		say("MONDRIAN UI: bare mode, swizzles skipped\n");

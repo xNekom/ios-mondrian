@@ -76,9 +76,10 @@ engages its long-press gestures for our HID button service
 | `0631` | the GPU drops to the idle OPP (index 2, 285 MHz) after a quiet second and raises the active vote before the next submission (`gpuidle=0` disables) |
 | `0632` | the board supplicant handles the WPA2 group-key msg1/msg2 at stage 9 (unwrap GTK, install, reply; read-verified, live rekey not observed) |
 | `0634` | glblob=1 carries the app picture bridge (`mondrian-layer-bridge.dylib`) as well and writes it once at boot, so SpringBoard and every app keep the snapshot/contents bridge after a fresh root (`0633` was the reverted fb double-buffer prototype, now declared in `GAPS`) |
-| `0635` | stepped thermal ceiling: four levels at 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows with a two-row floor) and one-step releases with hysteresis, instead of the 84 C row-0 cap |
+| `0635` | stepped thermal ceiling: four levels at 76/80/84/88 C (3/5, 1/2, 2/5, 1/4 rows with a two-row floor) and one-step releases with hysteresis, instead of the 84 C row-0 cap; the first step sits at 76 C because the phone idles at ~65 C and the old 72 C cap engaged within seconds of scrolling (measured 2026-12-17) |
 | `0636` | Apple80211 surface for `wifid`: selector 0/1/7 user client, `SIOCGA80211`/`SIOCSA80211` on en0, class-6 KEV events, cached scan results with a fresh scan before associate; Settings lists/joins networks and DHCP runs on en0 |
 | `0637` | camera probe votes the Android always-on rails `pm8350c_bob` (`bobc1` 3296 mV), `ldoc9` 3200 mV and `ldob2` 3075 mV; the CCI bus stays 0/0 (needs the meter) |
+| `0638` | scrub the boot-logo dot pill (dark/grey/dark bands at panel y 2126..2142, x from 648 growing right) in the straight present copy when the pattern is in any rect column; `mondriandot=0` logs only |
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is

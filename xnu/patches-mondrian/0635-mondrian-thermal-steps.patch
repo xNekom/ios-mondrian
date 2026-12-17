@@ -3,7 +3,7 @@ xnu 0635: stepped thermal ceiling without the row-0 floor
 The thermal loop had two levels: 72 C capped each domain to three fifths of
 its rows and 84 C dropped every domain to row 0 (300/633/787 MHz), which
 measured 10-11 fps on the UI at the hardware's own throttle point. Split the
-ceiling into four steps at 72/76/80/84 C with caps of 3/5, 1/2, 2/5 and 1/4
+ceiling into four steps at 76/80/84/88 C with caps of 3/5, 1/2, 2/5 and 1/4
 of the rows (floor two rows, never row 0), and release one step at a time
 with 4 C of hysteresis per step (7 C for level 1). thermalthr=N moves all
 four thresholds with the same 4 C spacing. `tools/usb-ring.py thermal` still
@@ -76,7 +76,7 @@ diff --git a/bsd/dev/mondrian_thermal.c b/bsd/dev/mondrian_thermal.c
 - * the panel copy and the fence wait doubled even with this loop off), so the
 - * hard cap now arrives where the hardware's own limit is instead of 12 C early,
 - * when it took a usable UI down to its lowest row.
-+ * the hysteresis is wide: four steps at 72, 76, 80 and 84 C, with a one-step
++ * the hysteresis is wide: four steps at 76, 80, 84 and 88 C, with a one-step
 + * 4 C release band and the old 7 C band for level 1. The SoC throttles itself
 + * at 83-86 C (measured 2026-12-07: at that temperature the panel copy and the
 + * fence wait doubled even with this loop off), so the last step arrives where
@@ -99,7 +99,7 @@ diff --git a/bsd/dev/mondrian_thermal.c b/bsd/dev/mondrian_thermal.c
 -#define MONDRIAN_THERM_L1	72000	/* mC: three fifths of the rows */
 -#define MONDRIAN_THERM_L2	84000	/* mC: the lowest row */
 -#define MONDRIAN_THERM_HYST	7000	/* mC below L1 that releases */
-+#define MONDRIAN_THERM_L1	72000	/* mC: first step, three fifths of the rows */
++#define MONDRIAN_THERM_L1	76000	/* mC: first step, three fifths of the rows */
 +#define MONDRIAN_THERM_STEP	4000	/* mC between steps 2..4 */
 +#define MONDRIAN_THERM_HYST	7000	/* mC below L1 that releases level 1 */
 +#define MONDRIAN_THERM_STEP_HYST	4000	/* mC below a step that drops one */

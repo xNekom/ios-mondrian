@@ -85,6 +85,7 @@ static const char *bridge_dump_tag;
 static struct {
 	char bid[96];
 	CGImageRef image;
+	time_t mtime;
 } bridge_app_snaps[BRIDGE_SNAP_SLOTS];
 static unsigned bridge_app_snap_next;
 
@@ -1339,7 +1340,7 @@ bridge_card_bid(id view, char *buf, size_t len)
 }
 
 static void
-bridge_remember_app_image(const char *bid, CGImageRef cg)
+bridge_remember_app_image(const char *bid, CGImageRef cg, time_t mtime)
 {
 	unsigned i;
 
@@ -1351,6 +1352,7 @@ bridge_remember_app_image(const char *bid, CGImageRef cg)
 		    strcmp(bridge_app_snaps[i].bid, bid) == 0) {
 			CGImageRelease(bridge_app_snaps[i].image);
 			bridge_app_snaps[i].image = CGImageRetain(cg);
+			bridge_app_snaps[i].mtime = mtime;
 			return;
 		}
 	}
@@ -1361,6 +1363,7 @@ bridge_remember_app_image(const char *bid, CGImageRef cg)
 	snprintf(bridge_app_snaps[i].bid, sizeof(bridge_app_snaps[i].bid),
 	    "%s", bid);
 	bridge_app_snaps[i].image = CGImageRetain(cg);
+	bridge_app_snaps[i].mtime = mtime;
 }
 
 static CGImageRef
@@ -2031,6 +2034,15 @@ bridge_app_snapshot(int report)
 	if (scale <= 0) {
 		scale = 3;
 	}
+	/*
+	 * Cards are 1080x2400 (side) or 1008x2240 (focused); a 2.25x bitmap is
+	 * already 1080x2400 in points, so rendering the full 3x 1440x3200 canvas
+	 * only burned main-thread time and PNG bytes. The snapshot runs on the
+	 * app's main thread as it resigns active, so keep it near the card size.
+	 */
+	if (scale > 2.25) {
+		scale = 2.25;
+	}
 	UIGraphicsBeginImageContextWithOptions(bounds.size, NO, scale);
 	bridge_fill_window_background(window, bounds);
 	drew = ((BOOL (*)(id, SEL, CGRect, BOOL))objc_msgSend)(window,
@@ -2085,6 +2097,7 @@ static void
 bridge_app_snapshot_tick(void)
 {
 	static unsigned tick;
+	static bool captured_once;
 	Class app_cls;
 	id app;
 	long state;
@@ -2092,8 +2105,23 @@ bridge_app_snapshot_tick(void)
 	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") == 0) {
 		return;
 	}
-	if (++tick % 4 != 0) {
-		return;
+	/*
+	 * Every two seconds this used to draw the whole window hierarchy and
+	 * PNG-encode it on the app's main thread, a periodic multi-frame hitch
+	 * in every app. The resign-active notification is the real snapshot;
+	 * keep only one early capture for an app that has never resigned, and
+	 * let the explicit test marker restore the periodic one for the
+	 * noninteractive switcher trigger.
+	 */
+	if (bridge_file_byte("/private/var/vm/mondrian-snap-tick") != '1') {
+		if (captured_once || ++tick < 8) {
+			return;
+		}
+		captured_once = true;
+	} else {
+		if (++tick % 4 != 0) {
+			return;
+		}
 	}
 	app_cls = objc_getClass("UIApplication");
 	if (app_cls == Nil) {
@@ -2111,6 +2139,8 @@ bridge_app_snapshot_tick(void)
 	}
 	bridge_app_snapshot(0);
 }
+
+static double bridge_app_snap_last;
 
 static void
 bridge_app_snapshot_watch(void)
@@ -2138,7 +2168,21 @@ bridge_app_snapshot_watch(void)
 		return;
 	}
 	handler = ^(id note) {
+		struct timeval tv;
+		double now;
+
 		(void)note;
+		/*
+		 * WillResignActive and DidEnterBackground arrive back to back;
+		 * the second capture is the same frame twice on the app's main
+		 * thread while the switcher animation is starting.
+		 */
+		gettimeofday(&tv, NULL);
+		now = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+		if (now - bridge_app_snap_last < 1.0) {
+			return;
+		}
+		bridge_app_snap_last = now;
 		bridge_app_snapshot(1);
 	};
 	((id (*)(id, SEL, id, id, id, void (^)(id)))objc_msgSend)(center,
@@ -2353,6 +2397,8 @@ bridge_switcher_live_fix(void)
 	id coordinator = nil;
 	int presented;
 	unsigned n, i;
+	static int last_presented = -1;
+	static unsigned open_ticks;
 
 	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") != 0) {
 		return;
@@ -2372,6 +2418,42 @@ bridge_switcher_live_fix(void)
 	}
 	presented = ((BOOL (*)(id, SEL))objc_msgSend)(coordinator,
 	    sel_registerName("isAnySwitcherVisible")) ? 1 : 0;
+	/*
+	 * Walking every window's tree twice a second while the switcher is
+	 * open is more main-thread work than the handoff needs: run on the
+	 * visibility transition, for the first few frames while pages are
+	 * built, then sparsely; when the switcher is closed and nothing was
+	 * hidden there is nothing to restore, so skip the walk entirely.
+	 */
+	if (!presented) {
+		int was = last_presented;
+
+		if (was == 0) {
+			return;
+		}
+		last_presented = 0;
+		open_ticks = 0;
+		if (was == -1) {
+			return;
+		}
+	} else {
+		if (last_presented != 1) {
+			last_presented = 1;
+			open_ticks = 0;
+		}
+		open_ticks++;
+		/*
+		 * The first six ticks (three seconds) catch pages that are
+		 * still being built as the switcher opens and starts to
+		 * drag; after that the tree walk is far too heavy to run
+		 * during the drag, so only check every four seconds. A
+		 * shorter grace left newly-entered pages on their black
+		 * live portal view for seconds during a drag.
+		 */
+		if (open_ticks > 6 && (open_ticks % 8) != 0) {
+			return;
+		}
+	}
 	app_cls = objc_getClass("UIApplication");
 	if (app_cls == Nil) {
 		return;
@@ -2446,6 +2528,7 @@ static void
 bridge_host_type(void)
 {
 	static char last[160];
+	static unsigned check_tick;
 	char buf[160];
 	struct stat st;
 	FILE *file;
@@ -2455,6 +2538,9 @@ bridge_host_type(void)
 	unsigned n, i;
 	id field = nil;
 
+	if ((++check_tick & 3) != 0) {
+		return;
+	}
 	if (stat("/private/var/vm/mondrian-type", &st) != 0 ||
 	    !S_ISREG(st.st_mode)) {
 		last[0] = '\0';
@@ -2605,42 +2691,67 @@ bridge_snap_from_app(id request)
 	snprintf(path_bytes, sizeof(path_bytes),
 	    "/private/var/mobile/Library/Preferences/"
 	    "mondrian-app-snap-%s.png", utf8);
-	path = ((id (*)(id, SEL, const char *))objc_msgSend)(
-	    ((id (*)(id, SEL))objc_msgSend)((id)str,
-	    sel_registerName("alloc")),
-	    sel_registerName("initWithUTF8String:"), path_bytes);
-	if (path == nil) {
-		bridge_patch_fail("no path string", path_bytes);
-		return nil;
-	}
-	image = ((id (*)(id, SEL, id))objc_msgSend)((id)ui,
-	    sel_registerName("imageWithContentsOfFile:"), path);
-	if (image == nil) {
-		bridge_patch_fail("no uiimage", path_bytes);
-		return nil;
-	}
-	cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(image,
-	    sel_registerName("CGImage"));
-	if (cg == NULL) {
-		bridge_patch_fail("no cgimage", path_bytes);
-		return nil;
-	}
 	{
-		/* The status bar is not in the window: paint its rows with the
-		 * app's own colour before the picture is stored or wrapped. */
-		CGImageRef filled = bridge_scaled_copy(cg,
-		    CGImageGetWidth(cg), CGImageGetHeight(cg));
+		struct stat st;
+		time_t mtime = 0;
+		unsigned i;
 
-		if (filled == NULL) {
-			filled = CGImageRetain(cg);
+		if (stat(path_bytes, &st) == 0) {
+			mtime = st.st_mtime;
 		}
-		bridge_remember_app_image(utf8, filled);
-		made = ((id (*)(id, SEL))objc_msgSend)((id)xb,
-		    sel_registerName("alloc"));
-		made = ((id (*)(id, SEL, CGImageRef, CGFloat, int))objc_msgSend)(
-		    made, sel_registerName("initWithCGImage:scale:orientation:"),
-		    filled, 1.0, 0);
-		CGImageRelease(filled);
+		for (i = 0; i < BRIDGE_SNAP_SLOTS; i++) {
+			if (bridge_app_snaps[i].image != NULL &&
+			    strcmp(bridge_app_snaps[i].bid, utf8) == 0 &&
+			    bridge_app_snaps[i].mtime == mtime &&
+			    mtime != 0) {
+				made = ((id (*)(id, SEL))objc_msgSend)((id)xb,
+				    sel_registerName("alloc"));
+				made = ((id (*)(id, SEL, CGImageRef, CGFloat, int))
+				    objc_msgSend)(made,
+				    sel_registerName("initWithCGImage:scale:orientation:"),
+				    bridge_app_snaps[i].image, 1.0, 0);
+				return made;
+			}
+		}
+		path = ((id (*)(id, SEL, const char *))objc_msgSend)(
+		    ((id (*)(id, SEL))objc_msgSend)((id)str,
+		    sel_registerName("alloc")),
+		    sel_registerName("initWithUTF8String:"), path_bytes);
+		if (path == nil) {
+			bridge_patch_fail("no path string", path_bytes);
+			return nil;
+		}
+		image = ((id (*)(id, SEL, id))objc_msgSend)((id)ui,
+		    sel_registerName("imageWithContentsOfFile:"), path);
+		if (image == nil) {
+			bridge_patch_fail("no uiimage", path_bytes);
+			return nil;
+		}
+		cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(image,
+		    sel_registerName("CGImage"));
+		if (cg == NULL) {
+			bridge_patch_fail("no cgimage", path_bytes);
+			return nil;
+		}
+		{
+			/*
+			 * The status bar is not in the window: paint its rows with the
+			 * app's own colour before the picture is stored or wrapped.
+			 */
+			CGImageRef filled = bridge_scaled_copy(cg,
+			    CGImageGetWidth(cg), CGImageGetHeight(cg));
+
+			if (filled == NULL) {
+				filled = CGImageRetain(cg);
+			}
+			bridge_remember_app_image(utf8, filled, mtime);
+			made = ((id (*)(id, SEL))objc_msgSend)((id)xb,
+			    sel_registerName("alloc"));
+			made = ((id (*)(id, SEL, CGImageRef, CGFloat, int))objc_msgSend)(
+			    made, sel_registerName("initWithCGImage:scale:orientation:"),
+			    filled, 1.0, 0);
+			CGImageRelease(filled);
+		}
 	}
 	if (made == nil) {
 		bridge_patch_fail("no snapshot image", path_bytes);

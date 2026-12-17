@@ -62,6 +62,7 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include <sys/ucontext.h>
+#include <mach-o/dyld.h>
 
 /* The kernel rewrites this one at boot (glblob=1); the root itself is mounted
  * read-only, /private/var is not. */
@@ -327,6 +328,246 @@ crash_handlers(void)
 	}
 }
 
+/*
+ * The boot screen. iOS's ProgressUI (loaded in backboardd on this root, not
+ * SpringBoard) draws the Apple logo and a progress-bar layer while the system
+ * boots. PUIProgressWindow's `initWithOptions:contextLevel:appearance:` stores
+ * options bit 0 in `_showsProgressBar`; `_layoutScreen` then creates the
+ * progress layer only when that ivar is set and adds the Apple logo layer
+ * separately. Clear bit 0 so the bar layer is never created; the logo stays.
+ * `_drawProgressLayerInContext:` is also made a no-op in case another path
+ * still draws the progress layer. Measured 2026-12-17: both backboardd
+ * instances already arrive with options 0 and no progress layer, the logo
+ * layer is their only sublayer, and hiding them removes the logo while the
+ * small pill below the logo stays -- so that pill is not this window's bar
+ * (the framebuffer scrub in xnu 0638 handles it). The visibility and layout
+ * hooks below are logging/pass-through only; they must not hide the logo.
+ */
+static id (*pui_init_orig)(id, SEL, unsigned long, long, float);
+static void (*pui_layout_orig)(id, SEL);
+static void (*pui_visible_orig)(id, SEL, BOOL);
+static int pui_hooked;
+static int pui_init_hooked;
+static int pui_layout_hooked;
+static int pui_visible_hooked;
+static int pui_init_calls;
+static int pui_layout_calls;
+static int pui_visible_calls;
+
+static void *
+pui_ivar(id obj, const char *name)
+{
+	Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+
+	if (iv == NULL) {
+		return NULL;
+	}
+	return (char *)obj + ivar_getOffset(iv);
+}
+
+typedef struct {
+	double x, y, width, height;
+} PuiRect;
+
+static void
+pui_dump_layer(id layer, int depth)
+{
+	unsigned n = 0, i;
+	id kids;
+
+	if (layer == nil || depth > 2) {
+		return;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("sublayers"));
+	n = kids != nil ? (unsigned)((unsigned long (*)(id, SEL))objc_msgSend)(
+	    kids, sel_registerName("count")) : 0;
+	{
+		PuiRect fr = ((PuiRect (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("frame"));
+		id cont = ((id (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("contents"));
+
+		say("mondrian-gl: PUI L%d %s %.1fx%.1f at %.1f,%.1f cont %s sub %u\n",
+		    depth, object_getClassName(layer), fr.width, fr.height,
+		    fr.x, fr.y, cont != nil ? object_getClassName(cont) : "nil",
+		    n);
+	}
+	for (i = 0; i < n && i < 6; i++) {
+		id sub = ((id (*)(id, SEL, unsigned long))objc_msgSend)(kids,
+		    sel_registerName("objectAtIndex:"), i);
+
+		pui_dump_layer(sub, depth + 1);
+	}
+}
+
+static void
+pui_layout_force(id self, SEL cmd)
+{
+	unsigned char *shows = pui_ivar(self, "_showsProgressBar");
+	unsigned char *render = pui_ivar(self, "_renderWithIOSurface");
+	int *dev = pui_ivar(self, "_deviceClass");
+	id *logo = pui_ivar(self, "_appleLogo");
+	id *root = pui_ivar(self, "_layer");
+	id *prog = pui_ivar(self, "_progressLayer");
+	id *ios = pui_ivar(self, "_ioSurfaceLayer");
+	int n = ++pui_layout_calls;
+
+	if (n <= 8) {
+		say("mondrian-gl: PUI layout#%d self=%p before shows=%d render=%d dev=%d logo=%p root=%p prog=%p ios=%p\n",
+		    n, (void *)self, shows ? (int)*shows : -1,
+		    render ? (int)*render : -1, dev ? *dev : -1,
+		    logo ? (void *)*logo : NULL, root ? (void *)*root : NULL,
+		    prog ? (void *)*prog : NULL, ios ? (void *)*ios : NULL);
+	}
+	if (shows != NULL) {
+		*shows = 0;
+	}
+	if (pui_layout_orig != NULL) {
+		pui_layout_orig(self, cmd);
+	}
+	if (n <= 8) {
+		double *pw = pui_ivar(self, "_progressWidth");
+		double *ph = pui_ivar(self, "_progressHeight");
+		double *px = pui_ivar(self, "_progressXDelta");
+		double *py = pui_ivar(self, "_progressYDelta");
+		float *cur = pui_ivar(self, "_currentProgress");
+
+		say("mondrian-gl: PUI layout#%d after shows=%d logo=%p prog=%p ios=%p pw=%.1f ph=%.1f px=%.1f py=%.1f cur=%.3f\n",
+		    n, shows ? (int)*shows : -1, logo ? (void *)*logo : NULL,
+		    prog ? (void *)*prog : NULL, ios ? (void *)*ios : NULL,
+		    pw ? *pw : -1.0, ph ? *ph : -1.0, px ? *px : -1.0,
+		    py ? *py : -1.0, cur ? (double)*cur : -1.0);
+		if (root != NULL && *root != nil) {
+			pui_dump_layer(*root, 0);
+		}
+	}
+	/*
+	 * The logo is the Apple logo layer of this window and must stay
+	 * visible. Do not hide the root here: hiding it removed the logo in
+	 * the 10:26 boot (measured 2026-12-17) while the sliver on the black
+	 * screen still appeared, so the sliver is not this window's progress
+	 * layer. Only the progress bar itself is suppressed.
+	 */
+	(void)prog;
+	(void)ios;
+	(void)root;
+}
+
+static id
+pui_init_no_bar(id self, SEL cmd, unsigned long options, long level,
+    float appearance)
+{
+	int n = ++pui_init_calls;
+
+	if (n <= 8) {
+		say("mondrian-gl: PUI init#%d self=%p options=0x%lx level=%ld appearance=%.2f in %s\n",
+		    n, (void *)self, options, level, (double)appearance,
+		    getprogname() != NULL ? getprogname() : "?");
+	}
+	if (pui_init_orig == NULL) {
+		return nil;
+	}
+	return pui_init_orig(self, cmd, options & ~1UL, level, appearance);
+}
+
+static void
+pui_set_visible_no(id self, SEL cmd, BOOL visible)
+{
+	int n = ++pui_visible_calls;
+
+	if (n <= 8) {
+		say("mondrian-gl: PUI setVisible#%d self=%p visible=%d passed through\n",
+		    n, (void *)self, (int)visible);
+	}
+	if (pui_visible_orig != NULL) {
+		pui_visible_orig(self, cmd, visible);
+	}
+}
+
+static void
+pui_no_progress(__unused id self, __unused SEL cmd, __unused void *ctx)
+{
+	static int said;
+
+	if (!said) {
+		said = 1;
+		say("mondrian-gl: PUI draw-progress called\n");
+	}
+}
+
+static void
+pui_try_hook(void)
+{
+	Class cls;
+	Method m;
+
+	if (pui_hooked && pui_init_hooked && pui_layout_hooked &&
+	    pui_visible_hooked) {
+		return;
+	}
+	cls = objc_getClass("PUIProgressWindow");
+	if (cls == Nil) {
+		return;
+	}
+	if (!pui_init_hooked) {
+		m = class_getInstanceMethod(cls,
+		    sel_registerName("initWithOptions:contextLevel:appearance:"));
+		if (m != NULL) {
+			pui_init_orig = (void *)method_setImplementation(m,
+			    (IMP)pui_init_no_bar);
+			pui_init_hooked = 1;
+		}
+	}
+	if (!pui_layout_hooked) {
+		m = class_getInstanceMethod(cls, sel_registerName("_layoutScreen"));
+		if (m != NULL) {
+			pui_layout_orig = (void *)method_setImplementation(m,
+			    (IMP)pui_layout_force);
+			pui_layout_hooked = 1;
+		}
+	}
+	if (!pui_visible_hooked) {
+		m = class_getInstanceMethod(cls, sel_registerName("setVisible:"));
+		if (m != NULL) {
+			pui_visible_orig = (void *)method_setImplementation(m,
+			    (IMP)pui_set_visible_no);
+			pui_visible_hooked = 1;
+		}
+	}
+	if (!pui_hooked) {
+		m = class_getInstanceMethod(cls,
+		    sel_registerName("_drawProgressLayerInContext:"));
+		if (m != NULL) {
+			(void)method_setImplementation(m, (IMP)pui_no_progress);
+			pui_hooked = 1;
+		}
+	}
+	if (pui_init_hooked || pui_hooked || pui_layout_hooked ||
+	    pui_visible_hooked) {
+		say("mondrian-gl: ProgressUI hooked (init %d layout %d visible %d draw %d) in %s\n",
+		    pui_init_hooked, pui_layout_hooked, pui_visible_hooked,
+		    pui_hooked, getprogname() != NULL ? getprogname() : "?");
+	}
+}
+
+static void
+pui_image_added(__unused const struct mach_header *mh,
+    __unused intptr_t slide)
+{
+	pui_try_hook();
+}
+
+static void
+pui_install(void)
+{
+	pui_try_hook();
+	if (!pui_hooked || !pui_init_hooked || !pui_layout_hooked ||
+	    !pui_visible_hooked) {
+		_dyld_register_func_for_add_image(pui_image_added);
+	}
+}
+
 __attribute__((constructor)) static void
 mondrian_inject(void)
 {
@@ -335,6 +576,9 @@ mondrian_inject(void)
 	void *library;
 
 	console_fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	if (name != NULL && strcmp(name, "backboardd") == 0) {
+		pui_install();
+	}
 	/*
 	 * The window server, and the wallpaper's poster extensions: those render
 	 * the lock screen's picture into L008 surfaces of their own, and measured

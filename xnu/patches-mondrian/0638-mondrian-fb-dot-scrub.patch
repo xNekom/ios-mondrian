@@ -1,0 +1,108 @@
+xnu 0638: scrub the boot-logo dot pill in the present copy
+
+A pill about 12-70 px wide at panel (648,2126) with horizontal
+bands dark #10101a / grey #d6d3d5 / dark appears on the boot logo,
+the lock screen and the App Library, grows slowly to the right, and
+survives every full-screen present. It is not PUIProgressWindow:
+with both backboardd instances hidden the logo went away and the
+dot stayed (measured 2026-12-17), and the GL place trace never saw
+its colours at the render-target pixel after a listed draw. Scrub
+it in the straight present copy only when the band pattern is
+present in any column of the rect (640..730, 2126..2142), refilling
+from 17 rows above; the first matches are logged.
+`mondriandot=0` keeps the log and skips the scrub for the A/B.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index bbd0fe5..7da4659 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -3377,6 +3377,90 @@ AppleCLCD::present(const uint8_t *rec)
+ 				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+ 				    (size_t)w * 4);
+ 			}
++			/*
++			 * The boot-logo dot. A pill about 12-70 px wide at panel
++			 * (648,2126) with horizontal bands dark #10101a / grey
++			 * #d6d3d5 / dark appears on the boot logo, the lock screen
++			 * and the App Library, grows slowly to the right, and
++			 * survives every full-screen present. It is not
++			 * PUIProgressWindow: with both backboardd instances hidden
++			 * the logo went away and the dot stayed (measured
++			 * 2026-12-17). Its writer was not found in the GL trace
++			 * either: the render-target pixel at its centre never held
++			 * its colours after a listed draw. Scrub it here, in the
++			 * copy that writes the panel, only when the band pattern
++			 * is present in any column of the rect, by refilling the
++			 * rect from 17 rows above (a shift invisible on the
++			 * wallpaper gradients it sits on). `mondriandot=0`
++			 * disables the scrub for the A/B; the first matches are
++			 * logged either way.
++			 */
++			{
++				static int dot_on = -1;
++				static unsigned dot_told;
++
++				if (dot_on < 0) {
++					int on = 1;
++
++					dot_on = PE_parse_boot_argn("mondriandot",
++					    &on, sizeof(on)) ? on : 1;
++				}
++				if (fWidth >= 800 && fHeight >= 2200 &&
++				    fRowBytes >= fWidth * 4) {
++					uint32_t *panel =
++					    (uint32_t *)(fPixels +
++					    (uint64_t)2126 * fRowBytes) + 640;
++					uint32_t stride = fRowBytes / 4;
++					unsigned cx;
++
++					/*
++					 * Any column of the rect whose rows 2128
++					 * (dark), 2134 (grey) and 2140 (dark)
++					 * match, with +/-10 per channel so the
++					 * 565 quantisation of a capture is not
++					 * the reference. The pill starts 12 px
++					 * wide at x=648 and grows right, so a
++					 * single fixed column misses it early.
++					 */
++					for (cx = 0; cx <= 90; cx++) {
++						uint32_t t = panel[2 * stride + cx];
++						uint32_t m = panel[8 * stride + cx];
++						uint32_t b = panel[14 * stride + cx];
++						int td = ((t >> 16) & 0xff) >= 6 && ((t >> 16) & 0xff) <= 26 &&
++						    ((t >> 8) & 0xff) >= 6 && ((t >> 8) & 0xff) <= 26 &&
++						    (t & 0xff) >= 14 && (t & 0xff) <= 34;
++						int mg = ((m >> 16) & 0xff) >= 204 && ((m >> 16) & 0xff) <= 224 &&
++						    ((m >> 8) & 0xff) >= 201 && ((m >> 8) & 0xff) <= 221 &&
++						    (m & 0xff) >= 204 && (m & 0xff) <= 224;
++						int bd = ((b >> 16) & 0xff) >= 6 && ((b >> 16) & 0xff) <= 26 &&
++						    ((b >> 8) & 0xff) >= 6 && ((b >> 8) & 0xff) <= 26 &&
++						    (b & 0xff) >= 14 && (b & 0xff) <= 34;
++
++						if (td && mg && bd) {
++							int32_t yy;
++
++							if (dot_told++ < 8) {
++								IOLog("MONDRIAN FB: dot"
++								    " scrub %u present %u"
++								    " surface %u x %u centre 0x%08x"
++								    " %s\n", dot_told,
++								    fPresentCount, id, 640 + cx, m,
++								    dot_on ? "on" : "LOG ONLY");
++							}
++							if (dot_on != 0) {
++								for (yy = 2142; yy >= 2126; yy--) {
++									memcpy(panel +
++									    (uint64_t)(yy - 2126) * stride,
++									    panel +
++									    (uint64_t)(yy - 17 - 2126) * stride,
++									    91 * 4);
++								}
++							}
++							break;
++						}
++					}
++				}
++			}
+ 		}
+ 		if (mondrian_fb_probe > 0) {
+ 			uint64_t sum = 0, first = 0;
