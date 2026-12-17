@@ -342,7 +342,7 @@ struct eagl {
 	unsigned calls, draws, triangles, uploads, clears, last_draws;
 	uint64_t upload_bytes, began, attaching, flushing;
 	/* everything so far */
-	unsigned frames, shaders, programs, errors, shared, refused;
+	unsigned frames, stat_frames, shaders, programs, errors, shared, refused;
 	uint64_t all_calls, all_draws, all_triangles, readback_us, wait_us, attach_us, flush_us, frame_us;
 	uint64_t gl_us, gl_t0, frames_on_p, frames_on_e;     /* mondrian: time inside GL calls; the core the frame ended on */
 	unsigned most_calls, most_triangles;
@@ -492,6 +492,7 @@ static void census_report(void);
 static int boot_argument(const char *argument);
 static void clear_now(struct eagl *e);
 static void fetch_flush(struct eagl *e);
+static void flush_mode_poll(struct eagl *e);
 
 static void
 eagl_enter(struct eagl *e, unsigned offset)
@@ -678,13 +679,13 @@ note_format(const char *how, GLenum internal, GLenum format, GLenum type, GLsize
 static void
 summary(struct eagl *e)
 {
-	unsigned frames = e->frames ? e->frames : 1;
+	unsigned frames = e->stat_frames ? e->stat_frames : 1;
 
 	say("mondrian-gl: after %u frames: %llu calls, %llu draws and %llu triangles a frame on average; the most in one: "
 	    "%u calls, %u triangles; %llu us a frame, of which %llu handing the commands on, %llu waiting for the picture "
 	    "to be drawn and %llu copying it out, and before each %llu making textures of IOSurfaces; %u IOSurfaces were "
 	    "the textures' memory, %u had to be copied; %u shaders, %u programs; biggest texture %u x %u; %u errors\n",
-	    e->frames, e->all_calls / frames, e->all_draws / frames, e->all_triangles / frames, e->most_calls,
+	    e->stat_frames, e->all_calls / frames, e->all_draws / frames, e->all_triangles / frames, e->most_calls,
 	    e->most_triangles, e->frame_us / frames, e->flush_us / frames, e->wait_us / frames, e->readback_us / frames,
 	    e->attach_us / frames, e->shared, e->refused, e->shaders, e->programs, widest_texture, tallest_texture, e->errors);
 	{
@@ -1839,6 +1840,9 @@ frame_end(struct eagl *e, bool finished)
 	uint64_t before, waited, after;
 	unsigned copied = 0, in_place = 0;
 
+	if ((e->frames % 120) == 0) {
+		flush_mode_poll(e);
+	}
 	clear_now(e);
 	before = now_us();
 	for (unsigned i = 0; i < e->image_count; i++) {
@@ -1885,6 +1889,7 @@ frame_end(struct eagl *e, bool finished)
 	after = now_us();
 	e->in_frame = false;
 	e->frames++;
+	e->stat_frames++;
 	{
 		/*
 		 * Composites a second, which the per-frame line above cannot answer: it
@@ -1984,7 +1989,7 @@ frame_end(struct eagl *e, bool finished)
 			    after - waited, e->attaching);
 		}
 	}
-	if (e->frames == 30 || e->frames % 200 == 0) {
+	if (e->frames == 30 || e->frames % 200 == 0 || e->stat_frames == 40) {
 		summary(e);
 	}
 	census_report();
@@ -3900,8 +3905,12 @@ group_draw_end(struct eagl *e, const GLint enabled[4])
  * of other icons inside the blurred glass, changing while the glass moved -- until the batch was
  * ended before it: what the earlier draws wrote is then in memory, not only in the colour cache
  * the read does not see. One submit per run of such draws, which is what a frame costs here.
+ *
+ * Off since 2026-12-17 (the default flush mode 1): the driver's own barrier before a draw that
+ * reads the picture after one that does not covers it (tools/mesa/mondrian-darwin.patch), and
+ * with it off the Control Center capture out/cc-mode1.png is clean. glfbflush=1 turns it on.
  */
-static int fetch_flush_on = 1;
+static int fetch_flush_on;
 static unsigned fetch_flushes_told;
 
 /*
@@ -3909,13 +3918,19 @@ static unsigned fetch_flushes_told;
  * glflushdraws=1: end the submission before every draw, which is the valve for a frame whose
  *   pieces read pixels another draw wrote and see the old ones (a black band where the lock
  *   screen's clock was, a blurred strip built of pieces of an older frame).
- * glflushdraws=2 (the default): only before a draw that samples a texture written since the last
+ * glflushdraws=2: only before a draw that samples a texture written since the last
  *   submit, or whose shader reads the picture it draws into. Measured 2026-11-21: with 0 the
  *   Control Center's module backdrop captured the frame before it -- the wallpaper where the
  *   Bluetooth pane should be, a sheared cyan block -- and the media module's next glyph was a blue
  *   blob. With 2 both are drawn correctly and the Control Center's frames stay at 12-17 ms.
+ * glflushdraws=3 (the default since 2026-12-17, runtime mode 1): the texture-written rule only;
+ *   the program-reads-the-picture submit is gone, covered by the driver's colour-cache barrier
+ *   (tools/mesa/mondrian-darwin.patch, fd6_draw.cc). Measured in the 2026-12-17 A/B on the
+ *   widget page (40-120 frames a mode): 14.7 ms a frame in GL calls and 39 submits with 2,
+ *   against 7.1 ms and 13 submits with 3; Control Center, widget page and home captures clean
+ *   (out/cc-mode1.png, out/glab-mode1.png). glflushdraws=2 brings the old behaviour back.
  */
-static int flush_draws = 2;
+static int flush_draws = 3;
 
 /*
  * What each of those submits costs at the boundary: every glFlush below is a
@@ -3955,6 +3970,12 @@ flush_before_draw(struct eagl *e)
 		return;
 	}
 	/*
+	 * 3 and 4 (the runtime switch /private/var/vm/mondrian-gl-flush): no
+	 * submit for a program that reads the picture; the texture-written
+	 * rule stays, and 4 narrows it to textures actually drawn into.
+	 * 2 (the default, boot-arg glflushdraws=2) is unchanged.
+	 */
+	/*
 	 * 2: the draw reads a texture something has been drawn into since the last submit, or its
 	 * shader reads the picture it draws into (gl_LastFragData, EXT_shader_framebuffer_fetch).
 	 * On this driver that read comes back with what was in memory before those draws:
@@ -3962,7 +3983,7 @@ flush_before_draw(struct eagl *e)
 	 * out black, and the piece drawn back was a black rectangle over what it covered; a shader
 	 * that reads the picture saw pixels of another tile, or none at all.
 	 */
-	if (e->program_reads_picture) {
+	if (e->program_reads_picture && flush_draws <= 2) {
 		flush_for(e, 0);
 		e->written_count = 0;
 		e->fetch_flushes++;
@@ -4000,6 +4021,76 @@ written_mark(struct eagl *e, GLuint texture)
 		return;
 	}
 	e->written[e->written_count++] = texture;
+}
+
+/*
+ * Mode 4 narrows the texture-written rule to what was actually drawn into:
+ * the bind-time marks below are skipped, and this marks the colour target of
+ * each draw instead (a framebuffer attachment that was only bound is not a
+ * hazard). Modes 0-3 keep the bind-time marks they shipped with.
+ */
+static void
+written_mark_draw(struct eagl *e)
+{
+	if (flush_draws == 4 && e->colour != 0) {
+		written_mark(e, e->colour);
+	}
+}
+
+/*
+ * The runtime flush switch: /private/var/vm/mondrian-gl-flush holds one digit.
+ *   0: today (program-read and texture-written submits, fetch flush on)
+ *   1: texture-written submits only (no program-read submit, fetch flush off)
+ *   2: like 1, texture-written only for textures actually drawn into
+ *   3: no shim submits at all (draws only, fetch flush off)
+ * Read every 120 frames in frame_end; a change resets the profile counters so
+ * the next `mondrian-gl: profile/submits` lines describe this mode alone.
+ * Without the file the boot arguments decide, as before.
+ */
+static int flush_mode = -1;
+
+static void
+flush_stats_reset(struct eagl *e)
+{
+	e->stat_frames = 0;
+	e->all_calls = e->all_draws = e->all_triangles = 0;
+	e->readback_us = e->wait_us = e->attach_us = e->flush_us = e->frame_us = e->gl_us = 0;
+	e->frames_on_p = e->frames_on_e = 0;
+	e->most_calls = e->most_triangles = 0;
+	e->fetch_flush_us_all = e->fetch_flush_n_all = e->fetch_flush_max_all = 0;
+	bzero(e->fetch_cause_all, sizeof(e->fetch_cause_all));
+}
+
+static void
+flush_mode_poll(struct eagl *e)
+{
+	char first = 0;
+	int fd, mode = -1;
+
+	fd = open("/private/var/vm/mondrian-gl-flush", O_RDONLY);
+	if (fd < 0) {
+		flush_mode = -1;
+		return;
+	}
+	if (read(fd, &first, 1) == 1 && first >= '0' && first <= '3') {
+		mode = first - '0';
+	}
+	close(fd);
+	if (mode < 0 || mode == flush_mode) {
+		return;
+	}
+	flush_mode = mode;
+	switch (mode) {
+	case 0: flush_draws = 2; fetch_flush_on = 1; break;
+	case 1: flush_draws = 3; fetch_flush_on = 0; break;
+	case 2: flush_draws = 4; fetch_flush_on = 0; break;
+	default: flush_draws = 0; fetch_flush_on = 0; break;
+	}
+	e->written_count = 0;
+	flush_stats_reset(e);
+	say("mondrian-gl: flush mode %d (%s), profile counters reset\n", mode,
+	    mode == 0 ? "today" : mode == 1 ? "no picture-read submit" :
+	    mode == 2 ? "textures actually drawn into" : "no shim submits");
 }
 
 static void
@@ -4481,6 +4572,7 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 		trace_placed_draw(e, mode, 0, NULL, first, count);
 	}
 	flush_before_draw(e);
+	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
 		glDrawArrays(mode, first, count);
 		group_draw_end(e, enabled);
@@ -4576,6 +4668,7 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 		trace_placed_draw(e, mode, type, indices, 0, count);
 	}
 	flush_before_draw(e);
+	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
 		glDrawElements(mode, count, type, indices);
 		group_draw_end(e, enabled);
@@ -4937,6 +5030,7 @@ my_glDrawArraysInstancedEXT(void *context, GLenum mode, GLint first, GLsizei cou
 		trace_placed_draw(e, mode, 0, NULL, first, count);
 	}
 	flush_before_draw(e);
+	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
 		glDrawArraysInstancedEXT(mode, first, count, instances);
 		group_draw_end(e, enabled);
@@ -4986,6 +5080,7 @@ my_glDrawElementsInstancedEXT(void *context, GLenum mode, GLsizei count, GLenum 
 		trace_placed_draw(e, mode, type, indices, 0, count);
 	}
 	flush_before_draw(e);
+	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
 		glDrawElementsInstancedEXT(mode, count, type, indices, instances);
 		group_draw_end(e, enabled);
@@ -5057,7 +5152,9 @@ my_glBindFramebuffer(void *context, GLenum target, GLuint framebuffer)
 			glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
 			    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
 			e->colour = (GLuint)name;
-			written_mark(e, e->colour);
+			if (flush_draws != 4) {
+				written_mark(e, e->colour);
+			}
 		}
 	}
 	EAGL_LEAVE(e, MONDIAN_GL_BIND_FRAMEBUFFER);
@@ -5072,7 +5169,9 @@ my_glFramebufferTexture2D(void *context, GLenum target, GLenum attachment, GLenu
 	clear_now(e);
 	if (attachment == GL_COLOR_ATTACHMENT0 && target != GL_READ_FRAMEBUFFER) {
 		e->colour = texture;
-		written_mark(e, texture);
+		if (flush_draws != 4) {
+			written_mark(e, texture);
+		}
 	}
 	if (eagl_tracing) {
 		eagl_trace("glFramebufferTexture2D(%#x, %#x, %#x, %u, %d)\n", target, attachment, to, texture, level);
@@ -5920,7 +6019,8 @@ install(void)
 		trace_lit = strstr(arguments, "gltrace_lit=1") != NULL;
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		fetch_offered = fetch_switch() && strstr(arguments, "glfetch=0") == NULL;
-		fetch_flush_on = strstr(arguments, "glfbflush=0") == NULL;
+		fetch_flush_on = strstr(arguments, "glfbflush=1") != NULL &&
+		    strstr(arguments, "glfbflush=0") == NULL;
 		if ((argument = strstr(arguments, "glflushdraws=")) != NULL) {
 			flush_draws = (int)strtoul(argument + 13, NULL, 10);
 		}
