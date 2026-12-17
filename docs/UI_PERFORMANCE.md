@@ -3749,6 +3749,18 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     tried; the card still stayed black until SpringBoard's snapshot
     completed, and both experiments were reverted. Open.
 
+    **Idle 10 fps removed (measured 2026-12-17).** The home-screen live
+    Clock icon alone kept the renderer at 10 fps while the rest of the UI was
+    still: `-[SBHClockApplicationIconImageView isAnimationAllowed]` enables
+    `-[SBHClockApplicationIconImageView _setAnimating:]` and its main-run-loop
+    CADisplayLink (10 frames a second, `rate 10.0 a second`; a home page
+    without the Clock reads 0). The UI hook now answers `isAnimationAllowed`
+    NO by default unless `/private/var/vm/mondrian-clock-live` exists. With it
+    off, the same home screen logs `rate 0.0-0.1 a second` (occasional single
+    frames), `gpuperf 2` (285 MHz) and idle 58.7 °C level 0, and the
+    unanimated clock still redraws on the minute change (captures at 8:20
+    and 8:22 show the minute hand moved).
+
     **Open: intermittent boot GPU wedge (measured 2026-12-17).** With
     `gpusyncwrites=1` and the patched libOSMesa at `/private/var/vm`, the CP
     stopped during boot on 2 of 12 boots (`uc fence gate seq 2690 waits for
@@ -3771,6 +3783,23 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     and `otool -L out/gpu/mondrian-gl.dylib` must name
     `/private/var/vm/libOSMesa.8.dylib`; that false alarm also wrongly
     pointed at the coalesced default (same bad lib in both arms).
+    **Separate boot fault: the GMU HFI queue raced its doorbell.** Three of
+    the 12 boots in this sample published no `MondrianGPU` service: the probe
+    logged `hfi perf/bw/core r 1` then `hfi vote r 0 cnt 0`, `hfi oob info
+    0x5`, `hfi hold r 0`, `gfx pwr clk 0x2`, `cp hw clock cntl 0x0` and `cp
+    clock cntl readback 0x0`, and userland logged `backboardd: no MondrianGPU
+    after 300 ms, the renderer stays iOS's` (the UI still drew through the
+    fallback renderer). The HFI queue is cacheable kernel memory read by the
+    GMU through the SMMU; `mondrian_gpu_hfi_send` rang the doorbell before
+    cleaning it and only `mondrian_gpu_hfi_wait` flushed, after the doorbell.
+    `0657` flushes the 16 KiB HFI buffer before the doorbell; 12 of 12
+    boots then published the service and started the CP (no
+    `clock cntl readback`). The same failure is in the 18:04 and 20:49
+    rings. The CP wedge above is a different fault: when `gpusyncwrites=1`
+    and the warm-up libOSMesa ran it stopped 2 of 12 boots, while a
+    warm-up-disabled libOSMesa (`nowarmup`, now
+    `tools/mesa/mondrian-no-warmup.patch`) ran 24 boots with no fence gate
+    (21 with the CP started; the other 3 were the HFI fault above).
 
     **Where the frame still goes.** With the 64 KiB heaps and 256 fence
     slots the synthetic Control Center / home gesture run reads a median

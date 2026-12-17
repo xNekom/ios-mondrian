@@ -81,6 +81,7 @@ engages its long-press gestures for our HID button service
 | `0637` | camera probe votes the Android always-on rails `pm8350c_bob` (`bobc1` 3296 mV), `ldoc9` 3200 mV and `ldob2` 3075 mV; the CCI bus stays 0/0 (needs the meter) |
 | `0638` | scrub the boot-logo dot pill (dark/grey/dark bands at panel y 2126..2142, x from 648 growing right) in the straight present copy when the pattern is in any rect column; `mondriandot=0` logs only |
 | `0639` | touch report thread keeps the published finger state when a wake finds no report waiting, instead of reading the cleared buffer as a lift and restarting the gesture next wake |
+| `0657` | clean the 16 KiB GMU HFI buffer with the manual `dc civac` helper before the doorbell, before the CM3 start and before each reply poll; the doorbell-led flush raced the GMU and left 3 of 12 boots without a GPU service (`hfi vote r 0`, `cp clock cntl readback 0x0`), and 12 of 12 boots published the service after it |
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is

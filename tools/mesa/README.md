@@ -41,6 +41,15 @@ frame at 1440x3200.
   uploader: 39-44 µs idle, 71-73 µs active, 12-20 buffers, no >256 KiB
   buffer; 16 KiB blocks were tried first and gave 28 buffers / 47-50 µs sync
   for no net gain). Kernel buffer limit and handle hash are in xnu 0654.
+- `mondrian-no-warmup.patch` — disables the A725/A730 command-buffer-start
+  warm-up added by `mondrian-darwin.patch` (`MONDRIAN_NO_WARMUP` in
+  `fd6_context.cc` and `fd6_emit.cc`): the speculative Turnip compute
+  dispatch is the first command of the boot submission that wedges with
+  `gpusyncwrites=1`, and a libOSMesa built without it ran 24 boots with no
+  fence gate (21 with the CP started; 3 failed at the separate GMU HFI race
+  fixed in xnu 0657) against 2 of 12 wedged with it enabled. The code stays
+  compiled for reference and the conditions can be flipped in a local tree
+  for an A/B. Applied after the small-heaps patch when the marker is absent.
 
 ## Build
 
@@ -60,7 +69,7 @@ barrier (`freedreno_batch.h`) and the a7xx binning packet (`fd6_gmem.cc` naming
 `CP_SET_BIN_DATA5_OFFSET`). An edit to an existing hunk needs a fresh
 `out/mesa/mesa-25.0.7`. The CPU-write and small-heap patches are applied after
 the base patch when their markers (`MSM_SUBMIT_BO_CPU_WRITE`,
-`FD_BO_HEAP_BLOCK_SIZE (64`) are absent. In WSL: `source tools/wsl/env-ios.sh`
+`FD_BO_HEAP_BLOCK_SIZE (64`, `MONDRIAN_NO_WARMUP`) are absent. In WSL: `source tools/wsl/env-ios.sh`
 first, then run the script with `OUT=` pointing at a scratch directory (the
 same toolchain builds the GL library).
 

@@ -152,7 +152,21 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   bindless and shader BOs, untouched heap blocks), all legitimately
   GPU-written or marked on write, so no unmarked BO was identified and the
   cause stays open; a boot that looks glitched after `ring up` should be
-  reset. **Trap:** `tools/gpu/build.sh out/gpu` with no Mesa dir links
+  reset. A separate intermittent boot fault publishes no GPU service at all:
+  on 3 of 12 boots the GMU stopped answering HFI after `hfi core` (`hfi
+  vote r 0 cnt 0`, `hfi oob info 0x5`, `hfi hold r 0`), GX stayed unclocked
+  (`gfx pwr clk 0x2`, `cp clock cntl readback 0x0`) and the UI ran on the
+  non-Mesa renderer (`backboardd: no MondrianGPU ... stays iOS's`). The HFI
+  queue is cacheable kernel memory and `hfi_send` rang the GMU doorbell
+  before the cache clean (only `hfi_wait` flushed, after the doorbell);
+  `0657` flushes the 16 KiB HFI buffer before the doorbell and 12 of 12
+  boots then published the service and started the CP (9 of 12 before;
+  3 failed this way).
+  A warm-up-disabled libOSMesa (no A725/A730 compute dispatch;
+  `tools/mesa/mondrian-no-warmup.patch`) ran 24 boots with no CP fence
+  gate (21 with the CP started; the other 3 were the HFI fault), against
+  2 of 12 boots wedged with the warm-up enabled. **Trap:**
+  `tools/gpu/build.sh out/gpu` with no Mesa dir links
   `$HOME/libOSMesa*.dylib` (install name `/usr/lib/libOSMesa.8.dylib`), so
   the phone loads the stock libOSMesa; with `gpusyncwrites=1` that wedged
   five consecutive boots (`uc fence ... in 81000-88000 us` first).
@@ -263,7 +277,16 @@ Current blockers, in order:
    14:02 image). On the 14:10 image the vote holds at idle: `idle vote 2
    (285 MHz) 3 frames/s`, `gpuperf 2` for a minute on the home screen with
    the live Clock, and the idle reading is 66.9-68.9 °C against 70-71 °C
-   before (level 0). `0645` double-buffers the panel (present copies a
+   before (level 0). The home-screen live Clock icon itself was the 10 fps:
+   `-[SBHClockApplicationIconImageView isAnimationAllowed]` enables
+   `_setAnimating:`'s main-run-loop CADisplayLink at 10 frames a second
+   (`rate 10.0 a second`; a page without the Clock reads 0). Since
+   2026-12-17 the UI hook answers `isAnimationAllowed` NO by default
+   (`/private/var/vm/mondrian-clock-live` opts back in), taking the
+   unanimated path: the same home screen logs `rate 0.0-0.1 a second`
+   (occasional single frames), `gpuperf 2` with idle 58.7 °C level 0, and the
+   clock icon still redraws on the minute change (captures at 8:20 and 8:22
+   show the minute hand moved). `0645` double-buffers the panel (present copies a
    full frame into the back frame at 0xb91a0000; the tick flips SRC0 of
    both fetch streams to it only when START is clear; partial layers such
    as the 1125x2436 surface still write the front). `0647` extends the

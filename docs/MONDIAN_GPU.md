@@ -242,6 +242,23 @@ built for an immediate-mode GPU without tile memory.
   the OOB/hold command, and the CP start hangs on its first register access.
   With the match fixed the probe reports accepted `hfi perf/bw/vote` and the
   `hold`.
+- **A GMU doorbell can race the HFI queue clean (measured 2026-12-17).** On
+  3 of 12 boots the probe answered `hfi perf/bw/core r 1 cnt 3` and then
+  `hfi vote r 0 cnt 0`, `hfi oob info 0x5` and `hfi hold r 0 cnt 0`: the GMU
+  stopped answering. GX stayed unclocked (`gfx pwr clk 0x2`) and the CP start
+  refused at `cp hw clock cntl 0x0` / `cp clock cntl readback 0x0`;
+  `MondrianGPU: service published` never printed and userland logged
+  `backboardd: no MondrianGPU after 300 ms, the renderer stays iOS's`. The
+  same boot signature is in the 18:04 and 20:49 rings. The HFI queue is
+  cacheable kernel memory that the GMU reads through the SMMU from DRAM;
+  `mondrian_gpu_hfi_send` wrote it, did `dsb` and rang the doorbell at
+  `GMU_OFF(0x1f994)`, while the only cache clean was in
+  `mondrian_gpu_hfi_wait`'s poll loop, *after* the doorbell. A GMU woken
+  before the flush read the stale queue and the command was never answered.
+  `0657` flushes the 16 KiB HFI buffer before the doorbell; `hfi_wait` keeps
+  its poll flush for the reply. With `0657` 12 of 12 boots published the
+  service and started the CP, with no `cp clock cntl readback 0x0` (against
+  3 of 12 before).
 - **The CP runs.** The SMMU loop programmed only two of the four stream slots
   it had reserved, so SID 1 (BV) and 0x401 (LPAC) were unmatched: the SQE
   starts both engines on its first packet, their fetch hit an unmatched
@@ -585,7 +602,10 @@ built for an immediate-mode GPU without tile memory.
     five consecutive boots wedged (`uc fence ... in 81000-88000 us` first).
     `build-kernel.sh` now passes `${MONDRIAN_OSMESA_DIR:-/root/osmesa-test}`
     and `otool -L out/gpu/mondrian-gl.dylib` must name
-    `/private/var/vm/libOSMesa.8.dylib`. Until a root cause is found, a boot
+    `/private/var/vm/libOSMesa.8.dylib`. A warm-up-disabled libOSMesa
+    (`tools/mesa/mondrian-no-warmup.patch`) ran 24 boots with no fence gate
+    (21 with the CP started; 3 were the HFI fault above), against 2 of 12
+    wedged with the warm-up enabled. Until a root cause is found, a boot
     that looks glitched after `ring up` should be reset.
 
 - **Nothing on this board is IO-coherent, and XNU's cache helpers are a barrier
