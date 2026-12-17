@@ -334,7 +334,7 @@ measurement date.
 | Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
 | Thermal | works | `0635` four steps 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; level 1/2/3 caps measured (2026-12-17) | `docs/MONDIAN_POWER.md` | sensor calibration; GPU-domain cooling policy |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
-| Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), Bank 0/Bank 1, streaming: 128x128 1/1 and 60/60 (`data=24576`), 320x240 6/6 (`data=147456`), 1280x720 3/3 (`data=1413120`, bigger slots + 512 KiB SMMU table) (2026-12-17); VideoToolbox bridge open | `docs/MONDIAN_VIDEO.md` | VideoToolbox/userspace bridge |
+| Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), Bank 0/Bank 1, streaming: 128x128 1/1 and 60/60 (`data=24576`), 320x240 6/6 (`data=147456`), 1280x720 3/3 (`data=1413120`, bigger slots + 512 KiB SMMU table), `/dev/mondrian-video` NV12 frames read by `tools/mondrian-video-test.c` (2026-12-17); VideoToolbox bridge open | `docs/MONDIAN_VIDEO.md` | VideoToolbox/userspace bridge |
 | Camera | blocked | CCI reads 0/0; `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and the bus stays 0/0 | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | user meter reading at the camera connector |
 | Modem / mobile data | unknown | not started; `modem` FAT not stock since 2026-12-01 | `NOTES.md`; `docs/REFERENCE_PORTS.md` | separate project; user approval to restore FAT |
 | Stability | partial | `mediaserverd` 2, `bluetoothd` 2, `driverkitd` 3 crashes per boot | `NOTES.md` | fixed by the rows above |
@@ -688,6 +688,12 @@ build of 2026-12-17), including the foreground Photos card, and Settings and
 Safari keep their snapshots.
 
 ### 8. Video, HEVC and audio
+
+`/dev/mondrian-video` streams captured NV12 frames to userland as a 32-byte
+header plus pixels (`mondrianvideo=1`); `tools/mondrian-video-test.c` read the
+three 1280x720 frames (`stride=1280 scan=736 size=1413120`) with changing Y
+data. The node name passed to `devfs_make_node` is relative to `/dev`; a full
+path makes the device unreachable (`ENOENT`).
 
 `0420` decodes on `vpu20_4v.mbn` (2026-12-17): both non-secure SMMU SIDs
 `0x2180` and `0x2187` route to the one context bank, the session releases

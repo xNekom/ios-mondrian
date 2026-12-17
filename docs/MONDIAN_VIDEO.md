@@ -248,3 +248,29 @@ The 720p Y samples change between frames (`4b 4c 51 51`, `51 4c 51 51`,
 `51 93 ...`), and the session closes cleanly. Larger than 720p (1080p raw =
 3,133,440 bytes per slot) would need another layout change; the present one is
 sized for the frames a VideoToolbox bridge needs first.
+
+## Userland NV12 frames over /dev/mondrian-video (2026-12-17)
+
+With `mondrianvenus=1 mondrianvideo=1`, the worker keeps filled raw slots
+instead of requeueing them and exposes `/dev/mondrian-video` (major created
+with `cdevsw_add`, mode 0666). The name passed to `devfs_make_node` is
+`mondrian-video`, not `/dev/mondrian-video`: a full path creates
+`/dev/dev/...` and userland gets `ENOENT` (the trap `0518` fixed for the
+haptic node).
+
+Each `read()` consumes a serialized stream, per frame: a 32-byte
+`struct mv_hdr` (`magic=0x56494445`, frame, width, height, stride,
+scanlines, data_size, flags) followed by `data_size` bytes of NV12
+(`stride * scanlines * 3 / 2`). `tools/mondrian-video-test.c`
+(`tools/build-mondrian-video-test.sh`) reads it. Measured on the 1280x720
+sample:
+
+    MONDRIAN VIDEO TEST: open ok
+    MONDRIAN VIDEO TEST: frame 0 1280x720 stride=1280 scan=736 size=1413120 flags=0x0 Y[0]=4b Ymean=123
+    MONDRIAN VIDEO TEST: frame 1 1280x720 stride=1280 scan=736 size=1413120 flags=0x0 Y[0]=51 Ymean=123
+    MONDRIAN VIDEO TEST: frame 2 1280x720 stride=1280 scan=736 size=1413120 flags=0x0 Y[0]=51 Ymean=123
+    MONDRIAN VIDEO TEST: done frames=3
+
+The probe still decodes the fixed `/private/var/vm/venus.hevc` once at boot;
+feeding arbitrary streams per VideoToolbox session is the next kernel-side
+step for the `venusd`/`vtvenus` bridge.
