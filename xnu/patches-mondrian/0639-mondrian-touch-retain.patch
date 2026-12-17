@@ -1,0 +1,74 @@
+xnu 0639: keep the finger down when a touch wake finds no report
+
+The report thread zeroed its per-wake state on every drain pass and
+published from the first pass. A wake whose first (or last) look found
+no report waiting read the cleared leftover buffer as an empty report:
+`now` went to zero and publish sent finger-up, then the next wake with
+a fresh report sent finger-down again. At a 100 Hz part against a
+120 Hz wake that churns several times a second and restarts the
+gesture at the UI, which reads as a finger drag moving in 40-100 ms
+steps whatever the renderer does (reported on the phone 2026-12-17
+as a non-fluid finger slide; the step cadence was already in the
+thread's own ring239 note).
+
+Start each wake from the published state and only replace it when a
+report was actually waiting (IRQ low at the sample) or carries points;
+an empty buffer with nothing waiting keeps the retained position,
+stops the drain, and publishes a repeat instead of a lift. A genuine
+lift still arrives as a waiting report with no points for the finger,
+so `now` zeroes and the up event fires as before.
+diff --git a/bsd/dev/mondrian_touch.c b/bsd/dev/mondrian_touch.c
+index 7b75ec1..af09291 100644
+--- a/bsd/dev/mondrian_touch.c
++++ b/bsd/dev/mondrian_touch.c
+@@ -1959,6 +1959,14 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 
+ 		(void)tsleep((caddr_t)&mondrian_touch_data_addr, PZERO - 1, "mtouch", 1);
+ 		mondrian_touch_polls++;
++		/*
++		 * Start from the state the UI already has. A pass that finds no
++		 * report waiting keeps it (below), so a wake with nothing new
++		 * repeats the last position instead of lifting the finger.
++		 */
++		for (i = 0; i < MONDRIAN_TOUCH_FINGERS; i++) {
++			now[i] = was[i];
++		}
+ 		/*
+ 		 * Drain what the part has queued. Its line stays low while a report
+ 		 * waits and one zero byte at the report address releases it, so a
+@@ -1969,6 +1977,7 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 		 */
+ 		for (passes = 0; passes < 4; passes++) {
+ 			bool down = false;
++			bool waiting = false;
+ 
+ 			/*
+ 			 * The line is low while a report waits, but only until the part
+@@ -1991,6 +2000,7 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 				mondrian_touch_irq_samples++;
+ 				if (level == 0) {
+ 					mondrian_touch_irq_low++;
++					waiting = true;
+ 				}
+ 				if (!mondrian_touch_poll && !down && level != 0) {
+ 					break;
+@@ -2000,6 +2010,19 @@ mondrian_touch_thread(void *arg, wait_result_t wait)
+ 			mondrian_touch_reports_read++;
+ 			num = head[2] & 0x0f;
+ 			mondrian_touch_points[num < 5 ? num : 5]++;
++			if (!waiting && (num == 0 || num > MONDRIAN_TOUCH_FINGERS)) {
++				/*
++				 * No report was waiting when this pass looked: the
++				 * buffer holds the cleared leftover of the previous
++				 * read, not a lift. Keep the retained state and stop
++				 * draining. Treating this as an empty report zeroed
++				 * `now` and published a finger-up, then the next
++				 * wake published down again, which restarted the
++				 * gesture at the UI and read as drags in 40-100 ms
++				 * steps (measured 2026-12-17).
++				 */
++				break;
++			}
+ 			if (num > MONDRIAN_TOUCH_FINGERS) {
+ 				num = MONDRIAN_TOUCH_FINGERS;
+ 			}
