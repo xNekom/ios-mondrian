@@ -68,11 +68,11 @@ static void bridge_chain_dump(const char *tag, CGImageRef image);
 static void bridge_capture_check(void);
 static void bridge_app_snapshot_watch(void);
 static void bridge_app_snapshot_tick(void);
+static CGImageRef bridge_card_replace(id layer, CGImageRef image);
 
 /* Prefix for a dump made from a named checkpoint, so a picture converted from
  * the cache can be told from one converted on its way to a layer. */
 static const char *bridge_dump_tag;
-static CGImageRef bridge_last_app_image;
 
 /*
  * The pictures apps made for themselves, by bundle id. The switcher can hold a
@@ -87,15 +87,6 @@ static struct {
 } bridge_app_snaps[BRIDGE_SNAP_SLOTS];
 static unsigned bridge_app_snap_next;
 
-/*
- * The order in which the snapshot service was asked for a card's app. The card
- * view itself does not name its bundle (measured: the chain from the card's
- * UIImageView answers none of displayItem, appLayout, bundleIdentifier), so the
- * request that produced the card is what says which app it is.
- */
-#define BRIDGE_CARD_QUEUE 8
-static char bridge_card_queue[BRIDGE_CARD_QUEUE][96];
-static unsigned bridge_card_queue_head, bridge_card_queue_tail;
 /*
  * The cards' filled slots, one per (source, size). The switcher's strip draws every card from
  * its own app image, so a single slot rescales the whole strip on each pass; eight slots keep
@@ -880,8 +871,14 @@ bridge_get_contents(id self, SEL cmd)
 	if (commit && real != nil && !bridge_off() &&
 	    CFGetTypeID((CFTypeRef)real) == CGImageGetTypeID()) {
 		CGImageRef image = (CGImageRef)real;
-		size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+		CGImageRef card = bridge_card_replace(self, image);
+		size_t w, h;
 
+		if (card != NULL) {
+			image = card;
+		}
+		w = CGImageGetWidth(image);
+		h = CGImageGetHeight(image);
 		if (w >= 4 && h >= 4) {
 			IOSurfaceRef surface = bridge_commit_surface(self, image);
 			bool made = false;
@@ -1225,13 +1222,18 @@ bridge_card_bid(id view, char *buf, size_t len)
 	unsigned depth;
 
 	buf[0] = '\0';
-	for (depth = 0; depth < 12 && node != nil; depth++) {
+	for (depth = 0; depth < 24 && node != nil; depth++) {
 		id item = nil;
 
 		/*
-		 * The display item is what the switcher builds a card from. Two
-		 * shapes occur: the view carries `displayItem` itself, or it
-		 * carries an `appLayout` that owns one.
+		 * The display item is what the switcher builds a card from. Three
+		 * shapes occur: the view carries `displayItem` itself, or it carries
+		 * an `appLayout` (`SBAppSwitcherReusableSnapshotView` has this
+		 * property) whose `displayItem` or `centerItem` is the display item.
+		 * `SBAppLayout` has no `-displayItem` (measured from the extracted
+		 * SpringBoard.framework Mach-O: its properties are
+		 * centerItem/floatingItem), so the old test stopped at the layout and
+		 * never found the app.
 		 */
 		if ([node respondsToSelector:sel_registerName("displayItem")]) {
 			item = ((id (*)(id, SEL))objc_msgSend)(node,
@@ -1241,10 +1243,42 @@ bridge_card_bid(id view, char *buf, size_t len)
 			id layout = ((id (*)(id, SEL))objc_msgSend)(node,
 			    sel_registerName("appLayout"));
 
-			if (layout != nil && [layout respondsToSelector:
-			    sel_registerName("displayItem")]) {
-				item = ((id (*)(id, SEL))objc_msgSend)(layout,
-				    sel_registerName("displayItem"));
+			if (layout != nil) {
+				if ([layout respondsToSelector:
+				    sel_registerName("displayItem")]) {
+					item = ((id (*)(id, SEL))objc_msgSend)(
+					    layout, sel_registerName("displayItem"));
+				} else if ([layout respondsToSelector:
+				    sel_registerName("centerItem")]) {
+					item = ((id (*)(id, SEL))objc_msgSend)(
+					    layout, sel_registerName("centerItem"));
+				}
+				if (item == nil && [layout respondsToSelector:
+				    sel_registerName("floatingItem")]) {
+					item = ((id (*)(id, SEL))objc_msgSend)(
+					    layout, sel_registerName("floatingItem"));
+				}
+				if (item == nil && [layout respondsToSelector:
+				    sel_registerName("allItems")]) {
+					id all = ((id (*)(id, SEL))objc_msgSend)(
+					    layout, sel_registerName("allItems"));
+
+					if (all != nil &&
+					    [all respondsToSelector:
+					    sel_registerName("count")]) {
+						NSUInteger n = ((NSUInteger (*)(id, SEL))
+						    objc_msgSend)(all,
+						    sel_registerName("count"));
+
+						if (n > 0 && [all respondsToSelector:
+						    sel_registerName("objectAtIndex:")]) {
+							item = ((id (*)(id, SEL, NSUInteger))
+							    objc_msgSend)(all,
+							    sel_registerName(
+							    "objectAtIndex:"), 0);
+						}
+					}
+				}
 			}
 		}
 		if (item != nil && [item respondsToSelector:
@@ -1295,6 +1329,9 @@ bridge_card_bid(id view, char *buf, size_t len)
 				}
 			}
 		}
+		if (![node respondsToSelector:sel_registerName("superview")]) {
+			break;
+		}
 		node = ((id (*)(id, SEL))objc_msgSend)(node,
 		    sel_registerName("superview"));
 	}
@@ -1341,51 +1378,19 @@ bridge_app_image_for(const char *bid)
 		 * A named app with no app snapshot keeps its own server image.
 		 * Falling back to the last app picture put Photos' snapshot on
 		 * Safari's card (measured 2026-12-16: only Photos had a PNG, so
-		 * the first card patched drew Photos). The fallback is for a card
-		 * whose view chain and queue gave no bundle id at all.
+		 * the first card patched drew Photos).
 		 */
 		return NULL;
 	}
-	return bridge_last_app_image;
-}
-
-/* The app a snapshot request was for, in request order. Consecutive repeats are
- * one card asked twice, not two cards. */
-static void
-bridge_card_note(const char *bid)
-{
-	unsigned prev;
-
-	if (bid == NULL || bid[0] == '\0') {
-		return;
-	}
-	if (bridge_card_queue_tail != bridge_card_queue_head) {
-		prev = (bridge_card_queue_tail + BRIDGE_CARD_QUEUE - 1) %
-		    BRIDGE_CARD_QUEUE;
-		if (strcmp(bridge_card_queue[prev], bid) == 0) {
-			return;
-		}
-	}
-	snprintf(bridge_card_queue[bridge_card_queue_tail],
-	    sizeof(bridge_card_queue[bridge_card_queue_tail]), "%s", bid);
-	bridge_card_queue_tail = (bridge_card_queue_tail + 1) %
-	    BRIDGE_CARD_QUEUE;
-	if (bridge_card_queue_tail == bridge_card_queue_head) {
-		bridge_card_queue_head = (bridge_card_queue_head + 1) %
-		    BRIDGE_CARD_QUEUE;
-	}
-}
-
-static bool
-bridge_card_next(char *bid, size_t len)
-{
-	if (bid == NULL || bridge_card_queue_head == bridge_card_queue_tail) {
-		return false;
-	}
-	snprintf(bid, len, "%s", bridge_card_queue[bridge_card_queue_head]);
-	bridge_card_queue_head = (bridge_card_queue_head + 1) %
-	    BRIDGE_CARD_QUEUE;
-	return true;
+	/*
+	 * No bundle id at all: the queue was exhausted or the view chain
+	 * named nothing. Do not guess with another app's picture: the
+	 * snapshot cache substitution already has the right card image, and
+	 * a fallback here overwrote every later card with the last app
+	 * (measured 2026-12-17: after swiping the strip, nine `CARD -` fills
+	 * put Photos on the other cards).
+	 */
+	return NULL;
 }
 
 /*
@@ -1477,6 +1482,59 @@ bridge_card_scaled(CGImageRef src, size_t w, size_t h)
 	return bridge_card_slots[slot].scaled;
 }
 
+/*
+ * Replace a switcher card's server picture (allocator poison or black) with
+ * the app's own snapshot at the card's exact pixel size. The app comes from
+ * the view chain's appLayout (centerItem -> displayItem.bundleIdentifier); no
+ * request-order queue or last-app fallback is used, because both mapped wrong
+ * apps onto cards as soon as the request count differed from the card layers.
+ * Called for both setContents: and the CoreAnimation commit read: the focused
+ * card's layer is a subclass whose setter bypasses our swizzle and only the
+ * commit sees its CGImage.
+ */
+static CGImageRef
+bridge_card_replace(id layer, CGImageRef image)
+{
+	size_t w, h;
+	id delegate;
+	char bid[96];
+	CGImageRef src, filled;
+	char line[200];
+
+	if (layer == nil || image == NULL || bridge_off()) {
+		return NULL;
+	}
+	if (CFGetTypeID((CFTypeRef)image) != CGImageGetTypeID()) {
+		return NULL;
+	}
+	w = CGImageGetWidth(image);
+	h = CGImageGetHeight(image);
+	if (w < 900 || h < 1800 || !bridge_is_card_layer(layer)) {
+		return NULL;
+	}
+	delegate = ((id (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("delegate"));
+	if (delegate == nil) {
+		return NULL;
+	}
+	bid[0] = '\0';
+	bridge_card_bid(delegate, bid, sizeof(bid));
+	if (bid[0] == '\0') {
+		return NULL;
+	}
+	src = bridge_app_image_for(bid);
+	if (src == NULL) {
+		return NULL;
+	}
+	filled = bridge_card_scaled(src, w, h);
+	if (filled == NULL) {
+		return NULL;
+	}
+	snprintf(line, sizeof(line), "CARD %s filled %zux%zu", bid, w, h);
+	bridge_chain_line(line);
+	return filled;
+}
+
 static void
 bridge_set_contents(id self, SEL cmd, id contents)
 {
@@ -1502,52 +1560,11 @@ bridge_set_contents(id self, SEL cmd, id contents)
 		 * bounds select the card-sized ones; the app is taken from the
 		 * snapshot-request order, then from the view chain.
 		 */
-		if (w >= 900 && h >= 1800 && bridge_is_card_layer(self)) {
-			id delegate = ((id (*)(id, SEL))objc_msgSend)(self,
-			    sel_registerName("delegate"));
-			const char *owner = delegate != nil ?
-			    object_getClassName(delegate) : NULL;
+		{
+			CGImageRef filled = bridge_card_replace(self, image);
 
-			if (owner != NULL && strstr(owner, "UIImageView") != NULL) {
-				char bid[96];
-				CGImageRef src;
-
-				/*
-				 * The card view does not name its bundle, but the
-				 * snapshot request that built it does, and those
-				 * requests arrive in card order; the view chain is
-				 * the fallback when the queue is empty.
-				 */
-				if (!bridge_card_next(bid, sizeof(bid))) {
-					bid[0] = '\0';
-					bridge_card_bid(delegate, bid,
-					    sizeof(bid));
-				}
-				src = bridge_app_image_for(
-				    bid[0] != '\0' ? bid : NULL);
-				if (src != NULL) {
-					/*
-					 * Fill the card's own pixel slot. A smaller
-					 * picture leaves the rest of the card to
-					 * the layer's gravity (measured: content on
-					 * the left, black on the right), so the
-					 * replacement is the app's picture drawn at
-					 * the size of the image it replaces.
-					 */
-					CGImageRef filled =
-					    bridge_card_scaled(src, w, h);
-
-					if (filled != NULL) {
-						char line[200];
-
-						image = filled;
-						snprintf(line, sizeof(line),
-						    "CARD %s filled %zux%zu",
-						    bid[0] != '\0' ? bid : "-",
-						    w, h);
-						bridge_chain_line(line);
-					}
-				}
+			if (filled != NULL) {
+				image = filled;
 			}
 		}
 		if (w >= 4 && h >= 4) {
@@ -2289,13 +2306,6 @@ bridge_snap_from_app(id request)
 		bridge_patch_fail("no utf8", NULL);
 		return nil;
 	}
-	/*
-	 * Note the app in request order whether or not its PNG is on disk:
-	 * card layers are matched by consuming this queue in order, so a
-	 * missing PNG's entry must still advance the queue or the next card
-	 * takes the wrong app's picture.
-	 */
-	bridge_card_note(utf8);
 	snprintf(path_bytes, sizeof(path_bytes),
 	    "/private/var/mobile/Library/Preferences/"
 	    "mondrian-app-snap-%s.png", utf8);
@@ -2319,9 +2329,6 @@ bridge_snap_from_app(id request)
 		bridge_patch_fail("no cgimage", path_bytes);
 		return nil;
 	}
-	if (bridge_last_app_image != NULL) {
-		CGImageRelease(bridge_last_app_image);
-	}
 	{
 		/* The status bar is not in the window: paint its rows with the
 		 * app's own colour before the picture is stored or wrapped. */
@@ -2331,7 +2338,6 @@ bridge_snap_from_app(id request)
 		if (filled == NULL) {
 			filled = CGImageRetain(cg);
 		}
-		bridge_last_app_image = CGImageRetain(filled);
 		bridge_remember_app_image(utf8, filled);
 		made = ((id (*)(id, SEL))objc_msgSend)((id)xb,
 		    sel_registerName("alloc"));

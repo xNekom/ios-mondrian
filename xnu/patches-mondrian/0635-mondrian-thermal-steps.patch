@@ -1,0 +1,194 @@
+xnu 0635: stepped thermal ceiling without the row-0 floor
+
+The thermal loop had two levels: 72 C capped each domain to three fifths of
+its rows and 84 C dropped every domain to row 0 (300/633/787 MHz), which
+measured 10-11 fps on the UI at the hardware's own throttle point. Split the
+ceiling into four steps at 72/76/80/84 C with caps of 3/5, 1/2, 2/5 and 1/4
+of the rows (floor two rows, never row 0), and release one step at a time
+with 4 C of hysteresis per step (7 C for level 1). thermalthr=N moves all
+four thresholds with the same 4 C spacing. `tools/usb-ring.py thermal` still
+prints the level and the per-domain rows and ceilings.
+diff --git a/bsd/dev/mondrian_cpufreq.c b/bsd/dev/mondrian_cpufreq.c
+--- a/bsd/dev/mondrian_cpufreq.c
++++ b/bsd/dev/mondrian_cpufreq.c
+@@ -283,10 +283,12 @@
+ }
+ 
+ /*
+- * The thermal ceiling. Level 0 releases it, 1 allows three fifths of each
+- * domain's rows and 2 only the lowest row. The governor keeps running
+- * underneath, so releasing gives the frequency back to whatever the load asks
+- * for instead of to a value picked here.
++ * The thermal ceiling. Level 0 releases it; levels 1..4 step the ceiling down
++ * through the rows (three fifths, one half, two fifths and a quarter with a
++ * floor of two rows) so the UI keeps runnable clocks instead of dropping every
++ * domain to row 0. The governor keeps running underneath, so releasing gives
++ * the frequency back to whatever the load asks for instead of to a value
++ * picked here.
+  */
+ void
+ mondrian_cpufreq_level(unsigned int level)
+@@ -301,12 +303,29 @@
+ 			md_ceiling[d] = -1;
+ 			continue;
+ 		}
+-		if (level >= 2) {
+-			cap = 0;
+-		} else if (level == 1) {
+-			cap = (int32_t)((md[d].rows * 3u) / 5u);
+-			if (cap >= (int32_t)md[d].rows) {
+-				cap = (int32_t)md[d].rows - 1;
++		if (level > 0) {
++			uint32_t rows = md[d].rows;
++			uint32_t num, den;
++
++			if (level == 1) {
++				num = 3;
++				den = 5;
++			} else if (level == 2) {
++				num = 1;
++				den = 2;
++			} else if (level == 3) {
++				num = 2;
++				den = 5;
++			} else {
++				num = 1;
++				den = 4;
++			}
++			cap = (int32_t)((rows * num) / den);
++			if (level >= 4 && cap < 2) {
++				cap = 2;
++			}
++			if (cap >= (int32_t)rows) {
++				cap = (int32_t)rows - 1;
+ 			}
+ 		}
+ 		md_ceiling[d] = cap;
+diff --git a/bsd/dev/mondrian_thermal.c b/bsd/dev/mondrian_thermal.c
+--- a/bsd/dev/mondrian_thermal.c
++++ b/bsd/dev/mondrian_thermal.c
+@@ -9,15 +9,17 @@
+  *
+  * The estimate is a fit, not a calibration (0.1 C per code and 1.6 C of offset,
+  * residual 2 C -- see mondrian_tsens.c), so the thresholds are conservative and
+- * the hysteresis is wide: cap at 72 C, cap hard at 84 C, release below 65 C.
+- * The SoC throttles itself at 83-86 C (measured 2026-12-07: at that temperature
+- * the panel copy and the fence wait doubled even with this loop off), so the
+- * hard cap now arrives where the hardware's own limit is instead of 12 C early,
+- * when it took a usable UI down to its lowest row.
++ * the hysteresis is wide: four steps at 72, 76, 80 and 84 C, with a one-step
++ * 4 C release band and the old 7 C band for level 1. The SoC throttles itself
++ * at 83-86 C (measured 2026-12-07: at that temperature the panel copy and the
++ * fence wait doubled even with this loop off), so the last step arrives where
++ * the hardware's own limit is; it caps at a quarter of the rows (floor two
++ * rows) instead of parking every domain at row 0, which measured 10-11 fps on
++ * the UI.
+  *
+  * mondriantherm=0 turns the loop off and thermalthr=N moves the first threshold
+- * to N C (the second follows 10 C above, the release 7 C below), which is how
+- * the decision can be exercised on a phone that sits at 40 C.
++ * to N C (the steps follow 4 C apart, the release 7 C below), which is how the
++ * decision can be exercised on a phone that sits at 40 C.
+  */
+ #include <sys/param.h>
+ #include <sys/systm.h>
+@@ -36,15 +38,19 @@
+ extern void delay(int us);
+ 
+ #define MONDRIAN_THERM_HZ	2	/* samples a second */
+-#define MONDRIAN_THERM_L1	72000	/* mC: three fifths of the rows */
+-#define MONDRIAN_THERM_L2	84000	/* mC: the lowest row */
+-#define MONDRIAN_THERM_HYST	7000	/* mC below L1 that releases */
++#define MONDRIAN_THERM_L1	72000	/* mC: first step, three fifths of the rows */
++#define MONDRIAN_THERM_STEP	4000	/* mC between steps 2..4 */
++#define MONDRIAN_THERM_HYST	7000	/* mC below L1 that releases level 1 */
++#define MONDRIAN_THERM_STEP_HYST	4000	/* mC below a step that drops one */
+ #define MONDRIAN_THERM_BURN_MAX	300	/* seconds */
+ 
+ static int mt_level;
+-static int mt_l1 = MONDRIAN_THERM_L1;
+-static int mt_l2 = MONDRIAN_THERM_L2;
+-static int mt_release = MONDRIAN_THERM_L1 - MONDRIAN_THERM_HYST;
++static int mt_thr[4] = {
++	MONDRIAN_THERM_L1,
++	MONDRIAN_THERM_L1 + MONDRIAN_THERM_STEP,
++	MONDRIAN_THERM_L1 + 2 * MONDRIAN_THERM_STEP,
++	MONDRIAN_THERM_L1 + 3 * MONDRIAN_THERM_STEP,
++};
+ 
+ int
+ mondrian_thermal_level(void)
+@@ -59,29 +65,41 @@
+ }
+ 
+ /*
+- * Two levels and nothing else. A hotter reading raises the level at once; a
+- * cooler one only releases it once the reading is MONDRIAN_THERM_HYST below
+- * the threshold, which is what keeps a phone sitting at the threshold from
+- * capping and releasing on every sample.
++ * Four steps. A hotter reading raises the level at once to the step its
++ * threshold names; a cooler one releases one step at a time, each step needing
++ * the reading to fall below its threshold by its hysteresis, so the frequency
++ * comes back gradually instead of jumping straight to level 0.
+  */
+ static void
+ mt_decide(int mc)
+ {
+ 	int level = mt_level;
++	int want = 0;
++	int i;
+ 
+ 	if (mc < 0) {
+ 		return;				/* no sensor, no decision */
+ 	}
+-	if (mc >= mt_l2) {
+-		level = 2;
+-	} else if (mc >= mt_l1) {
+-		if (level < 1) {
+-			level = 1;
++	for (i = 3; i >= 0; i--) {
++		if (mc >= mt_thr[i]) {
++			want = i + 1;
++			break;
+ 		}
+-	} else if (mc <= mt_release) {
+-		level = 0;
+-	} else if (level == 0) {
+-		return;				/* inside the band: hold */
++	}
++	if (want > level) {
++		level = want;
++	} else if (want < level) {
++		while (level > want) {
++			int below = mt_thr[level - 1] -
++			    (level == 1 ? MONDRIAN_THERM_HYST :
++			    MONDRIAN_THERM_STEP_HYST);
++
++			if (mc <= below) {
++				level--;
++			} else {
++				break;
++			}
++		}
+ 	}
+ 	if (level == mt_level) {
+ 		return;
+@@ -118,11 +136,13 @@
+ 	}
+ 	if (PE_parse_boot_argn("thermalthr", &thr, sizeof(thr)) && thr > 0 &&
+ 	    thr < 100) {
+-		mt_l1 = thr * 1000;
+-		mt_l2 = mt_l1 + 10000;
+-		mt_release = mt_l1 - MONDRIAN_THERM_HYST;
+-		printf("MONDRIAN THERM: %d C caps, %d C caps hard, %d C releases\n",
+-		    mt_l1 / 1000, mt_l2 / 1000, mt_release / 1000);
++		for (int i = 0; i < 4; i++) {
++			mt_thr[i] = thr * 1000 + i * MONDRIAN_THERM_STEP;
++		}
++		printf("MONDRIAN THERM: %d C caps, steps %d %d %d, %d C releases\n",
++		    mt_thr[0] / 1000, mt_thr[1] / 1000, mt_thr[2] / 1000,
++		    mt_thr[3] / 1000,
++		    (mt_thr[0] - MONDRIAN_THERM_HYST) / 1000);
+ 	}
+ 	if (kernel_thread_start(mondrian_thermal_thread, NULL, &thread) !=
+ 	    KERN_SUCCESS) {
