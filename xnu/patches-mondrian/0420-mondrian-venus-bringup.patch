@@ -48,10 +48,10 @@ index b432224..1f8930e 100644
  		mondrian_spmi_probe();
 diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
 new file mode 100644
-index 0000000..859d027
+index 0000000..bdab01d
 --- /dev/null
 +++ b/bsd/dev/mondrian_venus.c
-@@ -0,0 +1,3174 @@
+@@ -0,0 +1,3449 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN VENUS V1: PAS 9 load and polled HFI system-property proof.
@@ -289,8 +289,10 @@ index 0000000..859d027
 +#define VENUS_HFI_PROP_POC 0x03000128u
 +#define VENUS_HFI_PROP_HOST_MAX 0x03000123u
 +#define VENUS_HFI_PROP_SIGNAL_COLOR 0x03000155u
++#define VENUS_HFI_PROP_PICTURE_TYPE 0x03000162u
 +#define VENUS_HFI_PROP_OPB_ENABLE 0x03000184u
 +#define VENUS_HFI_PROP_COMV_COUNT 0x03000193u
++#define VENUS_HFI_PROP_PIPE 0x0300010bu
 +#define VENUS_HFI_PAYLOAD_STRUCTURE 5u
 +#define VENUS_HFI_PAYLOAD_32_PACKED 0x0au
 +#define VENUS_HFI_PAYLOAD_64_PACKED 0x0du
@@ -307,6 +309,7 @@ index 0000000..859d027
 +#define VENUS_HFI_BUFFER_NON_COMV 0x0bu
 +#define VENUS_HFI_BUFFER_PERSIST 0x0cu
 +#define VENUS_HFI_BUF_NONSECURE 0x200u
++#define VENUS_HFI_BUF_RELEASE 0x1u
 +#define VENUS_HFI_BUF_CODEC_CONFIG 0x100u
 +#define VENUS_HFI_BUF_CODEC_CONFIG 0x100u
 +#define VENUS_HFI_COLOR_NV12    1u
@@ -347,6 +350,18 @@ index 0000000..859d027
 +#define VENUS_PERSIST_PA        0xa9400000ULL
 +#define VENUS_PERSIST_MAP       0x00200000u
 +#define VENUS_PERSIST_SIZE      0x00100000u
++/*
++ * The SM8475 firmware pauses input on the first INPUT_PORT_SETTINGS_CHANGE.
++ * It expects Bank 0 internal buffers released by signature and a disjoint
++ * Bank 1 queued before RESUME(bitstream); the UniXNU-zizhan decode plan
++ * measured this on the same vpu20_4v.mbn.
++ */
++#define VENUS_BIN1_PA           0xa9600000ULL
++#define VENUS_COMV1_PA          0xa9e00000ULL
++#define VENUS_NONCOMV1_PA       0xa9f00000ULL
++#define VENUS_LINE1_PA          0xaa100000ULL
++#define VENUS_BANK1_PA          VENUS_BIN1_PA
++#define VENUS_BANK1_MAP         0x00d00000u
 +
 +/* PIL SCM command numbers; Linux qcom_scm.c and the MIT donor agree. */
 +#define VENUS_SCM_PIL_BASE      0x42000200u
@@ -395,6 +410,7 @@ index 0000000..859d027
 +#define VENUS_SMMU_TABLE_ATTR  0x0000000000000003ULL
 +#define VENUS_SMMU_ASID        0x2180u
 +#define VENUS_SMMU_SID0        0x2180u
++#define VENUS_SMMU_SID_PIXEL   0x2187u /* non_secure_pixel_cb iommus <&apps_smmu 0x2187 0x400> */
 +#define VENUS_SMMU_SID_MASK    0x400u  /* DT iommus <&apps_smmu 0x2180 0x400> */
 +#define VENUS_SMMU_BANK_CAP    78u
 +#define VENUS_SMMU_SMR_CAP     120u
@@ -437,7 +453,7 @@ index 0000000..859d027
 +static vm_offset_t venus_core, venus_videocc, venus_fw_va, venus_queue_va,
 +    venus_aux_va, venus_bs_va, venus_dpb_va, venus_raw_va, venus_bin_va,
 +    venus_comv_va, venus_noncomv_va, venus_line_va, venus_partial_va,
-+    venus_persist_va;
++    venus_persist_va, venus_bank1_va;
 +static uint32_t venus_header_id, venus_packet_id;
 +static uint8_t venus_fw_bounce[4096];
 +static uint32_t venus_response[VENUS_MAX_PACKET_SIZE / 4u];
@@ -1362,7 +1378,7 @@ index 0000000..859d027
 +        valid = (venus_smmu.idr0 & (1u << 8)) ? !!(s2cr & 0x400u) :
 +            !!(smr & 0x80000000u);
 +        if (!valid) {
-+            if (found < 1) {
++            if (found < 2) {
 +                venus_smmu.slot[found++] = n;
 +            }
 +            continue;
@@ -1370,12 +1386,13 @@ index 0000000..859d027
 +        id = smr & 0xffffu;
 +        mask = (smr >> 16) & ((venus_smmu.idr0 & (1u << 8)) ?
 +            0xffffu : 0x7fffu);
-+        if (((VENUS_SMMU_SID0 ^ id) & ~mask & sid_mask) == 0) {
++        if (((VENUS_SMMU_SID0 ^ id) & ~mask & sid_mask) == 0 ||
++            ((VENUS_SMMU_SID_PIXEL ^ id) & ~mask & sid_mask) == 0) {
 +            venus_log("SMR slot %u already matches Venus SID", n);
 +            return -1;
 +        }
 +    }
-+    return found == 1 ? 0 : -1;
++    return found == 2 ? 0 : -1;
 +}
 +
 +static void
@@ -1476,7 +1493,9 @@ index 0000000..859d027
 +        venus_pt_map_range(VENUS_PARTIAL_PA, VENUS_PARTIAL_PA,
 +        VENUS_PARTIAL_MAP) ||
 +        venus_pt_map_range(VENUS_PERSIST_PA, VENUS_PERSIST_PA,
-+        VENUS_PERSIST_MAP)) {
++        VENUS_PERSIST_MAP) ||
++        venus_pt_map_range(VENUS_BANK1_PA, VENUS_BANK1_PA,
++        VENUS_BANK1_MAP)) {
 +        venus_log("smmu: buffer map failed table_next=0x%x",
 +            venus_smmu.table_next);
 +        return -1;
@@ -1496,7 +1515,9 @@ index 0000000..859d027
 +        venus_pt_shadow(VENUS_NONCOMV_PA, VENUS_NONCOMV_PA) ||
 +        venus_pt_shadow(VENUS_LINE_PA, VENUS_LINE_PA) ||
 +        venus_pt_shadow(VENUS_PARTIAL_PA, VENUS_PARTIAL_PA) ||
-+        venus_pt_shadow(VENUS_PERSIST_PA, VENUS_PERSIST_PA)) {
++        venus_pt_shadow(VENUS_PERSIST_PA, VENUS_PERSIST_PA) ||
++        venus_pt_shadow(VENUS_BANK1_PA, VENUS_BANK1_PA) ||
++        venus_pt_shadow(VENUS_LINE1_PA, VENUS_LINE1_PA)) {
 +        venus_log("smmu: table shadow failed");
 +        return -1;
 +    }
@@ -1539,8 +1560,8 @@ index 0000000..859d027
 +        return -1;
 +    }
 +    venus_smmu_step("smr");
-+    for (i = 0; i < 1; i++) {
-+        uint32_t sid = VENUS_SMMU_SID0;
++    for (i = 0; i < 2; i++) {
++        uint32_t sid = i == 0 ? VENUS_SMMU_SID0 : VENUS_SMMU_SID_PIXEL;
 +        uint32_t smr = venus_smmu.valid_smr |
 +            (VENUS_SMMU_SID_MASK << 16) | sid;
 +        uint32_t route = venus_smmu.bank | venus_smmu.valid_s2cr;
@@ -1563,8 +1584,8 @@ index 0000000..859d027
 +        }
 +    }
 +    venus_smmu.attached = 1;
-+    venus_log("smmu cb=%u asid=0x%x sid=0x2180 mask=0x400 table=0x%llx",
-+        venus_smmu.bank, VENUS_SMMU_ASID,
++    venus_log("smmu cb=%u asid=0x%x sid=0x2180+0x2187 mask=0x400 "
++        "table=0x%llx", venus_smmu.bank, VENUS_SMMU_ASID,
 +        (unsigned long long)(VENUS_AUX_PA + VENUS_TABLE_OFFSET));
 +    return 0;
 +}
@@ -2304,6 +2325,30 @@ index 0000000..859d027
 +        VENUS_HFI_BUF_NONSECURE, port);
 +}
 +
++/*
++ * Release an internal buffer using the exact PA and size it was registered
++ * with: vpu20_4v rejects a mismatch with HFI_ERROR_FATAL. The packet asks for
++ * a response so the firmware's release ack can be logged.
++ */
++static int
++venus_hfi_buffer_release(uint32_t type, uint64_t pa, uint32_t size,
++    uint32_t port)
++{
++    uint32_t buf[16];
++
++    bzero(buf, sizeof(buf));
++    buf[0] = type;
++    buf[1] = 0;
++    buf[2] = (uint32_t)pa;
++    buf[3] = (uint32_t)(pa >> 32);
++    buf[5] = size;
++    buf[10] = VENUS_HFI_BUF_NONSECURE | VENUS_HFI_BUF_RELEASE;
++    return venus_hfi_send_payload(VENUS_HFI_SESSION_ID,
++        VENUS_HFI_CMD_BUFFER,
++        VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP, port,
++        VENUS_HFI_PAYLOAD_STRUCTURE, buf, sizeof(buf));
++}
++
 +static int
 +venus_hfi_pkt_failed(uint32_t type, uint32_t flags)
 +{
@@ -2429,6 +2474,13 @@ index 0000000..859d027
 +                    VENUS_HFI_PACKET_WORDS];
 +                venus_log("HFI buffer type=%u index=%u size=%u data=%u "
 +                    "flags=0x%x", b[0], b[1], b[5], b[7], b[10]);
++                if (b[0] == VENUS_HFI_BUFFER_RAW && b[7] != 0) {
++                    const uint8_t *y = (const uint8_t *)venus_raw_va +
++                        (uint64_t)b[1] * VENUS_RAW_SIZE;
++
++                    venus_log("HFI raw %u Y %02x %02x %02x %02x",
++                        b[1], y[0], y[64], y[128], y[192]);
++                }
 +                /* A raw buffer that comes back empty is requeued, which is
 +                 * what a capture client does when it dequeues one. */
 +                if (b[0] == VENUS_HFI_BUFFER_RAW &&
@@ -2456,8 +2508,21 @@ index 0000000..859d027
 +    return errors ? VENUS_HFI_DRAIN_ERROR : seen;
 +}
 +
++struct venus_subcr {
++    uint32_t bitstream_res;
++    uint32_t crop[2];
++    uint32_t bit_depth;
++    uint32_t fw_min;
++    uint32_t coded_frames;
++    uint32_t poc;
++    uint32_t profile;
++    uint32_t level;
++    uint32_t tier;
++    uint32_t color_info;
++};
++
 +static int
-+venus_hfi_first_ipsc(unsigned ms)
++venus_hfi_first_ipsc(unsigned ms, struct venus_subcr *sc, int *paused)
 +{
 +    unsigned attempt;
 +    int failed = 0, seen = 0;
@@ -2500,9 +2565,49 @@ index 0000000..859d027
 +                    ptype, pflags);
 +                failed = 1;
 +            }
++            if (pport == VENUS_HFI_PORT_BITSTREAM && sc != NULL) {
++                const uint32_t *pl = &venus_response[i +
++                    VENUS_HFI_PACKET_WORDS];
++
++                if (ptype == VENUS_HFI_PROP_BITSTREAM_RES &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->bitstream_res = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_CROP_OFFSETS &&
++                    size >= (VENUS_HFI_PACKET_WORDS + 2u) * 4u) {
++                    sc->crop[0] = pl[0];
++                    sc->crop[1] = pl[1];
++                } else if (ptype == VENUS_HFI_PROP_BIT_DEPTH &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->bit_depth = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_MIN_OUTPUT &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->fw_min = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_CODED_FRAMES &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->coded_frames = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_POC &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->poc = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_PROFILE &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->profile = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_LEVEL &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->level = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_TIER &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->tier = pl[0];
++                } else if (ptype == VENUS_HFI_PROP_SIGNAL_COLOR &&
++                    size > VENUS_HFI_PACKET_WORDS * 4u) {
++                    sc->color_info = pl[0];
++                }
++            }
 +            if (ptype == VENUS_HFI_CMD_SETTINGS_CHANGE &&
 +                pport == VENUS_HFI_PORT_BITSTREAM) {
 +                seen = 1;
++                if (paused != NULL) {
++                    *paused = 1;
++                }
 +            }
 +            i += size / 4u;
 +        }
@@ -2568,6 +2673,13 @@ index 0000000..859d027
 +
 +                venus_log("HFI buffer type=%u index=%u size=%u data=%u "
 +                    "flags=0x%x", b[0], b[1], b[5], b[7], b[10]);
++                if (b[0] == VENUS_HFI_BUFFER_RAW && b[7] != 0) {
++                    const uint8_t *y = (const uint8_t *)venus_raw_va +
++                        (uint64_t)b[1] * VENUS_RAW_SIZE;
++
++                    venus_log("HFI raw %u Y %02x %02x %02x %02x",
++                        b[1], y[0], y[64], y[128], y[192]);
++                }
 +            }
 +            if (ptype == type && pport == port) {
 +                hit = 1;
@@ -2580,6 +2692,69 @@ index 0000000..859d027
 +            return failed ? -1 : 1;
 +        }
 +    }
++    return failed ? -1 : 0;
++}
++
++static int
++venus_hfi_wait_count(uint32_t type, uint32_t port, unsigned want,
++    unsigned ms, uint32_t *out_flags)
++{
++    unsigned attempt;
++    int failed = 0;
++    unsigned hits = 0;
++    uint32_t hit_flags = 0;
++
++    *out_flags = 0;
++    for (attempt = 0; attempt < ms; attempt++) {
++        uint32_t count = 0, packets, i;
++        int rc = venus_queue_read(venus_response, &count);
++
++        if (rc < 0) {
++            return -1;
++        }
++        if (rc == 0) {
++            delay(1000);
++            continue;
++        }
++        packets = venus_response[7];
++        if (packets == 0 || count < VENUS_HFI_HEADER_WORDS) {
++            continue;
++        }
++        i = VENUS_HFI_HEADER_WORDS;
++        while (packets-- != 0 && i + VENUS_HFI_PACKET_WORDS <= count) {
++            uint32_t size = venus_response[i];
++            uint32_t ptype, pflags, pport, pid, payload0 = 0;
++
++            if (size < VENUS_HFI_PACKET_WORDS * 4u ||
++                i + size / 4u > count) {
++                return -1;
++            }
++            ptype = venus_response[i + 1];
++            pflags = venus_response[i + 2];
++            pport = venus_response[i + 4];
++            pid = venus_response[i + 5];
++            if (size > VENUS_HFI_PACKET_WORDS * 4u) {
++                payload0 = venus_response[i + VENUS_HFI_PACKET_WORDS];
++            }
++            venus_log("HFI pkt type=0x%x flags=0x%x port=%u id=%u "
++                "payload0=0x%x", ptype, pflags, pport, pid, payload0);
++            if (venus_hfi_pkt_failed(ptype, pflags)) {
++                venus_log("HFI error pkt type=0x%x flags=0x%x",
++                    ptype, pflags);
++                failed = 1;
++            }
++            if (ptype == type && pport == port) {
++                hits++;
++                hit_flags = pflags;
++            }
++            i += size / 4u;
++        }
++        if (hits >= want) {
++            *out_flags = hit_flags;
++            return failed ? -1 : 1;
++        }
++    }
++    *out_flags = hit_flags;
 +    return failed ? -1 : 0;
 +}
 +
@@ -2616,13 +2791,22 @@ index 0000000..859d027
 +static int
 +venus_hfi_subscribe_output(void)
 +{
-+    uint32_t output[4];
++    uint32_t output[9];
++    uint32_t prop[2];
 +
 +    output[0] = VENUS_HFI_MODE_PORT_CHANGE;
-+    output[1] = VENUS_HFI_PROP_OPB_ENABLE;
-+    output[2] = VENUS_HFI_PROP_COLOR_FORMAT;
-+    output[3] = VENUS_HFI_PROP_LINEAR_STRIDE;
-+    return venus_hfi_subscribe(VENUS_HFI_PORT_RAW, output, 4);
++    output[1] = VENUS_HFI_PROP_BITSTREAM_RES;
++    output[2] = VENUS_HFI_PROP_CROP_OFFSETS;
++    output[3] = VENUS_HFI_PROP_BIT_DEPTH;
++    output[4] = VENUS_HFI_PROP_MIN_OUTPUT;
++    output[5] = VENUS_HFI_PROP_PROFILE;
++    output[6] = VENUS_HFI_PROP_LEVEL;
++    output[7] = VENUS_HFI_PROP_TIER;
++    output[8] = VENUS_HFI_PROP_SIGNAL_COLOR;
++    prop[0] = VENUS_HFI_MODE_PROPERTY;
++    prop[1] = VENUS_HFI_PROP_PICTURE_TYPE;
++    return venus_hfi_subscribe(VENUS_HFI_PORT_RAW, output, 9) ||
++        venus_hfi_subscribe(VENUS_HFI_PORT_RAW, prop, 2);
 +}
 +
 +static uint32_t
@@ -2689,8 +2873,19 @@ index 0000000..859d027
 +    uint32_t res = (VENUS_PIC_W << 16) | VENUS_PIC_H;
 +    uint32_t zero[2] = { 0, 0 };
 +    uint32_t stride[2] = { res, (VENUS_PIC_W << 16) | (VENUS_PIC_H / 2) };
++    struct venus_subcr sc;
 +    uint32_t flags = 0, i, bytes, csd;
-+    int rc;
++    int paused = 0, rc;
++
++    bzero(&sc, sizeof(sc));
++    sc.bitstream_res = res;
++    sc.bit_depth = 0x00080008u;
++    sc.fw_min = VENUS_DPB_COUNT;
++    sc.coded_frames = 1;
++    sc.profile = 2;
++    sc.level = 0;
++    sc.tier = 0;
++    sc.color_info = 0x34021202u;
 +
 +    venus_log("V19 props: %ux%u, %u DPB + %u raw",
 +        VENUS_PIC_W, VENUS_PIC_H, VENUS_DPB_COUNT, VENUS_RAW_COUNT);
@@ -2760,59 +2955,119 @@ index 0000000..859d027
 +        return -1;
 +    }
 +    venus_log("V19 sequence queued data=%u frame=%u", bytes, bytes - csd);
-+    rc = venus_hfi_first_ipsc(3000);
-+    venus_log("V19 first input port change rc=%d", rc);
++    rc = venus_hfi_first_ipsc(3000, &sc, &paused);
++    venus_log("V22 first input port change rc=%d paused=%d", rc, paused);
 +    if (rc != 1) {
 +        return -1;
 +    }
++    venus_log("V22 subcr res=0x%x depth=0x%x min=%u prof=%u lvl=%u "
++        "tier=%u color=0x%x", sc.bitstream_res, sc.bit_depth, sc.fw_min,
++        sc.profile, sc.level, sc.tier, sc.color_info);
++    /*
++     * FirstIpsc pauses port 1. Release Bank 0 by exact signature, then queue
++     * the disjoint Bank 1 after the raw port is configured and subscribed.
++     */
++    if (venus_hfi_buffer_release(VENUS_HFI_BUFFER_BIN, VENUS_BIN_PA,
++            VENUS_BIN_SIZE, VENUS_HFI_PORT_BITSTREAM) ||
++        venus_hfi_buffer_release(VENUS_HFI_BUFFER_COMV, VENUS_COMV_PA,
++            VENUS_COMV_SIZE, VENUS_HFI_PORT_BITSTREAM) ||
++        venus_hfi_buffer_release(VENUS_HFI_BUFFER_NON_COMV,
++            VENUS_NONCOMV_PA, VENUS_NONCOMV_SIZE,
++            VENUS_HFI_PORT_BITSTREAM) ||
++        venus_hfi_buffer_release(VENUS_HFI_BUFFER_LINE, VENUS_LINE_PA,
++            VENUS_LINE_SIZE, VENUS_HFI_PORT_BITSTREAM)) {
++        venus_log("V22 bank0 release not queued");
++        return -1;
++    }
++    venus_log("V22 bank0 released");
 +    if (venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_BITSTREAM_RES, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32, 0x00800080u) ||
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32,
++            sc.bitstream_res) ||
 +        venus_hfi_send_payload(VENUS_HFI_SESSION_ID,
 +            VENUS_HFI_PROP_CROP_OFFSETS, 0, VENUS_HFI_PORT_BITSTREAM,
-+            VENUS_HFI_PAYLOAD_64_PACKED, zero, sizeof(zero)) ||
++            VENUS_HFI_PAYLOAD_64_PACKED, sc.crop, sizeof(sc.crop)) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_BIT_DEPTH, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_32_PACKED,
-+            0x00080008u) ||
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32,
++            sc.bit_depth) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_MIN_OUTPUT, 0,
 +            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32,
-+            VENUS_DPB_COUNT) ||
++            sc.fw_min) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_PROFILE, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32_ENUM, 2) ||
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32_ENUM,
++            sc.profile) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_LEVEL, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32_ENUM, 0) ||
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32_ENUM,
++            sc.level) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_TIER, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32_ENUM, 0) ||
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32_ENUM,
++            sc.tier) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_SIGNAL_COLOR, 0,
 +            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_32_PACKED,
-+            0x34021202u) ||
++            sc.color_info) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_CODED_FRAMES, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32, 1) ||
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32,
++            sc.coded_frames) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_POC, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32, 0) ||
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32, sc.poc) ||
 +        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_HOST_MAX, 0,
 +            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32, 64)) {
 +        venus_log("V19 input properties not echoed");
 +        return -1;
 +    }
 +    venus_log("V19 input settings echoed");
-+    if (venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_RAW_RESOLUTION, 0,
-+            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_32_PACKED, res) ||
-+        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_COLOR_FORMAT, 0,
++    if (venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_COLOR_FORMAT, 0,
 +            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32_ENUM,
 +            VENUS_HFI_COLOR_NV12) ||
 +        venus_hfi_send_payload(VENUS_HFI_SESSION_ID,
 +            VENUS_HFI_PROP_LINEAR_STRIDE, 0, VENUS_HFI_PORT_RAW,
 +            VENUS_HFI_PAYLOAD_64_PACKED, stride, sizeof(stride)) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_HOST_MAX, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32, 64) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_BITSTREAM_RES, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32, sc.bitstream_res) ||
++        venus_hfi_send_payload(VENUS_HFI_SESSION_ID,
++            VENUS_HFI_PROP_CROP_OFFSETS, 0, VENUS_HFI_PORT_RAW,
++            VENUS_HFI_PAYLOAD_64_PACKED, sc.crop, sizeof(sc.crop)) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_BIT_DEPTH, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32, sc.bit_depth) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_MIN_OUTPUT, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32, sc.fw_min) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_PROFILE, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32_ENUM, sc.profile) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_LEVEL, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32_ENUM, sc.level) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_TIER, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_U32_ENUM, sc.tier) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_SIGNAL_COLOR, 0,
++            VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_32_PACKED,
++            sc.color_info) ||
 +        venus_hfi_subscribe_output()) {
-+        venus_log("V19 output properties not queued");
++        venus_log("V22 output properties not queued");
 +        return -1;
 +    }
-+    if (venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_STAGE, 0,
-+            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_U32, 1)) {
-+        venus_log("V19 stage not re-sent");
++    flags = 0;
++    rc = venus_hfi_wait_count(VENUS_HFI_CMD_SUBSCRIBE, VENUS_HFI_PORT_RAW,
++        2, 2000, &flags);
++    venus_log("V22 raw subscribe rc=%d flags=0x%x", rc, flags);
++    if (rc != 1 || (flags & VENUS_HFI_FW_SUCCESS) == 0) {
 +        return -1;
 +    }
-+    venus_log("V18 no resume; input settings applied");
++    if (venus_hfi_buffer(VENUS_HFI_BUFFER_BIN, 0, VENUS_BIN1_PA,
++            VENUS_BIN_SIZE, VENUS_HFI_PORT_BITSTREAM) ||
++        venus_hfi_buffer(VENUS_HFI_BUFFER_COMV, 0, VENUS_COMV1_PA,
++            VENUS_COMV_SIZE, VENUS_HFI_PORT_BITSTREAM) ||
++        venus_hfi_buffer(VENUS_HFI_BUFFER_NON_COMV, 0, VENUS_NONCOMV1_PA,
++            VENUS_NONCOMV_SIZE, VENUS_HFI_PORT_BITSTREAM) ||
++        venus_hfi_buffer(VENUS_HFI_BUFFER_LINE, 0, VENUS_LINE1_PA,
++            VENUS_LINE_SIZE, VENUS_HFI_PORT_BITSTREAM) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_STAGE, 0,
++            VENUS_HFI_PORT_NONE, VENUS_HFI_PAYLOAD_U32, 1) ||
++        venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_PROP_PIPE, 0,
++            VENUS_HFI_PORT_NONE, VENUS_HFI_PAYLOAD_U32, 4)) {
++        venus_log("V22 bank1/stage/pipe not queued");
++        return -1;
++    }
++    venus_log("V22 bank1 queued; stage/pipe set");
 +    rc = venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_START,
 +        VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP, VENUS_HFI_PORT_RAW,
 +        VENUS_HFI_PAYLOAD_NONE, 0);
@@ -2832,24 +3087,39 @@ index 0000000..859d027
 +        }
 +    }
 +    for (i = 0; i < VENUS_RAW_COUNT; i++) {
-+        if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_RAW, i,
++        if (venus_hfi_buffer(VENUS_HFI_BUFFER_RAW, i,
 +            VENUS_RAW_PA + (uint64_t)i * VENUS_RAW_SIZE, VENUS_RAW_SIZE,
-+            VENUS_RAW_SIZE, VENUS_HFI_BUF_NONSECURE,
 +            VENUS_HFI_PORT_RAW)) {
 +            venus_log("V19 raw %u not queued", i);
 +            return -1;
 +        }
 +    }
 +    venus_log("V19 capture buffers queued");
-+    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM, 1,
-+            VENUS_BS_PA + VENUS_BS_SIZE, VENUS_BS_SIZE, bytes,
-+            VENUS_HFI_BUF_NONSECURE, VENUS_HFI_PORT_BITSTREAM)) {
-+        venus_log("V19 frame not queued");
++    if (paused) {
++        venus_log("V22 sending RESUME bitstream");
++        rc = venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_RESUME,
++            VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP,
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_NONE, 0);
++        venus_log("V22 RESUME sent rc=%d; waiting", rc);
++        flags = 0;
++        rc = venus_hfi_wait_session(VENUS_HFI_CMD_RESUME,
++            VENUS_HFI_PORT_BITSTREAM, 2000, &flags);
++        venus_log("V22 RESUME bitstream rc=%d flags=0x%x", rc, flags);
++        if (rc != 1 || (flags & VENUS_HFI_FW_SUCCESS) == 0) {
++            return -1;
++        }
++    } else {
++        venus_log("V22 no resume needed");
++    }
++    rc = venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_DRAIN,
++        VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP, VENUS_HFI_PORT_BITSTREAM,
++        VENUS_HFI_PAYLOAD_NONE, 0);
++    venus_log("V22 DRAIN bitstream rc=%d", rc);
++    if (rc) {
 +        return -1;
 +    }
-+    venus_log("V19 frame queued data=%u from the second region", bytes);
 +    if (venus_hfi_decode_wait(6000) == VENUS_HFI_DRAIN_ERROR) {
-+        venus_log("V19 firmware rejected the decode buffers");
++        venus_log("V22 firmware rejected the decode buffers");
 +        return -1;
 +    }
 +    return 0;
@@ -3027,6 +3297,8 @@ index 0000000..859d027
 +        VM_WIMG_WCOMB);
 +    venus_persist_va = ml_io_map_unmappable(VENUS_PERSIST_PA, VENUS_PERSIST_MAP,
 +        VM_WIMG_WCOMB);
++    venus_bank1_va = ml_io_map_unmappable(VENUS_BANK1_PA, VENUS_BANK1_MAP,
++        VM_WIMG_WCOMB);
 +    venus_log("step: low fw=0x%lx queue=0x%lx aux=0x%lx bs=0x%lx dpb=0x%lx "
 +        "raw=0x%lx", (unsigned long)venus_fw_va,
 +        (unsigned long)venus_queue_va, (unsigned long)venus_aux_va,
@@ -3042,7 +3314,8 @@ index 0000000..859d027
 +        venus_queue_va == 0 || venus_aux_va == 0 || venus_bs_va == 0 ||
 +        venus_dpb_va == 0 || venus_raw_va == 0 || venus_bin_va == 0 ||
 +        venus_comv_va == 0 || venus_noncomv_va == 0 || venus_line_va == 0 ||
-+        venus_partial_va == 0 || venus_persist_va == 0) {
++        venus_partial_va == 0 || venus_persist_va == 0 ||
++        venus_bank1_va == 0) {
 +        venus_log("cannot map core/videoCC/low-memory windows");
 +        return -1;
 +    }
@@ -3055,6 +3328,7 @@ index 0000000..859d027
 +    venus_mem_zero(venus_line_va, VENUS_LINE_MAP);
 +    venus_mem_zero(venus_partial_va, VENUS_PARTIAL_MAP);
 +    venus_mem_zero(venus_persist_va, VENUS_PERSIST_MAP);
++    venus_mem_zero(venus_bank1_va, VENUS_BANK1_MAP);
 +    flush_dcache64((addr64_t)venus_bs_va, VENUS_BS_MAP, FALSE);
 +    flush_dcache64((addr64_t)venus_dpb_va, VENUS_DPB_MAP, FALSE);
 +    flush_dcache64((addr64_t)venus_raw_va, VENUS_RAW_MAP, FALSE);
@@ -3064,6 +3338,7 @@ index 0000000..859d027
 +    flush_dcache64((addr64_t)venus_line_va, VENUS_LINE_MAP, FALSE);
 +    flush_dcache64((addr64_t)venus_partial_va, VENUS_PARTIAL_MAP, FALSE);
 +    flush_dcache64((addr64_t)venus_persist_va, VENUS_PERSIST_MAP, FALSE);
++    flush_dcache64((addr64_t)venus_bank1_va, VENUS_BANK1_MAP, FALSE);
 +    venus_log("step: low-memory canary");
 +    mondrian_log_flush_now();
 +    if (venus_mem_canary()) {
