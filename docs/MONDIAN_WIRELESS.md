@@ -3,11 +3,13 @@
 Both halves of the Qualcomm **QCA6490** combo are brought up on this port and
 are separate buses and separate projects. Wi-Fi runs on the board `ath11k`
 client (`0615`): PCIe/MHI/BHI load `amss20.bin`, the board supplicant joins a
-WPA2-PSK AP and `en0` carries frames (the measured state is below). The iOS
-Settings/wifid surface is still open. Bluetooth: iOS's own `bluetoothd` drives
-the BT half over the QUP UART, and this port supplies the HCI transport, the
-firmware load and the vendor-command translations; `bluetoothd` still dies
-twice per boot after HCI traffic and A2DP has no route.
+WPA2-PSK AP and `en0` carries frames (the measured state is below). Since
+`0636` the iOS surface works too: `wifid` starts, Settings lists scanned
+networks, joins WPA2-PSK and `configd` completes DHCP on en0; power off/on
+re-joins without a reboot. Bluetooth: iOS's own `bluetoothd` drives the BT half
+over the QUP UART, and this port supplies the HCI transport, the firmware load
+and the vendor-command translations; `bluetoothd` still dies twice per boot
+after HCI traffic and A2DP has no route.
 
 `0415` adds the first Wi-Fi milestone behind `mondrianwifi=1`: PCIe0 cold link
 and QCA6490 config identity only, with bus mastering off and no SMMU, DMA, MSI,
@@ -802,12 +804,14 @@ channel down: measured with `btuart baud` after another stage and again with
 
 Measured strings in the iOS 16.7.16 root:
 
-- **WiFi.** `wifid` matches an `IO80211SkywalkInterface` service and speaks
-  `Apple80211Get/Set(APPLE80211_IOC_*)`; the kernel side is Apple's closed
-  `IO80211Family`, which this XNU build does not contain. A Wi-Fi menu
-  therefore needs either that family (binary from an iPhone kernelcache, same
-  build; ABI and symbol risk) or a compatible reimplementation of the
-  controller/interface, its event channel and its data path.
+- **WiFi.** `wifid` matches an `IO80211Controller`/`IO80211Interface` service
+  and speaks `Apple80211Get/Set(APPLE80211_IOC_*)`; the kernel side is Apple's
+  closed `IO80211Family`, which this XNU build does not contain. `0636` is the
+  compatible reimplementation: `MondrianWifiRegistry.cpp` publishes the
+  controller/interface and the selector 0/1/7 interface user client
+  `IO80211.framework` opens, and `mondrian_wifi_bundle.c` handles the
+  `SIOCGA80211`/`SIOCSA80211` ioctls, the Apple80211 requests and the
+  class-6 KEV events over the board supplicant and `en0`.
 - **Bluetooth.** `bluetoothd` is the whole stack, in user space. It supports
   `H4`, `H4BC`, `H4DS` and `H5` transports, opens `/dev/cu.bluetooth`, and
   looks for an `AppleBluetoothModule` service. The kernel only has to provide
@@ -1734,19 +1738,63 @@ staying at stage 9. The initial WPA2 join was re-verified on the `0632` kernel
 board-time watch saw none), so the new branch is read-verified only; measure
 it with a short AP GTK interval when the router allows it.
 
+**The Apple80211 surface and Settings/Wi-Fi join work in `0636` (2026-12-17).**
+Two pieces were needed beyond the driver. `com.apple.wifid`'s launchd plist
+has `_LimitLoadToDeviceTree = ['wlan', 'marconi-wifi']`; launchd tests it with
+MIG 2887 `io_device_tree_entry_exists_with_name` (`IODTFindMatchingEntries`),
+and without a matching ADT node the job never executes and Settings disables
+the switch. `tools/mkadt.py` now adds `/arm-io/wlan` (regenerate
+`shim/out/mondrian.adt`; `tools/wsl/image.sh` uses that file). The interface
+service exposes `IOInterfaceName`/`BSD Name` `en0`, `IO80211InterfaceRole`
+`Infrastructure`, the MAC and `IOUserClientClass`; `IO80211.framework` binds
+through the selector 0 user client (`type 43` driver version, `12` card caps,
+`1` SSID and the rest), and the board handles `SIOCGA80211`/`SIOCSA80211` for
+the socket path as well. `scan` set (type 10) attaches the board control
+session, scans and reports class-6 KEV `scan done` (10); scan result (11)
+iterates the BSS snapshot. Repeated scan sets are answered from the cache
+after 1.5 s so a new scan cannot reorder rows under wifid's reader; a
+`kAssociate` (20) set starts a fresh scan first, because cfg80211's BSS entries
+expire and `authenticate()` resolves the BSS there (without the fresh scan the
+board answered control status 8, NOT_FOUND, in a loop). `kPower` (19) off sends
+DEAUTHENTICATE and reports `link_lost`; on reports the power event.
+
+Measured 2026-12-17 on the `0636` kernel (test cmdline `mondrianwifi=1
+mondrianwifistack=1`; `tools/mkadt.py` `wlan` node; bridge pushed to
+`/private/var/vm`): `exec wifid`, `MONDRIAN WIFI-REG: en0 published`, IO80211
+user clients opened, Settings > Wi-Fi ON with 50+ networks; tapping
+DIGIFIBRA-PLUS-hTKk, injecting the password into the focused field via the
+bridge `/private/var/vm/mondrian-type` marker (`out/a11h-typed.png`), and
+tapping Join gave `80211: associate ssid=DIGIFIBRA-PLUS-hTKk bssid=0 key=1
+cipher=6 keylen=32`, `join target ... freq=5180 rssi=-38`, `ctrl reply auth
+status=0`, `ctrl reply assoc status=0`, `ctrl assoc result status=0`, `wpa pmk
+loaded hex64`, `wpa msg2 tx rr=0 len=121`, `wpa msg3 mic_ok=1 keyinfo=13ca
+kdlen=56`, `wpa gtk found=1 idx=1`, `ptkey/gtkey/msg4/port rr=0`,
+`wifi connect_done result=0`, `wifi link=1 ... rx=62 tx=57`, and Settings
+showed the checkmark (`out/join-after.png`). `configd` ran its own DORA on en0
+(`wifi rx dhcp len=371 sport=67 dport=68` twice, `configd en0 add address
+192.168.1.198`, `wifi arp reply gw=192.168.1.1 mac=58:4b:bc:c3:d3:92`), with
+RX/TX frames and DHCP/ARP flowing both ways. Dragging the Wi-Fi switch off gave
+`80211: power set 0`, `80211 leave handled`, `wifi link_lost reason=3` and
+Settings Off (`out/toggle-off-now.png`); dragging it on sent `80211: power set
+1` and re-opened the list under MY NETWORKS (`out/toggle-on4.png`). Tapping the
+saved network asked for the password again (the keychain entry did not survive
+the toggle in this root), and re-injecting it joined again with the same WPA2
+sequence (`out/rejoin-after.png`). The browser/internet probe still shows the
+USB gadget default route 192.168.7.1 (the hook's host channel) and the RX
+attention `msdu_done` / invalid `buf_id` warnings flood the ring while traffic
+flows (`dp_rx.c`).
+
 ## What is next
 
 Wi-Fi, in order:
 - Prove a live group rekey with the `0632` handler (short AP GTK interval), then
-  prove an ICMP echo and a TCP/TLS round trip both ways; about 1290
-  `msdu_done` drops were counted in two minutes (2026-12-14) and need
-  explanation.
+  prove an ICMP echo and a TCP/TLS round trip both ways; the RX attention
+  `msdu_done` drops and invalid `buf_id` warnings (about 1290 in two minutes,
+  2026-12-14) still need explanation and rate-limiting so the ring survives.
+- Make the saved-network restore survive a Wi-Fi toggle (keychain entry) and
+  test sleep/wake retention (waits for a suspend path).
 - Find the firmware crash trigger (`MHI_CB_EE_RDDM`); recovery already works
   twice in one boot and the watchdog dumps a stuck worker.
-- Implement the Apple80211 surface `wifid` matches (kernel ioctl handler plus
-  the IO80211 registry objects; `UniXNU-zizhan` `PongWifiNet.cpp` shows the
-  device-verified shape), then radio off/on and sleep/wake retention (the
-  latter waits for a suspend path).
 - Replace the 1 ms polled IRQ delivery with the PARF MSI route (SPI 140,
   INTID 172) for interrupt-driven operation and power save.
 

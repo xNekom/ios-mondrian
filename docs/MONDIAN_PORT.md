@@ -318,7 +318,7 @@ measurement date.
 | Lock screen / vibrancy | partial | clock painted by the hook; portals draw nothing | `docs/UI_PERFORMANCE.md` | re-measure on GLES |
 | Wallpapers | partial | stills work; previews gray, Astronomy white, banding; poster `cb=0`, `setPaused:YES` | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_GPU.md` | CK probe + XR10/queue logging |
 | Home icons | partial | icon walk cap 8 -> 64 paints page-1 icons and dock; Calendar, Reminders, Wallet still label-only (2026-12-16) | `docs/UI_PERFORMANCE.md` | check those bundles' artwork |
-| App switcher | works | background and foreground cards draw app snapshots; the foreground live scene view is hidden and the snapshot view shown (`SWLIVE`, 2026-12-17) | `docs/MONDIAN_PORT.md` | measure scroll after the live handoff |
+| App switcher | works | background and foreground cards draw app snapshots; the foreground live scene view is hidden and the snapshot view shown (`SWLIVE`, 2026-12-17), gated on `isAnySwitcherVisible` and restored when the switcher closes so foreground apps do not stay black | `docs/MONDIAN_PORT.md` | measure scroll after the live handoff |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
 | Photos / assetsd | works | one imported 800x600 asset shows its 4-quadrant tile and the viewer draws it (2026-12-16); assetsd/bookmark/checkpoint fixes | `docs/MONDIAN_PORT.md` | multi-asset/albums; PhotosFileProvider |
@@ -328,7 +328,7 @@ measurement date.
 | System sounds | broken | sound 1104 opens no I/O (2026-12-12); `mediaserverd` crashes twice per boot | `docs/MONDIAN_AUDIO.md` | kernel IOAudio2 devices (redfin) |
 | Microphone / receiver | blocked | needs the LPASS SWR master and WCD938x | `docs/MONDIAN_AUDIO.md` | SWR master, then capture graph |
 | Haptics | blocked | `0x4e=0xe0` (SoundWire); SPMI silent to the hand | `docs/MONDIAN_POWER.md` | SWR haptics DAC stream |
-| Wi-Fi | partial | 39 min soak, one firmware crash recovered (2026-12-15); `0632` group rekey handler (initial join re-verified 2026-12-16, live rekey unobserved); no ICMP/TCP round trip; Settings shows Off | `docs/MONDIAN_WIRELESS.md` | live rekey test, Apple80211 surface |
+| Wi-Fi | works / partial | `0636` Apple80211 surface + ADT `wlan` node: wifid starts, Settings lists networks and joins WPA2-PSK (PMK hex64, msg3 MIC ok, `connect_done` 0), configd DORA `192.168.1.198` + gateway ARP, toggle off/on re-joins (password re-entered; keychain restore open) (2026-12-17); `0632` group rekey read-verified; RX `msdu_done`/invalid `buf_id` warnings flood the ring, no ICMP/TCP round trip | `docs/MONDIAN_WIRELESS.md` | live rekey, saved-network keychain, RX attention, sleep/wake |
 | Bluetooth | partial | LE scan and PC-initiated pairing; `bluetoothd` SIGABRT twice per boot; no A2DP | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
 | Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
 | Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
@@ -354,8 +354,9 @@ measurement date.
 4. **F3 — audio, microphone, haptics.** Default line audible; kernel IOAudio2
    devices with VirtualAudio live; LPASS SWR master for the WCD938x and the
    haptics DAC.
-5. **F4 — Wi-Fi and Bluetooth.** GTK group rekey, round trip, Apple80211
-   surface, MSI, `bluetoothd` fixes, higher baud, A2DP.
+5. **F4 — Wi-Fi and Bluetooth.** Apple80211 surface done in `0636` (Settings
+   scan/join/DHCP/toggle); GTK group rekey, round trip, MSI, `bluetoothd`
+   fixes, higher baud, A2DP.
 6. **F5 — energy.** PMIC GLINK battery, IOPMrootDomain idle overflow fix,
    suspend-to-idle with RPMh votes, then SLPI sensors.
 7. **F6 — video and camera.** `RESUME` on both ports and the VideoToolbox
@@ -667,7 +668,12 @@ The gaps that broke the card path after a fresh root:
   black. The bridge's half-second timer walks the visible switcher window and,
   for every page with both, hides the live `SBHitTestExtendedView` branch and
   sets the snapshot view hidden NO and alpha 1 (`SWLIVE hid live portal view`,
-  `SWLIVE snapshot alpha 1`).
+  `SWLIVE snapshot alpha 1`). The handoff is gated on
+  `SBMainSwitcherControllerCoordinator.isAnySwitcherVisible` and the live view
+  is restored (`hidden NO`) when the switcher is not presented: the switcher
+  window is also visible during an app-open transition, and hiding the live
+  portal there left every opened app black (`SWLIVE restored live portal
+  view`).
 
 The hook and the bridge both swizzle `-[CALayer contents]` in SpringBoard and
 Photos. The bridge's getter wraps the hook's, and the hook rebuilt a CGImage

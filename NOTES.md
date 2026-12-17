@@ -168,18 +168,21 @@ Current blockers, in order:
    IOAudio2 devices (`Speaker`, `Hawking`, `Actuator`, `Codec`) with Apple's
    VirtualAudio live, as `ios-redfin` does, plus the LPASS SWR master for the
    microphone and the haptics DAC (`docs/REFERENCE_FINDINGS.md`).
-2. **Wi-Fi: the board path works; the system surface is open.** `en0` is up
-   with the board supplicant (WPA2-PSK, msg3 MIC verified, system DHCP and data
-   frames both ways; measured 2026-12-14, `docs/MONDIAN_WIRELESS.md`). A
-   no-reboot soak held the link about 39 minutes on 2026-12-15 with one
-   firmware crash (`MHI_CB_EE_RDDM`) recovered without a reboot (donor fixups in
-   `tools/wifi/fix-restart-work.py` plus a free-list DMA arena). Open: no ICMP
-   or TCP round trip is demonstrated (only L2 frames and gateway ARP; about
-   1290 `msdu_done` drops in two minutes); `0632` now answers the WPA2 group
-   msg1/msg2 at stage 9 (initial join re-verified 2026-12-16; a live rekey is
-   still unobserved); the firmware crash cause; the occasional worker wedge (a
-   heartbeat watchdog dumps its stack); the iOS `wifid` surface (Settings shows
-   Wi-Fi Off); radio toggle; and sleep/wake, which needs a suspend path.
+2. **Wi-Fi: Settings lists networks and joins WPA2-PSK; the system surface
+   works.** `0636` publishes the Apple80211 user client and ioctl handler and
+   reports class-6 KEV events; with the ADT `wlan` node in `tools/mkadt.py`
+   launchd starts `wifid`. Measured 2026-12-17: Settings > Wi-Fi lists 50+
+   scanned networks, joins DIGIFIBRA-PLUS-hTKk (legacy `assoc_request`, PMK
+   hex64, msg3 MIC ok, GTK installed, `connect_done result=0`), `configd`
+   completes DORA on en0 (`add address 192.168.1.198`), the gateway ARP reply
+   returns over Wi-Fi, and power off/on without a reboot disconnects
+   (`link_lost reason=3`) and re-joins after the password is entered again.
+   Open: the saved-network keychain entry does not survive the toggle (tapping
+   MY NETWORKS asks for the password again), no ICMP/TCP round trip is
+   demonstrated (the host default route is the USB gadget 192.168.7.1, and the
+   `msdu_done` / `invalid buf_id` warnings flood the ring when traffic flows);
+   `0632`'s group rekey is read-verified only; the firmware crash cause and the
+   occasional worker wedge remain; sleep/wake still needs a suspend path.
 3. **UI: 120 Hz and the display corruption are unresolved.** The GLES window
    server reaches 92-119 fps on swipes and 101-112 on Settings scrolls at
    thermal level 0-1; `0635` replaces the old 84 C row-0 cap (10-11 fps) with
@@ -349,6 +352,40 @@ Writing the shim to `boot_b` deletes Android's kernel. This device has
 (`kill 0 -> 3`), so the dylib in `/private/var/vm` is never mapped and a rebuilt
 probe reads as "did not run" while the old hook keeps answering.
 `tools/usb-ring.py respring` kills the PID from the kernel's own `SMP` line.
+
+**`wifid` only starts with a `wlan` ADT node.** `com.apple.wifid`'s launchd
+plist carries `_LimitLoadToDeviceTree = ['wlan', 'marconi-wifi']`; launchd
+tests it with MIG 2887 `io_device_tree_entry_exists_with_name`
+(`IODTFindMatchingEntries(root, recursive, name)`). Without either node the
+job never execs, `WiFiManager` has no device and Settings draws the Wi-Fi switch
+disabled ("Off"). `tools/mkadt.py` adds `/arm-io/wlan`; rebuild
+`shim/out/mondrian.adt` after changing it because `tools/wsl/image.sh` consumes
+that file rather than regenerating it.
+
+**Cache `wifid`'s scan results, but scan fresh before `kAssociate`.** wifid
+re-requests a scan whenever its list refreshes; a hardware scan updates the
+BSS array while it reads `kScanResult`, dropping/reordering rows under the UI.
+Answer repeated scan sets from the populated snapshot (1.5 s delayed
+`kEvScanDone`) so the list is stable. However cfg80211 expires its BSS entries
+and `authenticate()` resolves the BSS with `cfg80211_get_bss`; associating from
+an old cached entry returns control status 8 (NOT_FOUND) in a loop. A
+`kAssociate` set therefore starts a fresh hardware scan first and joins from
+its results.
+
+**`SWLIVE` is gated on the switcher being presented, and restores the live
+view.** `SBMainSwitcherWindow` is visible during the app-open transition too;
+hiding the `SBHitTestExtendedView` live portal while it is visible leaves the
+just-opened app black forever. `bridge_switcher_live_fix` now requires
+`SBMainSwitcherControllerCoordinator.sharedInstance.isAnySwitcherVisible` and
+restores the live portal view (`hidden NO`) when the switcher is not presented,
+so Settings and other apps render while the switcher card still shows its
+snapshot.
+
+**Wi-Fi link traffic floods the console ring.** With the link up, every RX
+attention without `msdu_done` and invalid REO `buf_id` print a warning per
+frame (`ath11k_warn` in `dp_rx.c`), filling the 4 MB ring and making a
+`usb-ring.py dump` lose chunks and take a full minute. Keep Wi-Fi test images
+separate from other diagnostics; `tools/usb-ring.py screen` remains usable.
 
 **The window of RAM.** `phys_base = 0x840000000`, `mem_size = 0x240000000`
 (the clean 9 GiB run: the tree's 3 GiB and 6 GiB regions are adjacent, with no

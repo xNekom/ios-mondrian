@@ -77,6 +77,7 @@ engages its long-press gestures for our HID button service
 | `0632` | the board supplicant handles the WPA2 group-key msg1/msg2 at stage 9 (unwrap GTK, install, reply; read-verified, live rekey not observed) |
 | `0634` | glblob=1 carries the app picture bridge (`mondrian-layer-bridge.dylib`) as well and writes it once at boot, so SpringBoard and every app keep the snapshot/contents bridge after a fresh root (`0633` was the reverted fb double-buffer prototype, now declared in `GAPS`) |
 | `0635` | stepped thermal ceiling: four levels at 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows with a two-row floor) and one-step releases with hysteresis, instead of the 84 C row-0 cap |
+| `0636` | Apple80211 surface for `wifid`: selector 0/1/7 user client, `SIOCGA80211`/`SIOCSA80211` on en0, class-6 KEV events, cached scan results with a fresh scan before associate; Settings lists/joins networks and DHCP runs on en0 |
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is

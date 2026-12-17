@@ -2333,7 +2333,15 @@ boot each, so the three columns differ only in what changed:
   card hosts a live `SBDeviceApplicationSceneView` (remote `CALayerHost`, black
   on this GLES port) over a populated `SBAppSwitcherReusableSnapshotView`; the
   bridge's half-second timer hides the live `SBHitTestExtendedView` branch and
-  shows the snapshot view (`SWLIVE`, 2026-12-17). The
+  shows the snapshot view (`SWLIVE`, 2026-12-17). The handoff runs only while
+  `SBMainSwitcherControllerCoordinator.isAnySwitcherVisible` is true and
+  restores the live portal view (`hidden NO`) otherwise: the switcher window is
+  visible during an app-open transition too, and hiding that view then left
+  every opened app black (Settings and Photos; fixed 2026-12-17). For UI tests
+  that need the keyboard's symbols, the bridge also inserts the text in
+  `/private/var/vm/mondrian-type` into the focused text field once per distinct
+  content (never logged; `out/a11h-typed.png`); the Settings Wi-Fi join test
+  used it for the WPA2 passphrase. The
   display is still not a substitute for the snapshot:
   `CARenderServerRenderDisplay` from the bridge returns black (diagnostic
   marker `mondrian-snap-probe` mode `2` prints the layer class, `contextID`
@@ -2482,7 +2490,9 @@ boot each, so the three columns differ only in what changed:
   `screen` returns half of that, so multiply a runtime frame by three: the hook
   prints `MONDRIAN UI: icon Settings live <base> frame 35,227 64x78` in points and
   the icon's centre is `201,798` in the ring's pixels. One gesture at a time --
-  the gadget's command thread is busy until the swipe finishes.
+  the gadget's command thread is busy until the swipe finishes. Run only one
+  `usb-ring.py` command at a time: parallel `screen`/`dump` requests lose data
+  or time out (`no screen data`).
 - **Photos runs on a default boot.** Measured 2026-11-19: the app calls
   `+[PHPhotoLibrary enableMultiLibraryMode]` at launch and then opens
   `file:///var/mobile/Library/Photos/Libraries/Syndication.photoslibrary/`.
