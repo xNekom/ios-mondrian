@@ -3727,8 +3727,9 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `group_flat` programs (the vibrant-group fade) use `gl_LastFragData`
     outside `flush_before_draw()`'s program tracking, so no submit was made
     before them. `picture_read_flush()` now submits before every such draw
-    (2026-12-17: the triangle disappeared on the glass; it stays gone with
-    the coalesced default). The sampled-texture hazard is also checked now on
+    (2026-12-17: the triangle disappeared on the glass; it stays gone in
+    both the uncoalesced default and the coalesced runtime rule). The
+    sampled-texture hazard is also checked now on
     picture-reading draws (the old early return skipped it). `0656` adds
     `RLH1`/`RLU1` to the USB control channel (`tools/usb-ring.py hold`/`up`)
     so a finger can stay down mid-gesture while the slow panel capture is
@@ -3749,23 +3750,27 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     completed, and both experiments were reverted. Open.
 
     **Open: intermittent boot GPU wedge (measured 2026-12-17).** With
-    `gpusyncwrites=1`, 3 of 14 boots (two diagnostic, one standard image with
-    the coalesced default) stopped the CP during the boot home-screen build
-    with the fence gate waiting for the same boot-time submission
-    (`uc fence gate seq 2690 waits for 2450 after 200000 us` uncoalesced;
-    `seq 1408 waits for 1168` with coalescing, the same frame at half the
-    submits; `fw 0x892`/`0x390`, `int 0x1`, `rbbm 0x800005`; the latched
-    `fsr` is the stale bring-up fault), then refused every later submit
-    (`-5`) and left a stale/corrupted home frame on the panel. With
-    `gpusyncwrites=0` four consecutive boots were clean (`fence_gate=0
-    submit_failed=0`), but 0 of 4 against 3 of 14 is still within chance.
-    A `gpusynclog=1` capture of a submit's BO table cross-referenced with a
-    temporary Mesa map-name log shows the mapped BOs held back are
-    `pipe-control`, the per-stage bindless descriptor BOs
-    (`VS/TCS/TES/GS/FS bindless`), the shader BOs (`VERT/FRAG/BVERT`) and
-    untouched heap blocks; every one is either GPU-written or marked when
-    written, so no unmarked BO was identified that way and the root cause is
-    still open (a rare CP command race is as likely as a writeback miss).
+    `gpusyncwrites=1` and the patched libOSMesa at `/private/var/vm`, the CP
+    stopped during boot on 2 of 12 boots (`uc fence gate seq 2690 waits for
+    2450 after 200000 us`, `rbbm 0x800005`, `int 0x1`; the latched `fsr` is
+    the stale bring-up fault), then refused every later submit (`-5`) and
+    left a stale/corrupted home frame on the panel. With `gpusyncwrites=0`
+    4 of 4 boots were clean, too few against 2 of 12 to separate a writeback
+    miss from chance. A `gpusynclog=1` submit dump plus a temporary Mesa
+    map-name log named the held mapped BOs (`pipe-control`, the per-stage
+    bindless descriptor BOs (`VS/TCS/TES/GS/FS bindless`), the shader BOs
+    (`VERT/FRAG/BVERT`) and untouched heap blocks); all are GPU-written or
+    marked when written, so no unmarked BO was identified and the root cause
+    is still open. **Trap:** when `tools/wsl/build-kernel.sh` rebuilt the GL
+    dylib for an `eagl.c` change, `tools/gpu/build.sh` with no Mesa dir
+    linked `$HOME/libOSMesa*.dylib` (install name `/usr/lib/libOSMesa.8.dylib`),
+    so the phone loaded the stock libOSMesa instead of the patched one; with
+    `gpusyncwrites=1` that stock lib announces no CPU writes and five
+    consecutive boots wedged the same way (`uc fence ... in 81000-88000 us`
+    first). `build-kernel.sh` now passes `${MONDRIAN_OSMESA_DIR:-/root/osmesa-test}`
+    and `otool -L out/gpu/mondrian-gl.dylib` must name
+    `/private/var/vm/libOSMesa.8.dylib`; that false alarm also wrongly
+    pointed at the coalesced default (same bad lib in both arms).
 
     **Where the frame still goes.** With the 64 KiB heaps and 256 fence
     slots the synthetic Control Center / home gesture run reads a median

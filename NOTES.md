@@ -144,17 +144,20 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   timer hides the broken live portal; the completed snapshot is patched
   with the app PNG, and a blank snapshot capture is now rejected by
   `bridge_image_is_blank()`), Control Center/home blur scenes run a median
-  75-77 fps (Settings 120), and an intermittent boot GPU wedge (3 of 14
-  boots with `gpusyncwrites=1` - diagnostic and standard image - and 0 of 4
-  with `gpusyncwrites=0`, still within chance: CP stops at the boot
-  home-screen frame - fence 2450 uncoalesced, 1168 with coalescing - fence
-  gate waits ~240 submits then refuses everything with -5, panel left on a
-  stale home frame). The held mapped BOs of a submit were named
-  (pipe-control, bindless and shader BOs, untouched heap blocks), all
-  legitimately GPU-written or marked on write, so no unmarked BO was
-  identified and the cause stays open; a boot that looks glitched after
-  `ring up` should be reset. See `docs/UI_PERFORMANCE.md` item 15 and
-  `docs/MONDIAN_GPU.md`.
+  75-77 fps (Settings 120), and the intermittent boot GPU wedge (2 of 12
+  boots with the patched lib and `gpusyncwrites=1`; `gpusyncwrites=0` 0 of
+  4 within chance: CP stops at the boot home-screen frame, fence gate waits
+  ~240 submits then refuses everything with -5, panel left on a stale home
+  frame). The held mapped BOs of a submit were named (pipe-control,
+  bindless and shader BOs, untouched heap blocks), all legitimately
+  GPU-written or marked on write, so no unmarked BO was identified and the
+  cause stays open; a boot that looks glitched after `ring up` should be
+  reset. **Trap:** `tools/gpu/build.sh out/gpu` with no Mesa dir links
+  `$HOME/libOSMesa*.dylib` (install name `/usr/lib/libOSMesa.8.dylib`), so
+  the phone loads the stock libOSMesa; with `gpusyncwrites=1` that wedged
+  five consecutive boots (`uc fence ... in 81000-88000 us` first).
+  `build-kernel.sh` now passes `${MONDRIAN_OSMESA_DIR:-/root/osmesa-test}`.
+  See `docs/UI_PERFORMANCE.md` item 15 and `docs/MONDIAN_GPU.md`.
   The App Library's lower-half streaks are the live `CABackdropLayer` blur on
   the GLES renderer, not the panel copy: at rest `fps 2` reads 0 panel changes.
   The hook no longer substitutes a staged wallpaper or App Library background

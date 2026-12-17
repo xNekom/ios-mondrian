@@ -379,7 +379,7 @@ quickly (urgent fix, measured 2026-12-17: the triangle disappeared once the flus
 Boot args keep their old meaning (`glflushdraws=N`; `glfbflush=0` turns the fetch flush off);
 without the file the compiled default is the coalesced picture-read submit (the digit 0 rule:
 `program_read_submit = 1`, `coalesce_reads = 1`, texture-written submit and fetch flush on).
-The runtime digit 8 selects the old uncoalesced rule for the A/B.
+The runtime digit 8 selects the uncoalesced rule for the A/B.
 
 Measured on the widget page (40-120 frames a mode, same GL build): the original mode 0 cost
 14.7-14.9 ms a frame in GL calls with 38-39 submits (25-26 program-read, 12 texture-written, 2
@@ -409,4 +409,16 @@ item 15). Once the submit was 39-44 us idle / 71-73 us active (64 KiB freedreno 
 uploader) the same-boot A/B (home page swipes plus Control Center open/close) gave coalesced
 24-27 submits a frame and 4.2-5.1 ms of GL calls against 39-42 submits and 7.3-10.2 ms
 uncoalesced, with the Control Center capture clean in both; the compiled default is coalesced
-again (`coalesce_reads = 1`) and the runtime digit 8 is the A/B for the uncoalesced rule.
+again (`coalesce_reads = 1`) and runtime digit 8 is the uncoalesced A/B.
+
+**Link the GL library against the right libOSMesa.** `tools/gpu/build.sh out/gpu` with no Mesa
+directory falls back to `$HOME/libOSMesa*.dylib`, whose install name is
+`/usr/lib/libOSMesa.8.dylib`; when the kernel build rebuilt `out/gpu/mondrian-gl.dylib` (for an
+`eagl.c` change) the phone then loaded the stock libOSMesa instead of the patched small-heap /
+CPU-write build at `/private/var/vm/libOSMesa.8.dylib`. With `gpusyncwrites=1` that stock lib
+announces no CPU writes, and five consecutive boots wedged the CP at the boot home-screen frame
+(`uc fence ... in 81000-88000 us`, then the fence gate, then every submit refused with -5). The
+sign was a "coalesced default wedges 3 of 3 boots" false alarm: the same lib was in both arms.
+`tools/wsl/build-kernel.sh` now calls `build.sh` with `${MONDRIAN_OSMESA_DIR:-/root/osmesa-test}`
+(the directory holding the lib with install name `/private/var/vm/libOSMesa.8.dylib`); check
+`otool -L out/gpu/mondrian-gl.dylib` after any GL rebuild.

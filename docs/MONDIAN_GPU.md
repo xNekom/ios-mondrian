@@ -566,23 +566,27 @@ built for an immediate-mode GPU without tile memory.
     links that path (`tools/gpu/build.sh out/gpu /root/osmesa-test`); the
     stock `/usr/lib/libOSMesa.8.dylib` does not carry the small-heap/write
     patches and must not be paired with `gpusyncwrites=1`.
-  - **Open: intermittent boot GPU wedge.** With `gpusyncwrites=1`, 3 of 14
-    boots (2026-12-17 64 KiB-heap stack; two diagnostic, one standard image
-    with the coalesced default) stopped the CP during boot with the fence
-    gate waiting (`uc fence gate seq 2690 waits for 2450 after 200000 us`
-    uncoalesced, `seq 1408 waits for 1168` coalesced - the same boot frame
-    at half the submits; `rbbm 0x800005`, `int 0x1`; the latched `fsr` is
-    the stale bring-up value, not a new fault), then refused every later
-    submit (`-5`) and left a stale/corrupted home frame on the panel. With
-    `gpusyncwrites=0` 4 of 4 boots were clean, which is not enough samples
-    to separate a writeback miss from chance. A `gpusynclog=1` submit dump
-    plus a temporary Mesa map-name log named the held mapped BOs
-    (`pipe-control`, the bindless descriptor BOs, the shader BOs, untouched
-    heap blocks); all are GPU-written or marked when written, so the unmarked
-    BO was not identified. The boot log shows the GPU taking 87 ms to retire
-    fence 1167 (285 MHz idle OPP) just before the stuck submit. Until a root
-    cause is found, a boot that looks glitched after `ring up` should be
-    reset.
+  - **Open: intermittent boot GPU wedge.** With `gpusyncwrites=1` and the
+    patched libOSMesa the CP stopped during boot on 2 of 12 boots (`uc fence
+    gate seq 2690 waits for 2450 after 200000 us`, `rbbm 0x800005`, `int
+    0x1`; the latched `fsr` is the stale bring-up value, not a new fault),
+    then refused every later submit (`-5`) and left a stale/corrupted home
+    frame on the panel. With `gpusyncwrites=0` 4 of 4 boots were clean, too
+    few samples against 2 of 12 to separate a writeback miss from chance. A
+    `gpusynclog=1` submit dump plus a temporary Mesa map-name log named the
+    held mapped BOs (`pipe-control`, the bindless descriptor BOs, the shader
+    BOs, untouched heap blocks); all are GPU-written or marked when written,
+    so the unmarked BO was not identified. The boot log shows the GPU taking
+    87 ms to retire the fence just before the stuck submit (285 MHz idle
+    OPP). **Trap:** when the kernel build rebuilt `out/gpu/mondrian-gl.dylib`,
+    `tools/gpu/build.sh` with no Mesa dir linked `$HOME/libOSMesa*.dylib`
+    (install name `/usr/lib/libOSMesa.8.dylib`), so the phone loaded the
+    stock libOSMesa; with `gpusyncwrites=1` it announces no CPU writes and
+    five consecutive boots wedged (`uc fence ... in 81000-88000 us` first).
+    `build-kernel.sh` now passes `${MONDRIAN_OSMESA_DIR:-/root/osmesa-test}`
+    and `otool -L out/gpu/mondrian-gl.dylib` must name
+    `/private/var/vm/libOSMesa.8.dylib`. Until a root cause is found, a boot
+    that looks glitched after `ring up` should be reset.
 
 - **Nothing on this board is IO-coherent, and XNU's cache helpers are a barrier
   here.** `__ARM_COHERENT_IO__` is defined for arm64
