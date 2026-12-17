@@ -150,7 +150,6 @@ The steps that made it work:
 4. **No second bitstream copy.** The frame is queued once before the first
    port change; re-queueing it at `BS_PA + BS_SIZE` is not needed.
 
-Evidence: `/root/venus-v22c-24.txt` from the boot test; the raw-buffer lines
-above are the proof. The remaining F6 work is userspace wiring (VideoToolbox /
-`AppleVideoToolbox` bridge, larger and multi-frame streams, bicycle encoder);
-the kernel path now decodes.
+The raw-buffer lines above are the proof. The remaining F6 work is userspace
+wiring (VideoToolbox / `AppleVideoToolbox` bridge, larger and multi-frame
+streams, encoder); the kernel path now decodes.
