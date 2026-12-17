@@ -37,3 +37,17 @@ writeback a submission instead of 3 MiB.
  };
  
  struct fd_bo_heap *fd_bo_heap_new(struct fd_device *dev, uint32_t flags);
+--- a/src/gallium/auxiliary/util/u_upload_mgr.c
++++ b/src/gallium/auxiliary/util/u_upload_mgr.c
+@@ -94,7 +94,10 @@
+ struct u_upload_mgr *
+ u_upload_create_default(struct pipe_context *pipe)
+ {
+-   return u_upload_create(pipe, 1024 * 1024,
++   /* Mondrian: a 1 MiB persistent upload became a standalone BO that the
++    * kernel wrote back whole on every submission with gpusyncwrites=1;
++    * 64 KiB keeps the writeback small and grows only when a frame needs more. */
++   return u_upload_create(pipe, 64 * 1024,
+                           PIPE_BIND_VERTEX_BUFFER |
+                           PIPE_BIND_INDEX_BUFFER |
+                           PIPE_BIND_CONSTANT_BUFFER,
