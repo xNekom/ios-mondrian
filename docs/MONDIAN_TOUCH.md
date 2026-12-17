@@ -449,3 +449,9 @@ The ring then says `firmware ...` only when the blob is found.
   second), `rep` (retained repeats) and `ev` (events a second). Reading at
   the controller's own 480 Hz needs the GENI SE transport first; with the
   bit-banged bus only the one-read-per-tick model is cheap.
+- **The 10 ms poll is the default again (`0649`, 2026-12-17).** With the
+  IRQ gate of `0641` as the default the user saw touches missed during
+  bursts of rapid swipes with the finger lifted between them; the gate is
+  kept behind `mondriantouchpoll=0` for the latency A/B. The one-read
+  block, the `0xC0/1` command and the counters are unchanged. On the
+  15:17 image the touch is better but "can still improve" (user).
