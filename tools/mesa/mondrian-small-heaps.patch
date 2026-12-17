@@ -10,12 +10,16 @@ and 512 KiB blocks the same submission fell to 112-194 us (101-169 us of
 it 3.3-5.4 MB writeback), but a boot reached the kernel's 1024-buffer
 limit (see xnu 0654).
 
-256 KiB, 64 KiB and finally 16 KiB blocks (a multiple of 16 KiB and a power
-of two, so util_vma_heap accepts them) divide the writeback; the heap's blocks
-array grows to 8192 so each 16 KiB heap still has room (128 MiB). The kernel
-limit (8192) and the handle hash are in xnu 0654; 16 KiB is the granularity
-the kernel GPU buffers are aligned to, so 12 heap blocks cost ~192 KiB of
-writeback a submission instead of 3 MiB.
+64 KiB blocks (a multiple of 16 KiB and a power of two, so util_vma_heap
+accepts them) divide the writeback from 4 MiB, and the 1 MiB persistent
+upload BO becomes 64 KiB; the heap's blocks array grows to 4096. 16 KiB
+blocks were measured too and made the buffer count grow (5420-6069 live
+buffers, 28 buffers a submit) for no net writeback gain once the upload BO
+was shrunk: measured with 64 KiB heaps plus the 64 KiB uploader, the
+submit is 39-44 us idle (sync 28-30 us, uc 10-12 us, 12-13 buffers,
+~740-830 KiB) and 71-73 us active (sync 42-44 us, uc 27 us, 17 buffers,
+~1030 KiB), live 1579 buffers and 0 >256 KiB buffers. The kernel limit
+(8192) and handle hash are in xnu 0654.
 
 --- a/src/freedreno/drm/freedreno_priv.h
 +++ b/src/freedreno/drm/freedreno_priv.h
@@ -24,7 +28,7 @@ writeback a submission instead of 3 MiB.
   * too small to be practical ;-))
   */
 -#define FD_BO_HEAP_BLOCK_SIZE (4 * 1024 * 1024)
-+#define FD_BO_HEAP_BLOCK_SIZE (16 * 1024)
++#define FD_BO_HEAP_BLOCK_SIZE (64 * 1024)
  
  /* Zero is an invalid handle, use it to indicate buffers that have been sub-
   * allocated from a larger backing heap block buffer.
@@ -33,7 +37,7 @@ writeback a submission instead of 3 MiB.
      *   FD_BO_HEAP_BLOCK_SIZE * ARRAY_SIZE(heap->blocks)
      */
 -   struct fd_bo *blocks[256];
-+   struct fd_bo *blocks[8192];
++   struct fd_bo *blocks[4096];
  };
  
  struct fd_bo_heap *fd_bo_heap_new(struct fd_device *dev, uint32_t flags);

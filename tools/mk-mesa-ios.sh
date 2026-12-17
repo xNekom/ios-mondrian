@@ -141,7 +141,7 @@ fi
 # on the vibrant scenes (tools/mesa/mondrian-small-heaps.patch; the kernel's
 # buffer limit is raised in xnu 0654).
 heapatch=$root/tools/mesa/mondrian-small-heaps.patch
-if ! grep -q 'FD_BO_HEAP_BLOCK_SIZE (16' "$src/src/freedreno/drm/freedreno_priv.h"; then
+if ! grep -q 'FD_BO_HEAP_BLOCK_SIZE (64' "$src/src/freedreno/drm/freedreno_priv.h"; then
 	echo "== applying the small heap blocks"
 	if ! patch -p1 -d "$src" --batch --forward --no-backup-if-mismatch \
 		< "$heapatch"; then
