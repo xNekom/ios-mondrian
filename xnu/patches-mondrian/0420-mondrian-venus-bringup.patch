@@ -48,10 +48,10 @@ index b432224..1f8930e 100644
  		mondrian_spmi_probe();
 diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
 new file mode 100644
-index 0000000..690e03e
+index 0000000..5056de5
 --- /dev/null
 +++ b/bsd/dev/mondrian_venus.c
-@@ -0,0 +1,3601 @@
+@@ -0,0 +1,3757 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN VENUS V1: PAS 9 load and polled HFI system-property proof.
@@ -86,6 +86,10 @@ index 0000000..690e03e
 +
 +#include <sys/param.h>
 +#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/uio.h>
++#include <sys/uio_internal.h>
++#include <miscfs/devfs/devfs.h>
 +#include <stdarg.h>
 +#include <string.h>
 +#include <kern/clock.h>
@@ -468,6 +472,16 @@ index 0000000..690e03e
 +static uint8_t venus_fw_bounce[4096];
 +static uint32_t venus_response[VENUS_MAX_PACKET_SIZE / 4u];
 +static int venus_pas_accepted;
++
++struct venus_frame_info {
++    uint32_t width, height, stride, scanlines;
++    uint32_t size, raw_index, flags;
++};
++static struct venus_frame_info venus_frames[VENUS_RAW_COUNT];
++static volatile uint32_t venus_frame_count;
++static int venus_video_capture;
++static uint32_t venus_cap_w, venus_cap_h, venus_cap_stride, venus_cap_sl;
++static void mv_dev_init(void);
 +
 +static void
 +venus_log(const char *fmt, ...) __printflike(1, 2);
@@ -2497,6 +2511,7 @@ index 0000000..690e03e
 +                    VENUS_HFI_PACKET_WORDS];
 +                uint64_t pa = (uint64_t)b[2] |
 +                    ((uint64_t)b[3] << 32);
++                int raw_captured = 0;
 +
 +                venus_log("HFI buffer type=%u index=%u size=%u data=%u "
 +                    "flags=0x%x", b[0], b[1], b[5], b[7], b[10]);
@@ -2507,6 +2522,24 @@ index 0000000..690e03e
 +                    venus_log("HFI raw %u Y %02x %02x %02x %02x",
 +                        b[1], y[0], y[64], y[128], y[192]);
 +                    decoded++;
++                    if (venus_video_capture &&
++                        venus_frame_count < VENUS_RAW_COUNT &&
++                        b[1] < VENUS_RAW_COUNT && b[7] <= VENUS_RAW_SIZE) {
++                        uint32_t fi = venus_frame_count;
++
++                        venus_frames[fi].width = venus_cap_w;
++                        venus_frames[fi].height = venus_cap_h;
++                        venus_frames[fi].stride = venus_cap_stride;
++                        venus_frames[fi].scanlines = venus_cap_sl;
++                        venus_frames[fi].size = b[7];
++                        venus_frames[fi].raw_index = b[1];
++                        venus_frames[fi].flags = b[10];
++                        __asm__ volatile("dsb sy" ::: "memory");
++                        venus_frame_count = fi + 1;
++                        raw_captured = 1;
++                        venus_log("V25 frame %u captured raw=%u size=%u",
++                            fi, b[1], b[7]);
++                    }
 +                }
 +                if (b[0] == VENUS_HFI_BUFFER_BITSTREAM &&
 +                    port == VENUS_HFI_PORT_BITSTREAM &&
@@ -2536,7 +2569,7 @@ index 0000000..690e03e
 +                if (port == VENUS_HFI_PORT_RAW &&
 +                    (b[0] == VENUS_HFI_BUFFER_RAW ||
 +                    b[0] == VENUS_HFI_BUFFER_DPB) &&
-+                    requeued < 512u) {
++                    requeued < 512u && !raw_captured) {
 +                    if (venus_hfi_buffer(b[0], b[1], pa, b[5],
 +                        VENUS_HFI_PORT_RAW) == 0) {
 +                        requeued++;
@@ -3098,6 +3131,10 @@ index 0000000..690e03e
 +    }
 +    stride[0] = (dst_w << 16) | dst_h;
 +    stride[1] = (dst_w << 16) | (dst_h / 2);
++    venus_cap_w = pic_w;
++    venus_cap_h = pic_h;
++    venus_cap_stride = dst_w;
++    venus_cap_sl = dst_h;
 +    venus_log("V24 picture %ux%u dst=%ux%u stride=0x%x/0x%x raw=%u",
 +        pic_w, pic_h, dst_w, dst_h, stride[0], stride[1],
 +        dst_w * dst_h * 3u / 2u);
@@ -3610,8 +3647,14 @@ index 0000000..690e03e
 +    static uint32_t started;
 +    thread_t thread;
 +    kern_return_t kr;
++    uint32_t capture = 0;
 +    uint32_t enabled = 0;
 +
++    mv_dev_init();
++    if (PE_parse_boot_argn("mondrianvideo", &capture, sizeof(capture)) &&
++        capture == 1) {
++        venus_video_capture = 1;
++    }
 +    if (PE_parse_boot_argn("mondrianvenusprobe", &enabled, sizeof(enabled)) &&
 +        enabled == 1) {
 +        venus_probe_only = 1;
@@ -3643,6 +3686,119 @@ index 0000000..690e03e
 +    }
 +    thread_deallocate(thread);
 +    venus_log("worker started; polled HFI, SPI %u unused", VENUS_DT_IRQ_SPI);
++}
++
++/* ---- /dev/mondrian-video: the userland NV12 frame stream ----------------
++ *
++ * Each read consumes a serialized stream of frames:
++ *   struct mv_hdr (32 bytes) followed by data_size bytes of NV12.
++ * The worker captures filled raw slots when mondrianvideo=1 and does not
++ * requeue them, so the pixels stay valid for the reader.
++ */
++#define MV_MAGIC 0x56494445u /* "VIDE" */
++struct mv_hdr {
++    uint32_t magic, frame, width, height;
++    uint32_t stride, scanlines, data_size, flags;
++};
++
++static int mv_major = -1;
++static int mv_open(__unused dev_t dev, __unused int flags,
++    __unused int devtype, __unused struct proc *p)
++{
++    venus_log("video node opened");
++    return 0;
++}
++
++static int mv_close(__unused dev_t dev, __unused int flags,
++    __unused int devtype, __unused struct proc *p)
++{
++    return 0;
++}
++
++static int
++mv_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++    uint32_t off = (uint32_t)uio_offset(uio);
++    uint32_t count = venus_frame_count;
++    int error = 0;
++
++    __asm__ volatile("dsb sy" ::: "memory");
++    while (uio_resid(uio) > 0) {
++        uint32_t pos = 0, i, rel, n;
++        int found = 0;
++        struct mv_hdr hdr;
++
++        for (i = 0; i < count; i++) {
++            uint32_t total = sizeof(hdr) + venus_frames[i].size;
++
++            if (off < pos + total) {
++                found = 1;
++                break;
++            }
++            pos += total;
++        }
++        if (!found) {
++            break;
++        }
++        bzero(&hdr, sizeof(hdr));
++        hdr.magic = MV_MAGIC;
++        hdr.frame = i;
++        hdr.width = venus_frames[i].width;
++        hdr.height = venus_frames[i].height;
++        hdr.stride = venus_frames[i].stride;
++        hdr.scanlines = venus_frames[i].scanlines;
++        hdr.data_size = venus_frames[i].size;
++        hdr.flags = venus_frames[i].flags;
++        rel = off - pos;
++        if (rel < sizeof(hdr)) {
++            n = min((uint32_t)(sizeof(hdr) - rel),
++                (uint32_t)uio_resid(uio));
++            error = uiomove((caddr_t)&hdr + rel, (int)n, uio);
++        } else {
++            uint32_t doff = rel - (uint32_t)sizeof(hdr);
++            const uint8_t *src = (const uint8_t *)venus_raw_va +
++                (uint64_t)venus_frames[i].raw_index * VENUS_RAW_SIZE +
++                doff;
++
++            n = min(venus_frames[i].size - doff,
++                (uint32_t)uio_resid(uio));
++            error = uiomove((caddr_t)src, (int)n, uio);
++        }
++        if (error != 0) {
++            break;
++        }
++        off = (uint32_t)uio_offset(uio);
++    }
++    return error;
++}
++
++static const struct cdevsw mv_cdevsw = {
++    .d_open = mv_open, .d_close = mv_close,
++    .d_read = mv_read, .d_write = eno_rdwrt,
++    .d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset,
++    .d_ttys = NULL, .d_select = eno_select, .d_mmap = eno_mmap,
++    .d_strategy = eno_strat, .d_type = 0,
++};
++
++static void
++mv_dev_init(void)
++{
++    void *node;
++
++    if (mv_major >= 0) {
++        return;
++    }
++    mv_major = cdevsw_add(-1, &mv_cdevsw);
++    if (mv_major < 0) {
++        venus_log("video cdevsw_add failed %d", mv_major);
++        mv_major = -1;
++        return;
++    }
++    /* devfs_make_node takes the name under /dev, not the full path. */
++    node = devfs_make_node(makedev(mv_major, 0), DEVFS_CHAR, UID_ROOT,
++        GID_WHEEL, 0666, "mondrian-video");
++    venus_log("/dev/mondrian-video major %d node %s", mv_major,
++        node != NULL ? "ok" : "FAILED");
 +}
 +
 +#else /* !MONDRIAN */
