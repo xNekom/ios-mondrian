@@ -32,12 +32,15 @@ frame at 1440x3200.
   `resource_transfer_map_unsync` and the shadow staging map are marked too
   (the texture upload path behind the home-screen text/icon glitches of
   2026-12-17).
-- `mondrian-small-heaps.patch` — 16 KiB freedreno heap blocks instead of
-  4 MiB (and `blocks[8192]` per heap), and a 64 KiB
+- `mondrian-small-heaps.patch` — 64 KiB freedreno heap blocks instead of
+  4 MiB (and `blocks[4096]` per heap), and a 64 KiB
   `u_upload_create_default` persistent upload buffer instead of 1 MiB: the
   kernel writes the whole heap block / upload BO back on every submission
   that touches it, so the smaller units cut the writeback from ~370 µs to
-  ~50 µs per submit (kernel buffer limit and handle hash in xnu 0654).
+  28-44 µs of sync per submit (measured with 64 KiB heaps + the 64 KiB
+  uploader: 39-44 µs idle, 71-73 µs active, 12-20 buffers, no >256 KiB
+  buffer; 16 KiB blocks were tried first and gave 28 buffers / 47-50 µs sync
+  for no net gain). Kernel buffer limit and handle hash are in xnu 0654.
 
 ## Build
 
@@ -57,7 +60,7 @@ barrier (`freedreno_batch.h`) and the a7xx binning packet (`fd6_gmem.cc` naming
 `CP_SET_BIN_DATA5_OFFSET`). An edit to an existing hunk needs a fresh
 `out/mesa/mesa-25.0.7`. The CPU-write and small-heap patches are applied after
 the base patch when their markers (`MSM_SUBMIT_BO_CPU_WRITE`,
-`FD_BO_HEAP_BLOCK_SIZE (256`) are absent. In WSL: `source tools/wsl/env-ios.sh`
+`FD_BO_HEAP_BLOCK_SIZE (64`) are absent. In WSL: `source tools/wsl/env-ios.sh`
 first, then run the script with `OUT=` pointing at a scratch directory (the
 same toolchain builds the GL library).
 

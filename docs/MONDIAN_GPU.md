@@ -528,17 +528,21 @@ built for an immediate-mode GPU without tile memory.
   path and the shadow staging map (missing those left striping in the home
   screen text/icons and Control Center buttons with `gpusyncwrites=1`), and
   `tools/mesa/mondrian-small-heaps.patch` shrinks freedreno's heap blocks from
-  4 MiB to 16 KiB (`blocks[8192]` per heap). With `gpusyncwrites=1` the submit
-  fell to 106-116 us idle at 256 KiB heaps, 64-71 us at 64 KiB and 63-71 us
-  idle / 85-111 us active at 16 KiB (the active `<=256 KiB` writeback is
-  420-720 KiB). The remaining >256 KiB item was `u_upload_create_default`'s
-  1 MiB persistent vertex/const BO, marked CPU-written every frame and
-  written back whole because it is larger than a heap block; the same
-  small-heaps patch sets it to 64 KiB (grows on demand), after which the
-  >256 KiB slice is 0-80 KiB and the submit averages 78-84 us (sync
-  47-50 us, uc 30-32 us). `gpusyncwrites=1` is now in the board cmdline: without it the
-  kernel falls back to writing back every mapped buffer, which with 16 KiB
-  heaps is much worse.
+  4 MiB to 64 KiB (`blocks[4096]` per heap). With `gpusyncwrites=1` the
+  submit fell to 106-116 us idle at 256 KiB heaps, 64-71 us at 64 KiB and
+  63-71 us idle / 85-111 us active at 16 KiB (the active `<=256 KiB`
+  writeback is 420-720 KiB). The remaining >256 KiB item was
+  `u_upload_create_default`'s 1 MiB persistent vertex/const BO, marked
+  CPU-written every frame and written back whole because it is larger than a
+  heap block; the same small-heaps patch sets it to 64 KiB (grows on
+  demand). With 16 KiB blocks the >256 KiB slice dropped to 0-80 KiB and the
+  submit averaged 78-84 us (sync 47-50 us, uc 30-32 us) across 28 buffers;
+  64 KiB blocks plus the 64 KiB uploader are the measured favourite:
+  **39-44 us idle (sync 28-30 us, uc 10-13 us, 12-13 buffers, 740-830 KiB)
+  and 71-73 us active (sync 42-44 us, uc 27 us, 17 buffers, ~1030 KiB)**,
+  live 1224-1579 buffers, no >256 KiB buffer. `gpusyncwrites=1` is now in
+  the board cmdline: without it the kernel falls back to writing back every
+  mapped buffer, which with small heaps is much worse.
   - **The buffer table.** 512 KiB heaps reached the client's old 1024-buffer
     limit (`MondrianGPU: gem_new ... refused (buffer count)`, then Mesa's
     `fd_bo_new` returned NULL and backboardd crashed in
@@ -557,11 +561,21 @@ built for an immediate-mode GPU without tile memory.
     0x900/0x920/0x930) and stops `expandDrawState()` allocating two 2 MiB
     buffers and scanning the stream when no `CP_SET_DRAW_STATE` group exists
     (the `draw state expanded` line never fires in the daily UI).
-  - **Small-heap dylib.** The 16 KiB build lives at
+  - **Small-heap dylib.** The 64 KiB-heap/64 KiB-uploader build lives at
     `/private/var/vm/libOSMesa.8.dylib` on the test phone and the GL dylib
     links that path (`tools/gpu/build.sh out/gpu /root/osmesa-test`); the
     stock `/usr/lib/libOSMesa.8.dylib` does not carry the small-heap/write
     patches and must not be paired with `gpusyncwrites=1`.
+  - **Open: intermittent boot GPU wedge.** On 2 of 7 diagnostic boots of the
+    2026-12-17 64 KiB-heap stack the CP stopped during boot with the fence
+    gate waiting (`uc fence gate seq 2690 waits for 2450 after 200000 us`,
+    `fw 0x892`, `rbbm 0x800005`, `int 0x1`; `fsr 0x80000402` is the stale
+    bring-up value, not a new fault). The gate then refused every later
+    submit (`-5`) and the panel stayed on a stale/corrupted home frame. The
+    stuck submission is the same boot-time frame (`seq` ~2450) each time;
+    the other boots ran the same image and workload normally. No root cause
+    yet; until it is found, a boot that looks glitched after `ring up` should
+    be reset.
 
 - **Nothing on this board is IO-coherent, and XNU's cache helpers are a barrier
   here.** `__ARM_COHERENT_IO__` is defined for arm64

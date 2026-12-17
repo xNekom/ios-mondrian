@@ -3698,10 +3698,15 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     standalone BO, and `pipe_buffer_flush_mapped_range` marks it
     CPU-written every frame, so every submit wrote back the whole 1 MiB.
     `tools/mesa/mondrian-small-heaps.patch` shrinks it to 64 KiB (it still
-    grows on demand when a frame needs more): the following synthetic run
-    has **0 >256 KiB buffers** (0-80 KiB), 28 buffers <=256 KiB (~960 KiB)
-    and sync 47-50 us, a submit average of 78-84 us (uc 30-32 us).
-    The CPU-write marks and heaps 256/64/16 KiB ship as
+    grows on demand when a frame needs more): with 16 KiB heap blocks the
+    synthetic run has **0 >256 KiB buffers** (0-80 KiB), 28 buffers
+    <=256 KiB (~960 KiB) and sync 47-50 us, a submit average of 78-84 us
+    (uc 30-32 us). 64 KiB heap blocks with the 64 KiB uploader are better
+    still (measured 2026-12-17, same kernel): **39-44 us idle (sync
+    28-30 us, uc 10-13 us, 12-13 buffers, 740-830 KiB) and 71-73 us active
+    (sync 42-44 us, uc 27 us, 17 buffers, ~1030 KiB)**, live 1224-1579
+    buffers, no >256 KiB buffer; the patch now sets 64 KiB blocks with
+    `blocks[4096]`. The CPU-write marks and heaps 256/64 KiB ship as
     `tools/mesa/mondrian-gpu-writes.patch` and
     `tools/mesa/mondrian-small-heaps.patch`; `0654` raises the client
     buffer limit to 8192 and adds a handle hash because 512 KiB heaps hit
@@ -3724,24 +3729,47 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     before them. `picture_read_flush()` now submits before every such draw
     (2026-12-17: the triangle disappeared on the glass; mode 8 uncoalesced
     keeps it gone). The sampled-texture hazard is also checked now on
-    picture-reading draws (the old early return skipped it). The Settings
-    card in the app switcher still shows black horizontal bands while
-    sliding into the switcher (a static switcher is clean); filling
-    transparent snapshot holes in the bridge did not change it (the `SCALED`
-    diagnostic never found >1 % transparent pixels and was reverted) and
-    the cause is still open.
+    picture-reading draws (the old early return skipped it). `0656` adds
+    `RLH1`/`RLU1` to the USB control channel (`tools/usb-ring.py hold`/`up`)
+    so a finger can stay down mid-gesture while the slow panel capture is
+    taken; the held Settings-to-switcher slide showed the focused card black
+    for the first seconds after the drag settled. The cause is the
+    foreground card's snapshot: on this GLES port the live portal
+    (`SBDeviceApplicationSceneView`, a remote `CALayerHost`) draws black or
+    banded, and SpringBoard's own snapshot for the focused app completes
+    only seconds after the switcher asks (the bridge patches the completed
+    `XBApplicationSnapshotImage` with the app's PNG and the card is clean
+    once that finishes; the static switcher is clean). A blank snapshot
+    written at resign-active (12.9 KB blank PNG overwriting the good
+    120 KB one, leaving a grey card) is rejected by `bridge_image_is_blank()`
+    (`APPSNAP ... blank, kept previous`). Hiding the live portal earlier
+    (a per-page hook when a card layer receives its picture) and filling
+    the snapshot view's 1440x3200 layer directly from the app PNG were both
+    tried; the card still stayed black until SpringBoard's snapshot
+    completed, and both experiments were reverted. Open.
 
-    **Where the frame still goes.** With the 16 KiB heaps and 256 fence slots
-    the synthetic Control Center / home gesture run reads a median 75-77 fps
-    (max 111), Settings scrolls stay 120 fps, and the eagl profile's submits
-    are ~22 a frame in mode 8 or ~10-11 in mode 4. Mode 4 (no program-read
-    submit) still glitches the Control Center next-song button, so the
-    program-read submit stays. The remaining gap is split between the
-    per-flush userspace cost inside Mesa (~260 us a flush with the kernel
-    slice only ~90-110 us; the submit list is rebuilt and submitted from
-    GL every hazard), the >256 KiB buffer writeback, the GL draws (~1.5 ms)
-    and the app/CA work outside eagl's measured frame. The app-side frame
-    cadence still quantises to the 120 Hz tick: frames whose render+CA work
-    fits in 8.33 ms land every tick, the rest every second tick. Heat is
-    unchanged by these changes (idle 58-64 C, thermal level 0; the GPU idle
-    vote still drops to 285 MHz on a quiet screen).
+    **Open: intermittent boot GPU wedge (measured 2026-12-17).** On 2 of 7
+    diagnostic boots the CP stopped during the boot home-screen build with
+    the fence gate waiting for the same boot-time submission
+    (`uc fence gate seq 2690 waits for 2450 after 200000 us`, `fw 0x892`,
+    `int 0x1`, `rbbm 0x800005`; the latched `fsr 0x80000402` is the stale
+    bring-up fault), then refused every later submit (`-5`) and left a
+    stale/corrupted home frame on the panel. The same image and workload
+    ran normally on the other boots. No root cause yet.
+
+    **Where the frame still goes.** With the 64 KiB heaps and 256 fence
+    slots the synthetic Control Center / home gesture run reads a median
+    75-77 fps (max 111), Settings scrolls stay 120 fps, and the eagl
+    profile's submits are 13-24 a frame in mode 8 or ~10-11 in mode 4.
+    Mode 4 (no program-read submit) still glitches the Control Center
+    next-song button, so the program-read submit stays. A flush now costs
+    ~96-107 us in eagl against a 71-73 us active kernel submit (most of the
+    old ~260 us userspace overhead was the submit's buffer lists, now
+    12-20 buffers), so the remaining lever is the number of submits per
+    frame: the runtime digit 0 coalesced file (`out/synth-mode0.sh`) is the
+    A/B for that. The gap is also in the GL draws (~1.5 ms) and the app/CA
+    work outside eagl's measured frame. The app-side frame cadence still
+    quantises to the 120 Hz tick: frames whose render+CA work fits in
+    8.33 ms land every tick, the rest every second tick. Heat is unchanged
+    by these changes (idle 58-65 C, thermal level 0; the GPU idle vote
+    still drops to 285 MHz on a quiet screen).

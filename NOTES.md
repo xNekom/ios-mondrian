@@ -127,17 +127,27 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   The panel is a single buffer copied by the CPU.
   Since 2026-12-17 `0652` wakes the touch thread before the vsync clients and
   recovers a stuck contact; `0653`-`0655` cut the GPU submit writeback from
-  386-669 us to 63-111 us with 16 KiB freedreno heaps, CPU-write marks,
-  an 8192-buffer handle hash and 256 fence slots (`gpusyncwrites=1` is in the
-  board cmdline and needs the small-heap `libOSMesa.8.dylib` at
-  `/private/var/vm/libOSMesa.8.dylib` on this phone), `picture_read_flush()`
-  removes the Control Center triangle glitch, and the compiled eagl default
-  is the uncoalesced picture-read submit (runtime digit 8). Remaining: the
-  Settings card still shows black bands while sliding into the app switcher,
-  Control Center/home blur scenes run a median 75-77 fps (Settings 120), and
-  the occasional >256 KiB buffer writeback (~1 MB per submit) plus Mesa's
-  per-flush userspace cost are the next targets (`docs/UI_PERFORMANCE.md`
-  item 15).
+  386-669 us to 39-44 us idle / 71-73 us active (sync 28-44 us, 12-20
+  buffers, no >256 KiB buffer) with 64 KiB freedreno heap blocks, a 64 KiB
+  persistent upload BO, CPU-write marks, an 8192-buffer handle hash and 256
+  fence slots (`gpusyncwrites=1` is in the board cmdline and needs the
+  small-heap `libOSMesa.8.dylib` at `/private/var/vm/libOSMesa.8.dylib` on
+  this phone; the 16 KiB variant measured 78-84 us / 28 buffers),
+  `picture_read_flush()` removes the Control Center triangle glitch, and the
+  compiled eagl default is the uncoalesced picture-read submit (runtime
+  digit 8). `0656` adds `hold`/`up` to the USB ring (`RLH1`/`RLU1`): a
+  finger held mid-gesture so the slow panel capture can be taken. Remaining:
+  the focused Settings card is black while sliding into the app switcher
+  until SpringBoard's snapshot completes (the bridge timer hides the broken
+  live portal; the completed snapshot is patched with the app PNG, and a
+  blank snapshot capture is now rejected by `bridge_image_is_blank()`),
+  Control Center/home blur scenes run a median 75-77 fps (Settings 120),
+  the number of eagl submits a frame (~13-24 in mode 8) is the next lever,
+  and an intermittent boot GPU wedge (2 of 7 diagnostic boots: CP stops at
+  the boot home-screen frame, fence gate waits ~240 submits then refuses
+  everything with -5, panel left on a stale home frame) is open and has no
+  root cause yet. See `docs/UI_PERFORMANCE.md` item 15 and
+  `docs/MONDIAN_GPU.md`.
   The App Library's lower-half streaks are the live `CABackdropLayer` blur on
   the GLES renderer, not the panel copy: at rest `fps 2` reads 0 panel changes.
   The hook no longer substitutes a staged wallpaper or App Library background
