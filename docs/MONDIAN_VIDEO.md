@@ -151,5 +151,45 @@ The steps that made it work:
    port change; re-queueing it at `BS_PA + BS_SIZE` is not needed.
 
 The raw-buffer lines above are the proof. The remaining F6 work is userspace
-wiring (VideoToolbox / `AppleVideoToolbox` bridge, larger and multi-frame
-streams, encoder); the kernel path now decodes.
+wiring (VideoToolbox / `AppleVideoToolbox` bridge, larger resolutions,
+encoder); the kernel path now decodes.
+
+## A 60-frame HEVC stream decodes frame by frame (2026-12-17)
+
+`out/venus-128-multi.hevc` (38,949 bytes, 60 frames of 128x128 HEVC) shows
+three things about the firmware:
+
+- **One HFI bitstream buffer is one access unit.** Sending the whole file as a
+  single buffer returns one NV12 frame (`data=24576`), then an empty raw buffer
+  with `flags=0x10000000` (`LAST`): the remaining 59 frames are never decoded.
+- **Do not queue the whole stream at once.** Queueing 59 access units before
+  `RESUME` makes the firmware answer `HFI pkt type=0x5000003 flags=0x8`
+  (`HFI_SYS_ERROR_FATAL`) on `RESUME`.
+- **Two input buffers in flight stream all 60 frames.** Split Annex B into
+  AUs (a first-slice VCL NAL starts the next AU once the current AU has a VCL;
+  parameter sets before the first VCL stay with it). Queue AU 0 before the
+  first port change and AU 1 after the raw port starts, then queue AU N+2 when
+  `HFI buffer type=1` (port 1) comes back, and send `DRAIN` once the last AU
+  is queued. The first port change reports `fw_min=7`, which now selects 7
+  DPB and raw slots (the layouts hold 8 each). Measured with the stock
+  firmware and the 60-frame sample:
+
+        MONDRIAN VENUS: V23 bitstream 38949 bytes -> 60 AUs
+        MONDRIAN VENUS: V23 AU 0 queued data=4779
+        MONDRIAN VENUS: V22 subcr res=0x800080 depth=0x80008 min=7 prof=2 lvl=0 tier=0 color=0x34021202
+        MONDRIAN VENUS: V23 capture buffers queued slots=7
+        MONDRIAN VENUS: V23 AU 1 queued data=2394; streaming
+        MONDRIAN VENUS: V23 AU 59 queued on input return
+        MONDRIAN VENUS: V23 DRAIN after last AU rc=0
+        MONDRIAN VENUS: HFI raw 2 Y 50 1f 59 24
+        MONDRIAN VENUS: HFI buffer type=2 index=4 size=262144 data=0 flags=0x10000000
+        MONDRIAN VENUS: V23 decode wait done frames=60 expected=60 requeued=61 next_au=60 drain=1
+        MONDRIAN VENUS: V19 PASS INPUT START
+        MONDRIAN VENUS: pas shutdown(9) -> rc=0 transport=0 result=0
+
+  Every decoded frame reports `data=24576`; the Y samples change frame to
+  frame (for example `4a 2f 45 20`, `4f 2a 4f 2a`, `50 24 59 36`), so the
+  output is not a repeated first frame. Filled and empty raw/DPB buffers are
+  requeued during the wait. The probe still assumes 128x128 for its stride and
+  buffer sizes; other resolutions need the stride/raw sizes to come from the
+  first port change instead of `VENUS_PIC_W/H`.
