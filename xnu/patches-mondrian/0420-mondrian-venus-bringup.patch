@@ -48,10 +48,10 @@ index b432224..1f8930e 100644
  		mondrian_spmi_probe();
 diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
 new file mode 100644
-index 0000000..2173ae9
+index 0000000..2ce9063
 --- /dev/null
 +++ b/bsd/dev/mondrian_venus.c
-@@ -0,0 +1,3573 @@
+@@ -0,0 +1,3592 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN VENUS V1: PAS 9 load and polled HFI system-property proof.
@@ -2963,6 +2963,7 @@ index 0000000..2173ae9
 +    uint32_t stride[2] = { res, (VENUS_PIC_W << 16) | (VENUS_PIC_H / 2) };
 +    struct venus_subcr sc;
 +    uint32_t flags = 0, i, bytes, au_count, slots;
++    uint32_t pic_w, pic_h, dst_w, dst_h;
 +    int paused = 0, rc;
 +
 +    bzero(&sc, sizeof(sc));
@@ -3073,6 +3074,24 @@ index 0000000..2173ae9
 +    venus_log("V22 subcr res=0x%x depth=0x%x min=%u prof=%u lvl=%u "
 +        "tier=%u color=0x%x", sc.bitstream_res, sc.bit_depth, sc.fw_min,
 +        sc.profile, sc.level, sc.tier, sc.color_info);
++    pic_w = (sc.bitstream_res >> 16) & 0xffffu;
++    pic_h = sc.bitstream_res & 0xffffu;
++    if (pic_w < 64u || pic_h < 64u) {
++        venus_log("V24 picture %ux%u invalid", pic_w, pic_h);
++        return -1;
++    }
++    dst_w = (pic_w + 127u) & ~127u;
++    dst_h = (pic_h + 31u) & ~31u;
++    if ((uint64_t)dst_w * dst_h * 3u / 2u > VENUS_RAW_SIZE) {
++        venus_log("V24 picture %ux%u dst %ux%u exceeds raw slot %u",
++            pic_w, pic_h, dst_w, dst_h, VENUS_RAW_SIZE);
++        return -1;
++    }
++    stride[0] = (dst_w << 16) | dst_h;
++    stride[1] = (dst_w << 16) | (dst_h / 2);
++    venus_log("V24 picture %ux%u dst=%ux%u stride=0x%x/0x%x raw=%u",
++        pic_w, pic_h, dst_w, dst_h, stride[0], stride[1],
++        dst_w * dst_h * 3u / 2u);
 +    /*
 +     * FirstIpsc pauses port 1. Release Bank 0 by exact signature, then queue
 +     * the disjoint Bank 1 after the raw port is configured and subscribed.
