@@ -33,10 +33,11 @@ frame at 1440x3200.
   (the texture upload path behind the home-screen text/icon glitches of
   2026-12-17).
 - `mondrian-small-heaps.patch` — 16 KiB freedreno heap blocks instead of
-  4 MiB (and `blocks[8192]` per heap): the kernel writes the whole heap block
-  back on every submission that touches it, so smaller blocks cut the
-  writeback from ~370 µs to tens of µs per submit (kernel buffer limit and
-  handle hash in xnu 0654).
+  4 MiB (and `blocks[8192]` per heap), and a 64 KiB
+  `u_upload_create_default` persistent upload buffer instead of 1 MiB: the
+  kernel writes the whole heap block / upload BO back on every submission
+  that touches it, so the smaller units cut the writeback from ~370 µs to
+  ~50 µs per submit (kernel buffer limit and handle hash in xnu 0654).
 
 ## Build
 

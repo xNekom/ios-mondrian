@@ -531,8 +531,12 @@ built for an immediate-mode GPU without tile memory.
   4 MiB to 16 KiB (`blocks[8192]` per heap). With `gpusyncwrites=1` the submit
   fell to 106-116 us idle at 256 KiB heaps, 64-71 us at 64 KiB and 63-71 us
   idle / 85-111 us active at 16 KiB (the active `<=256 KiB` writeback is
-  420-720 KiB; an occasional >256 KiB buffer still averages ~1 MB per
-  submit). `gpusyncwrites=1` is now in the board cmdline: without it the
+  420-720 KiB). The remaining >256 KiB item was `u_upload_create_default`'s
+  1 MiB persistent vertex/const BO, marked CPU-written every frame and
+  written back whole because it is larger than a heap block; the same
+  small-heaps patch sets it to 64 KiB (grows on demand), after which the
+  >256 KiB slice is 0-80 KiB and the submit averages 78-84 us (sync
+  47-50 us, uc 30-32 us). `gpusyncwrites=1` is now in the board cmdline: without it the
   kernel falls back to writing back every mapped buffer, which with 16 KiB
   heaps is much worse.
   - **The buffer table.** 512 KiB heaps reached the client's old 1024-buffer

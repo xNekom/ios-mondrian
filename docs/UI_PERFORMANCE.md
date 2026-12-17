@@ -3693,6 +3693,14 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     slice 555-651 KiB), and 16 KiB heaps 63-71 us idle with 85-111 us
     active (<= 256 KiB slice 420-720 KiB; the occasional >256 KiB buffer
     averages ~1 MB per submit and is still the largest writeback item).
+    That >256 KiB buffer was freedreno's `u_upload_create_default` 1 MiB
+    persistent vertex/const upload BO; above a 16 KiB heap block it is a
+    standalone BO, and `pipe_buffer_flush_mapped_range` marks it
+    CPU-written every frame, so every submit wrote back the whole 1 MiB.
+    `tools/mesa/mondrian-small-heaps.patch` shrinks it to 64 KiB (it still
+    grows on demand when a frame needs more): the following synthetic run
+    has **0 >256 KiB buffers** (0-80 KiB), 28 buffers <=256 KiB (~960 KiB)
+    and sync 47-50 us, a submit average of 78-84 us (uc 30-32 us).
     The CPU-write marks and heaps 256/64/16 KiB ship as
     `tools/mesa/mondrian-gpu-writes.patch` and
     `tools/mesa/mondrian-small-heaps.patch`; `0654` raises the client
