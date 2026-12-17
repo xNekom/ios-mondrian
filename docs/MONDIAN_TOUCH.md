@@ -397,6 +397,26 @@ The ring then says `firmware ...` only when the blob is found.
   this measurement: do not reintroduce it. `0581` still makes the 10 ms poll
   the default and `mondriantouchpoll=0` the gate; whether the gate becomes
   the default needs a latency/FPS A/B, not another assertion test.
+- **A wake that finds no report waiting must not lift the finger
+  (`0639`, 2026-12-17).** The report thread used to zero its per-wake finger
+  state on every drain pass and publish from the first pass, so a wake whose
+  look found the buffer already cleared (nothing waiting, IRQ line high)
+  read the leftover as an empty report and published finger-up; the next
+  wake with a fresh report published down again. Against a part producing
+  about 100 reports/s and a 120 Hz wake that churns several times a second,
+  restarting the gesture at the UI each time: the user-visible symptom is a
+  finger slide that advances in 40-100 ms steps while synthetic swipes
+  (which bypass the part) measure smooth. Each wake now starts from the
+  published state and only replaces it when a report was waiting (line low
+  at the sample) or carries points; a genuine lift still arrives as a
+  waiting report with no points for the finger, so the up event still
+  fires. Verified on glass 2026-12-17 (diagnostic boot with
+  `mondrianfb_fps=1 mondrianfb_verbose=1`): during a real finger drag the
+  published-event gaps averaged 8333 us with none over 14 ms, so the
+  input cadence is not the judder that remains; that is renderer frame
+  production (81-102 swaps/s, present gaps to 148 ms), measured in
+  `docs/UI_PERFORMANCE.md` item 11. Synthetic-swipe fps numbers still
+  do not prove input smoothness.
 - **The TLMM bit layout is the sm8450 one**, not the msm8998 one: mux in bits
   2-4, pull in bits 0-1 (0 none, 1 down, 3 up), drive in bits 6-8, output
   enable in bit 9 (`pinctrl-sm8450.c`'s `PINGROUP`). Inside `IN_OUT`, bit 0 is

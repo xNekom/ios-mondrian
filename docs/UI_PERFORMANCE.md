@@ -3539,7 +3539,17 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     and to tsleep-fed consumers (touch wakeup, sampler tick), and that
     coupling is unmeasured. Touch publishes at most one event per display
     tick (120/s) and the part itself produces reports at about 100 Hz in
-    the current firmware configuration; 480 Hz sampling needs the scan-rate
+    the current firmware configuration. Measured with a diagnostic boot
+    (`mondrianfb_fps=1 mondrianfb_verbose=1`, 2026-12-17) during a real
+    finger drag in Settings: published-event gaps averaged 8333 us with
+    no gap over 14 ms (the publications include retained-position repeats
+    from `0639`), while swaps ran at 81-102/s with present-gap averages
+    near 10.5 ms and maxima of 84-148 ms about once every one to two
+    seconds, and the GL profile read 6.6 ms in calls plus 1.7 ms outside
+    with 22 submits a frame. Drag-along judder is therefore renderer
+    frame production sitting on the 120 Hz budget, not input cadence:
+    `0639` removed the finger-up/down churn and the judder stayed.
+    480 Hz sampling needs the scan-rate
     configuration the vendor writes for its game mode. Our ic_info parse
     reads `counts 0 6 0 0 0` (no active scan rates listed), which is either
     a parse offset error or proof the config block carries the rate

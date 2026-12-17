@@ -209,7 +209,14 @@ Current blockers, in order:
    peak at 113-115 fps and switcher drags at 37-62 fps, the hottest reading
    77.1 °C with level 0 restored near 68 °C (measured 2026-12-17). The
    120 Hz panel/tick is constant today and touch publishes at most one
-   event per tick over a part producing about 100 reports/s; on-demand
+   event per tick over a part producing about 100 reports/s; `0639`
+   stops the report thread lifting and re-pressing the finger on wakes
+   that find no report waiting, which read on glass as a finger slide
+   in 40-100 ms steps; measured on glass 2026-12-17, the published-event
+   cadence is a clean 120/s after `0639` and the remaining judder is the
+   renderer at 81-102 swaps/s with present gaps to 148 ms
+   (`docs/UI_PERFORMANCE.md` item 11);
+   on-demand
    120-to-60 switching and 480 Hz sampling are open work items with the
    measurements and the next step in `docs/UI_PERFORMANCE.md` item 11.
    `0635` replaces the old 84 C row-0 cap (10-11 fps) with
