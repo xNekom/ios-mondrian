@@ -2330,8 +2330,10 @@ boot each, so the three columns differ only in what changed:
   (`SBAppSwitcherReusableSnapshotView.appLayout -> SBAppLayout.allItems[0] ->
   SBDisplayItem.bundleIdentifier`); the old request-order queue and last-app
   fallback mapped Photos onto other cards and are removed. The foreground app's
-  card is the live portal overlay and stays black until the app is backgrounded.
-  The
+  card hosts a live `SBDeviceApplicationSceneView` (remote `CALayerHost`, black
+  on this GLES port) over a populated `SBAppSwitcherReusableSnapshotView`; the
+  bridge's half-second timer hides the live `SBHitTestExtendedView` branch and
+  shows the snapshot view (`SWLIVE`, 2026-12-17). The
   display is still not a substitute for the snapshot:
   `CARenderServerRenderDisplay` from the bridge returns black (diagnostic
   marker `mondrian-snap-probe` mode `2` prints the layer class, `contextID`

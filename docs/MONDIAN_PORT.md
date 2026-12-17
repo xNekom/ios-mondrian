@@ -318,7 +318,7 @@ measurement date.
 | Lock screen / vibrancy | partial | clock painted by the hook; portals draw nothing | `docs/UI_PERFORMANCE.md` | re-measure on GLES |
 | Wallpapers | partial | stills work; previews gray, Astronomy white, banding; poster `cb=0`, `setPaused:YES` | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_GPU.md` | CK probe + XR10/queue logging |
 | Home icons | partial | icon walk cap 8 -> 64 paints page-1 icons and dock; Calendar, Reminders, Wallet still label-only (2026-12-16) | `docs/UI_PERFORMANCE.md` | check those bundles' artwork |
-| App switcher | partial | background cards carry app snapshots (Photos card drawn; 2026-12-17); foreground app card is the live overlay and black until it is backgrounded | `docs/MONDIAN_PORT.md` | render the live overlay or force snapshot handoff |
+| App switcher | works | background and foreground cards draw app snapshots; the foreground live scene view is hidden and the snapshot view shown (`SWLIVE`, 2026-12-17) | `docs/MONDIAN_PORT.md` | measure scroll after the live handoff |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
 | Photos / assetsd | works | one imported 800x600 asset shows its 4-quadrant tile and the viewer draws it (2026-12-16); assetsd/bookmark/checkpoint fixes | `docs/MONDIAN_PORT.md` | multi-asset/albums; PhotosFileProvider |
@@ -661,9 +661,13 @@ The gaps that broke the card path after a fresh root:
   `allItems[0]` is the `SBDisplayItem` (`bundleIdentifier`). The old
   request-order queue and its last-app fallback mapped Photos' picture onto
   other cards; both are gone, and a card with no bundle id or PNG keeps its
-  cache/server image. The foreground app's card is the live portal overlay
-  (`SBAppSwitcherPageView`), not a snapshot view; it stays black until the app
-  is backgrounded (home, then switcher), which is how the Photos card draws.
+  cache/server image. The foreground app's page hosts a live
+  `SBDeviceApplicationSceneView` (remote `CALayerHost`) over a populated
+  `SBAppSwitcherReusableSnapshotView`; on this GLES port the remote host draws
+  black. The bridge's half-second timer walks the visible switcher window and,
+  for every page with both, hides the live `SBHitTestExtendedView` branch and
+  sets the snapshot view hidden NO and alpha 1 (`SWLIVE hid live portal view`,
+  `SWLIVE snapshot alpha 1`).
 
 The hook and the bridge both swizzle `-[CALayer contents]` in SpringBoard and
 Photos. The bridge's getter wraps the hook's, and the hook rebuilt a CGImage
@@ -672,8 +676,9 @@ picture for the card surface, converted it into a second surface, and the card
 drew black. The hook now hands the real surface to a
 `mondrian-layer-bridge.dylib` caller too. With the fixes a normal boot draws
 the Photos card from the app's own snapshot
-(`out/switcher-thermal-final.png`, `out/ring-switcher-thermal-final.txt`, kernel
-build of 2026-12-17), and Settings and Safari keep their snapshots.
+(`out/switcher-live-final.png`, `out/ring-switcher-live-final.txt`, kernel
+build of 2026-12-17), including the foreground Photos card, and Settings and
+Safari keep their snapshots.
 
 ### 8. Video, HEVC and audio
 
