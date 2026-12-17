@@ -340,30 +340,68 @@ measurement date.
 | Stability | partial | `mediaserverd` 2, `bluetoothd` 2, `driverkitd` 3 crashes per boot | `NOTES.md` | fixed by the rows above |
 | Security / DRM | limit | emulated key store, no passcode; no SEP, Touch ID, FairPlay, Apple Pay, App Store/iCloud | `docs/MONDIAN_WIRELESS.md` | declare, do not attempt |
 
-### Work order by phase (2026-12-16)
+### Work order by phase (2026-12-17)
 
-1. **F0 — safety and truth.** Tools refuse `boot_b`, patches `0609`-`0630`
-   are tracked, the docs match the phone, donor research is in
-   `UPSTREAM-TRIAGE.toml`.
-2. **F1 — panel, heat, 120 Hz.** IOSurface cache-coherence test, then stepped
-   thermal policy, GPU idle power, zero-copy flip with the register restore
-   rule, touch poll/gate A/B.
-3. **F2 — UI clients.** Safari (MobileGestalt reset, deep framebuffer off,
-   BGRA tiles, pitch alignment), wallpapers (XR10/queue), switcher cards,
-   Photos (`assetsd` lookup).
-4. **F3 — audio, microphone, haptics.** Default line audible; kernel IOAudio2
-   devices with VirtualAudio live; LPASS SWR master for the WCD938x and the
-   haptics DAC.
-5. **F4 — Wi-Fi and Bluetooth.** Apple80211 surface done in `0636` (Settings
-   scan/join/DHCP/toggle); GTK group rekey, round trip, MSI, `bluetoothd`
-   fixes, higher baud, A2DP.
-6. **F5 — energy.** PMIC GLINK battery, IOPMrootDomain idle overflow fix,
-   suspend-to-idle with RPMh votes, then SLPI sensors.
-7. **F6 — video and camera.** Kernel HEVC decode is measured (`data=24576`,
-   `docs/MONDIAN_VIDEO.md`); wire the VideoToolbox bridge and larger streams.
-   `pm8350c_bob` voted in `0637` (still 0/0), now the user's meter reading.
-8. **F7 — modem and close-out.** MPSS/IPA/QRTR from redfin as its own project;
-   combined soak, probe cleanup, final tag.
+1. **F0 — safety and truth.** Done: tools refuse `boot_b` (R10), 629
+   patches apply (`tools/check-patches.sh`), `tools/check-agent.py` is
+   green, donor research is in `UPSTREAM-TRIAGE.toml`. `boot_a` carries
+   the current kernel since 2026-12-17 (flashed and verified by banner),
+   so a normal power-on boots iOS directly and the flashed slot is the
+   proven image, not a stale one.
+2. **F1 — panel, heat, 120 Hz.** Stepped thermal policy `0635` at
+   76/80/84/88 °C (first step raised 2026-12-17 after the A/B in
+   `docs/MONDIAN_POWER.md`); GPU idle vote `0631`; direct scanout for the
+   exact-size layer at `mfs>=4`. Open: drag-along judder is renderer
+   frame production (81-102 swaps/s, present gaps to 148 ms, 22 submits
+   a frame; `docs/UI_PERFORMANCE.md` item 11), the panel and tick stay
+   at a constant 120 Hz (on-demand 120-to-60 switching is unmeasured),
+   touch sampling above the part's roughly 100 reports/s needs the
+   vendor scan-rate configuration, and the single-buffer scanout tear
+   is still unattributed.
+3. **F2 — UI clients.** Safari and Photos verified; the system
+   wallpaper shows by default with no substitute (Pride on home/lock,
+   live backdrop in App Library); the switcher renders cards from
+   snapshots; Home icons repaint when a recycled `SBIconView` changes
+   model and bundle-less icons clear to SpringBoard's own artwork
+   (2026-12-17, `docs/MONDIAN_GPU.md`). Open: switcher drag smoothness
+   (the F1 renderer cost) and the boot-logo pill (`0638` scrubs it in
+   the present copy, but no scrub log line has been observed yet and
+   its writer is unnamed).
+4. **F3 — audio, microphone, haptics.** Blocked: the kernel IOAudio2
+   devices exist with VirtualAudio live, but the WCD938x codec and the
+   haptics DAC need the LPASS SWR master, and the LRA is an SWR slave
+   with the SPMI peripheral space exhausted (`0x3f0` owner bits checked).
+   Next step is a donor implementation (PongAudio, AudioReach in
+   `docs/REFERENCE_PORTS.md`), not another boot.
+5. **F4 — Wi-Fi and Bluetooth.** Apple80211 surface done in `0636`:
+   Settings scan, WPA2-PSK join, DHCP and toggle/rejoin measured
+   2026-12-17. Open: the saved-network PSK does not survive the toggle
+   (keychain), the GTK group rekey is read-verified only, there is no
+   default-route or ICMP/TCP round-trip proof (the hook forces the USB
+   gadget route), `ath11k_warn` floods the ring under traffic and the
+   firmware has crashed once (`MHI_CB_EE_RDDM`); `bluetoothd` still
+   aborts (SIGABRT) and there is no A2DP. Details in
+   `docs/MONDIAN_WIRELESS.md` and `NOTES.md`.
+6. **F5 — energy.** Blocked: the battery percentage comes from the
+   `battfix` cmdline mapping and PMIC GLINK fuel-gauge queries get no
+   replies. There is no suspend path (no `IOPlatformSleepAction`, no
+   PSCI SYSTEM_SUSPEND, GIC wake and CNTVOFF unhandled), the
+   IOPMrootDomain idle-overflow fix from redfin is pending, and the
+   SLPI/SSC sensors are not started.
+7. **F6 — video and camera.** Kernel HEVC streaming decode is measured
+   to 720p 3/3 through `/dev/mondrian-video`
+   (`tools/mondrian-video-stream.c`, 2026-12-17); the userspace
+   VideoToolbox bridge is still unverified (`mondrian-venusd` loads
+   `ExampleIPB.videodecoder` but `avplay` fails `-11819` before
+   connecting). Camera: `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and
+   the CCI bus still reads 0/0; the next step is the user's meter
+   reading at the camera connector.
+8. **F7 — modem and close-out.** Not started: MPSS/IPA/QRTR from redfin
+   as its own project. The `modem` FAT is not stock since 2026-12-01
+   and restoring it needs the user's approval. Close-out still needs a
+   combined soak, probe cleanup and the final `boot-proven-*` tag on a
+   flashed image that reaches SpringBoard (the `0639` image flashed
+   2026-12-17 is the current candidate).
 
 ### Dual boot: Android and iOS on one phone (2026-12-10)
 
