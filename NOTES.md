@@ -215,8 +215,10 @@ Current blockers, in order:
    in 40-100 ms steps; measured on glass 2026-12-17, the published-event
    cadence is a clean 120/s after `0639` and the remaining judder is the
    renderer at 81-102 swaps/s with present gaps to 148 ms
-   (`docs/UI_PERFORMANCE.md` item 11);
-   on-demand
+   (`docs/UI_PERFORMANCE.md` item 11). `boot_a` carries the `0639`
+   kernel since 2026-12-17 (flashed and verified by its banner), so a
+   normal power-on boots iOS directly; RAM boots remain how the next
+   kernel is proven before it is flashed. On-demand
    120-to-60 switching and 480 Hz sampling are open work items with the
    measurements and the next step in `docs/UI_PERFORMANCE.md` item 11.
    `0635` replaces the old 84 C row-0 cap (10-11 fps) with
