@@ -334,7 +334,7 @@ measurement date.
 | Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
 | Thermal | works | `0635` four steps 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; level 1/2/3 caps measured (2026-12-17) | `docs/MONDIAN_POWER.md` | sensor calibration; GPU-domain cooling policy |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
-| Video | blocked | `SETTINGS_CHANGE` answers, raw buffers empty; mapping/re-queue/format/sample/stride all negative | `docs/MONDIAN_VIDEO.md` | HFI `RESUME` on both ports |
+| Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), release Bank 0/Bank 1, `RESUME`+`DRAIN`: 128x128 HEVC raw index 0 `data=24576` (2026-12-17); VideoToolbox bridge open | `docs/MONDIAN_VIDEO.md` | VideoToolbox bridge, larger/multi-frame streams |
 | Camera | blocked | CCI reads 0/0; `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and the bus stays 0/0 | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | user meter reading at the camera connector |
 | Modem / mobile data | unknown | not started; `modem` FAT not stock since 2026-12-01 | `NOTES.md`; `docs/REFERENCE_PORTS.md` | separate project; user approval to restore FAT |
 | Stability | partial | `mediaserverd` 2, `bluetoothd` 2, `driverkitd` 3 crashes per boot | `NOTES.md` | fixed by the rows above |
@@ -359,9 +359,9 @@ measurement date.
    fixes, higher baud, A2DP.
 6. **F5 — energy.** PMIC GLINK battery, IOPMrootDomain idle overflow fix,
    suspend-to-idle with RPMh votes, then SLPI sensors.
-7. **F6 — video and camera.** `RESUME` on both ports and the VideoToolbox
-   bridge; `pm8350c_bob` voted in `0637` (still 0/0), now the user's meter
-   reading.
+7. **F6 — video and camera.** Kernel HEVC decode is measured (`data=24576`,
+   `docs/MONDIAN_VIDEO.md`); wire the VideoToolbox bridge and larger streams.
+   `pm8350c_bob` voted in `0637` (still 0/0), now the user's meter reading.
 8. **F7 — modem and close-out.** MPSS/IPA/QRTR from redfin as its own project;
    combined soak, probe cleanup, final tag.
 
@@ -689,12 +689,14 @@ Safari keep their snapshots.
 
 ### 8. Video, HEVC and audio
 
-`0420` accepts the iris2 path on `vpu20_4v.mbn`: `START` succeeds on both ports
-and a 128x128 HEVC Main sample reports its resolution. Every raw buffer still
-comes back empty (`data=0`); the mapping, re-queue, colour-format, sample and
-stride probes are all measured negative (`docs/MONDIAN_VIDEO.md`). The next
-hypothesis is the mainline/zizhan `RESUME` on both ports after
-`SETTINGS_CHANGE`.
+`0420` decodes on `vpu20_4v.mbn` (2026-12-17): both non-secure SMMU SIDs
+`0x2180` and `0x2187` route to the one context bank, the session releases
+Bank 0 and queues Bank 1 after `SETTINGS_CHANGE`, queues empty DPB/raw buffers,
+then sends `RESUME` and `DRAIN` on port 1. The 128x128 HEVC IDR sample returns
+raw index 0 with `data=24576` (a full NV12 frame), `Y 4f 2a 4f 2a`, and an IDR
+`PICTURE_TYPE`, then a `LAST` marker and a clean `pas shutdown(9)`. Details and
+the dual-SID reset trap are in `docs/MONDIAN_VIDEO.md`; userspace VideoToolbox
+wiring comes next.
 
 The ADSP authenticates and the graph plays (2026-12-04): the phone's own
 `adsp.mbn` reaches PAS1 `rc=0`, the APM answers, and `adspkeepgraph=1` starts

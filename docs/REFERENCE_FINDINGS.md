@@ -97,8 +97,12 @@ the older HFI gen1 protocol; the buffer rules on a sequence change (hold output,
 flush, set format on the raw port, re-queue, `SESSION_CONTINUE`) are the
 reference. For our gen2 `SETTINGS_CHANGE`, mainline iris sends `HFI_CMD_RESUME`
 on both the bitstream and raw ports; `UniXNU-zizhan` `ZizhanVpuDecodePlan.h`
-has the same decode sequence on SM8475. Encoder support on our port remains
-unproven.
+has the same decode sequence on SM8475, and its `ZizhanVpuService.cpp` records
+the two SMMU SIDs the decoder needs: non-pixel `0x2180` and pixel `0x2187`,
+both mask `0x0400`, routed to the same context bank. On mondrian the missing
+pixel SID resets the SoC on the first `DRAIN`; with both SIDs mapped, `RESUME`
+and `DRAIN` return a filled 128x128 NV12 frame (`docs/MONDIAN_VIDEO.md`).
+Encoder support on our port remains unproven.
 
 ## Wi-Fi — `DenialOfGravity/ios-redfin`, `bangprovn/ios-fuxi`
 

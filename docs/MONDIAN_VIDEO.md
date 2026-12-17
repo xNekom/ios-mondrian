@@ -103,15 +103,54 @@ gate either. Every short lead on this path is now measured negative (mapping,
 re-queue, color enum, sample, stride); do not spend another boot on Venus
 without a new hypothesis from the firmware's own response words.
 
-## The next hypothesis: RESUME on both ports (2026-12-16)
+## Hardware decode works: dual-SID SMMU, Bank 1, RESUME and DRAIN (2026-12-17)
 
-Two donors name the same step after a `SETTINGS_CHANGE`. Mainline Linux
-iris sends `HFI_CMD_RESUME` on both the bitstream and the raw ports after the
-last pre-change buffer, and `UniXNU-zizhan`'s `ZizhanVpuDecodePlan.h`
-(BSD-2-Clause-Patent, device-verified on SM8475) releases the first internal
-buffers, sets the raw-port properties (NV12, linear stride, host buffer count
-64), queues the DPB and linear output buffers, starts the raw port, then
-sends `RESUME` and `DRAIN`. Our `SETTINGS_CHANGE` handling (`V20`) only
-re-queues raw buffers and the frame (`0521`). Neither read has been measured
-on this port yet; the identity of the exact HFI command and its payload is the
-open question.
+Measured with `mondrianvenus=1`, the stock `/private/var/vm/vpu20_4v.mbn` and
+the 2,797-byte 128x128 HEVC IDR sample. The first raw buffer comes back filled:
+
+    MONDRIAN VENUS: V22 first input port change rc=1 paused=1
+    MONDRIAN VENUS: V22 subcr res=0x800080 depth=0x80008 min=6 prof=2 lvl=0 tier=0 color=0x34021202
+    MONDRIAN VENUS: V22 bank0 released
+    MONDRIAN VENUS: V22 raw subscribe rc=1 flags=0x1
+    MONDRIAN VENUS: V22 bank1 queued; stage/pipe set
+    MONDRIAN VENUS: V19 START raw rc=1 flags=0x1
+    MONDRIAN VENUS: V22 RESUME sent rc=0; waiting
+    MONDRIAN VENUS: HFI pkt type=0x1000008 flags=0x1 port=1 id=71 payload0=0x0
+    MONDRIAN VENUS: V22 RESUME bitstream rc=1 flags=0x1
+    MONDRIAN VENUS: V22 DRAIN bitstream rc=0
+    MONDRIAN VENUS: HFI pkt type=0x1000007 flags=0x1 info=0 port=1 id=72 payload0=0x0
+    MONDRIAN VENUS: HFI buffer type=2 index=0 size=262144 data=24576 flags=0x0
+    MONDRIAN VENUS: HFI raw 0 Y 4f 2a 4f 2a
+    MONDRIAN VENUS: HFI pkt type=0x3000162 flags=0x1 info=1 port=2 id=0 payload0=0x1
+    MONDRIAN VENUS: V19 PASS INPUT START
+    MONDRIAN VENUS: pas shutdown(9) -> rc=0 transport=0 result=0
+
+`data=24576` is exactly one 128x128 NV12 frame (16384 luma + 8192 chroma), and
+`0x03000162` payload `1` is `PICTURE_TYPE_IDR`. A second raw buffer comes back
+empty with `flags=0x10000000` (`LAST`, drain marker) and is requeued. The
+session then stops and closes cleanly.
+
+The steps that made it work:
+
+1. **Both non-secure SMMU SIDs.** The live DT has `non_secure_cb` on SID
+   `0x2180` (mask `0x400`) and `non_secure_pixel_cb` on SID `0x2187` (mask
+   `0x400`), both in the APPS SMMU. `ZizhanVpuService.cpp` programs two SMR
+   slots routing both SIDs to the same context bank. With only `0x2180` the
+   session reaches `DRAIN` and then resets the SoC when the decoder starts
+   writing pixels; adding `0x2187` removes the reset and produces the frame.
+2. **Release Bank 0 and queue Bank 1.** The first `SETTINGS_CHANGE` pauses
+   port 1 (`paused=1`). Release BIN/COMV/NON_COMV/LINE of Bank 0 with the exact
+   PA and size they were registered with (host flag `RELEASE`, flags
+   `INTR|RESP`), echo the settings-change properties on port 1 and port 2,
+   subscribe the raw port twice (wait for both ACKs), queue Bank 1 internal
+   buffers plus STAGE/PIPE on port 0, then `START(2)`.
+3. **RESUME and DRAIN.** Queue DPB and empty raw buffers (raised `data_size=0`,
+   not the buffer size) on port 2, send `RESUME` on port 1 (`PAYLOAD_NONE`)
+   and wait for its success ACK, then `DRAIN` on port 1 (`PAYLOAD_NONE`).
+4. **No second bitstream copy.** The frame is queued once before the first
+   port change; re-queueing it at `BS_PA + BS_SIZE` is not needed.
+
+Evidence: `/root/venus-v22c-24.txt` from the boot test; the raw-buffer lines
+above are the proof. The remaining F6 work is userspace wiring (VideoToolbox /
+`AppleVideoToolbox` bridge, larger and multi-frame streams, bicycle encoder);
+the kernel path now decodes.

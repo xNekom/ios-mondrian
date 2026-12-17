@@ -125,7 +125,7 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   scanout tear remains unmeasured on the glass. `skip-dealloc` avoids the
   AegirPoster NanoUniverse SIGTRAP; the poster's command buffer is still nil
   (`cb=0`) and the quad view paused (`docs/MONDIAN_GPU.md`).
-- **Video.** `0420` loads `vpu20_4v.mbn` through PAS 9 and accepts the iris2 data path: properties on their ports, BIN/LINE/COMV/NON_COMV before `START(1)`, DPB/raw after `START(2)` (both `flags=0x1`); firmware 2.4 marks `COMV_BUFFER_COUNT`, `OPB_ENABLE` and `PARTIAL_DATA` unsupported (info only). The 128x128 HEVC Main sample parses and answers `SETTINGS_CHANGE`, but every raw buffer comes back empty (`data=0`) after the mapping, re-queue, colour-format, sample and stride probes, all measured negative (`docs/MONDIAN_VIDEO.md`); the next hypothesis is the mainline/zizhan `RESUME` on both ports.
+- **Video.** `0420` decodes HEVC on `vpu20_4v.mbn` through PAS 9: the APPS SMMU must route both non-secure SIDs `0x2180` (mask `0x400`) and `0x2187` (pixel, mask `0x400`) to the same context bank; with only `0x2180` the first `DRAIN` starts pixel writes and resets the SoC. After `SETTINGS_CHANGE` it releases Bank 0 (BIN/COMV/NON_COMV/LINE by signature), echoes the source properties on ports 1 and 2, queues Bank 1 plus STAGE/PIPE, starts port 2, queues DPB and empty raw buffers (`data_size=0`), sends `RESUME(1, PAYLOAD_NONE)` then `DRAIN(1, PAYLOAD_NONE)`. Measured 2026-12-17: the 128x128 HEVC IDR sample returns raw index 0 with `data=24576` (one NV12 frame), `Y 4f 2a 4f 2a`, `PICTURE_TYPE` payload `1`, then a `LAST` marker and clean `pas shutdown(9)` (`docs/MONDIAN_VIDEO.md`). Userspace VideoToolbox wiring is still open.
 - **Audio: the DSP path plays, and the CPU path is the fallback (2026-12-04).**
   With the phone's own `adsp.mbn` the ADSP authenticates, PAS1 answers `rc=0`
   and the APM/GLINK stack is up. `adspkeepgraph=1` starts the `0x0700100E` TDM
@@ -236,9 +236,10 @@ Current blockers, in order:
    started. Battery level is a VADC voltage estimate; charging and fuel-gauge
    data need PMIC GLINK, where BATTMGR notifications arrive but requests get no
    reply (`docs/MONDIAN_POWER.md`).
-9. **Video is blocked on the HFI reconfiguration.** See `docs/MONDIAN_VIDEO.md`:
-   all short leads are measured negative; the next hypothesis is `RESUME` on
-   both ports after `SETTINGS_CHANGE`.
+9. **Video decodes in the kernel, not yet in userspace.** `0420` passes
+   `RESUME`/`DRAIN` after the dual-SID SMMU setup and returns a filled NV12
+   frame (`docs/MONDIAN_VIDEO.md`). The VideoToolbox bridge and larger streams
+   are the next F6 work.
 
 ## Building and booting
 
