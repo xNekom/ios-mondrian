@@ -3964,10 +3964,13 @@ static int program_read_submit = 1;
 static int narrow_writes = 0;
 /*
  * Compiled default since 2026-12-17: one submit per run of consecutive
- * picture-reading draws. A/B on the same boot, home page swipes plus Control
+ * picture-reading draws. Same-boot A/B on home page swipes plus Control
  * Center open/close: coalesced 24-27 submits a frame and 4-5 ms of GL calls
  * against 39-42 submits and 7-10 ms uncoalesced, with the Control Center
- * capture clean. Runtime digit 8 selects the old uncoalesced rule for A/B.
+ * capture clean. Runtime digit 8 selects the uncoalesced rule for the A/B.
+ * (An earlier "coalesced default wedges 3 of 3 boots" observation was the GL
+ * library linked against /usr/lib/libOSMesa.8.dylib instead of the patched
+ * /private/var/vm one; see docs/COREANIMATION_GLES.md.)
  */
 static int coalesce_reads = 1;
 static int texture_written_submit = 1;
@@ -4161,7 +4164,7 @@ flush_mode_poll(struct eagl *e)
 	 *   5  no picture-read submit, narrow marks + fetch flush
 	 *   6  picture-read submit + narrow marks + fetch flush
 	 *   7  picture-read submit + written-texture, no fetch flush
-	 *   8  the uncoalesced picture-read submit (every picture-reading draw)
+	 *   8  the uncoalesced picture-read submit (runtime A/B)
 	 *   9  no picture-read submit, no written-texture submit, fetch flush
 	 */
 	flush_draws = 2;

@@ -295,7 +295,15 @@ say "building $KERNEL_CONFIG $MACHINE on $XNU_TAG (log: $LOG)"
 		[ tools/gpu/mondrian_inject.c -nt out/gpu/mondrian-inject.dylib ] ||
 		[ tools/gpu/gl_osmesa.c -nt out/gpu/mondrian-gl.dylib ]; then
 		say "building the GL library (its source is newer)"
-		( source tools/wsl/env-ios.sh >/dev/null 2>&1 && bash tools/gpu/build.sh out/gpu ) ||
+		# Link against the phone's patched libOSMesa (install name
+		# /private/var/vm/libOSMesa.8.dylib). Calling build.sh with no
+		# Mesa dir picks $HOME/libOSMesa*.dylib, whose install name is
+		# /usr/lib/libOSMesa.8.dylib; the phone then loads the stock
+		# libOSMesa instead of the small-heap/CPU-write build and every
+		# boot wedges its CP with gpusyncwrites=1 (measured 2026-12-17:
+		# five boots). MONDRIAN_OSMESA_DIR overrides the directory.
+		( source tools/wsl/env-ios.sh >/dev/null 2>&1 &&
+			bash tools/gpu/build.sh out/gpu "${MONDRIAN_OSMESA_DIR:-/root/osmesa-test}" ) ||
 			say "warning: the GL library did not rebuild; the kernel keeps the old copy"
 	fi
 	# The app picture bridge (0402) is delivered the same way: glblob=1
