@@ -173,21 +173,25 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
 
 Current blockers, in order:
 
-1. **Audio: the default line is silent, system sounds never start I/O and
-   `mediaserverd` crashes twice per boot.** The speaker path is proven: with
-   `adspkeepgraph=1` the DSP graph plays, and the CPU path with
-   `mondrianaudioprobe=2` plays a WAV through the aggregate (369465 frames,
-   both AW88261 at `0x0311`, user-confirmed audible; `docs/MONDIAN_AUDIO.md`).
-   The board cmdline now carries `mondrianaudioprobe=2` first on the CPU path
-   (`adspsoft`), and the 2026-12-16 boot logs both AW88261 parts at `0x0311`
-   with zero `the pair did not start` lines; the earlier default boot was
-   silent because the token was missing (`docs/MONDIAN_AUDIO.md`, "Two audio
-   paths"). With the aggregate held, `AudioServicesPlaySystemSound(1104)` still
+1. **Audio: the DSP graph is the default path; system sounds never start
+   I/O and `mediaserverd` crashes twice per boot.** The speaker path is
+   proven on both paths: with `adspkeepgraph=1` the DSP graph plays, and the
+   CPU path with `mondrianaudioprobe=2` plays a WAV through the aggregate
+   (369465 frames, both AW88261 at `0x0311`, user-confirmed audible;
+   `docs/MONDIAN_AUDIO.md`). Since 2026-12-17 the board cmdline carries
+   `mondrianaudioprobe=2` first (the probe prepares the pair the ADSP worker
+   unmutes) and `adspkeepgraph=1` instead of the CPU tokens: `adspsoft` kept a
+   whole core busy-waiting on `cntvct_el0` (`softtdm: stopped after
+   200196099 frames` when switched off), although `tdm off` left the ~70 °C
+   idle reading unchanged for 14 min. `0643` rate-limits the graph's `gpr rx`
+   flood so an idle graph no longer writes ~100 lines a second to the ring and
+   UFS. With the aggregate held, `AudioServicesPlaySystemSound(1104)` still
    produces no `start io`, and the aggregate's `HALS_MetaManager` inserts a
-   NULL key (two `CoreFoundation+0x7ab64` crashes per boot). The next route is the kernel's
-   IOAudio2 devices (`Speaker`, `Hawking`, `Actuator`, `Codec`) with Apple's
-   VirtualAudio live, as `ios-redfin` does, plus the LPASS SWR master for the
-   microphone and the haptics DAC (`docs/REFERENCE_FINDINGS.md`).
+   NULL key (two `CoreFoundation+0x7ab64` crashes per boot). The next route is
+   the kernel's IOAudio2 devices (`Speaker`, `Hawking`, `Actuator`, `Codec`)
+   with Apple's VirtualAudio live, as `ios-redfin` does, plus the LPASS SWR
+   master for the microphone and the haptics DAC
+   (`docs/REFERENCE_FINDINGS.md`).
 2. **Wi-Fi: Settings lists networks and joins WPA2-PSK; the system surface
    works.** `0636` publishes the Apple80211 user client and ioctl handler and
    reports class-6 KEV events; with the ADT `wlan` node in `tools/mkadt.py`
@@ -203,24 +207,41 @@ Current blockers, in order:
    `msdu_done` / `invalid buf_id` warnings flood the ring when traffic flows);
    `0632`'s group rekey is read-verified only; the firmware crash cause and the
    occasional worker wedge remain; sleep/wake still needs a suspend path.
-3. **UI: 120 Hz and the display corruption are unresolved.** The GLES window
-   server reaches 92-119 fps on swipes and 101-112 on Settings scrolls at
-   thermal level 0-1; with the first thermal step at 76 °C the same scrolls
-   peak at 113-115 fps and switcher drags at 37-62 fps, the hottest reading
-   77.1 °C with level 0 restored near 68 °C (measured 2026-12-17). The
-   120 Hz panel/tick is constant today and touch publishes at most one
-   event per tick over a part producing about 100 reports/s; `0639`
-   stops the report thread lifting and re-pressing the finger on wakes
-   that find no report waiting, which read on glass as a finger slide
-   in 40-100 ms steps; measured on glass 2026-12-17, the published-event
-   cadence is a clean 120/s after `0639` and the remaining judder is the
-   renderer at 81-102 swaps/s with present gaps to 148 ms
-   (`docs/UI_PERFORMANCE.md` item 11). `boot_a` carries the `0639`
-   kernel since 2026-12-17 (flashed and verified by its banner), so a
-   normal power-on boots iOS directly; RAM boots remain how the next
-   kernel is proven before it is flashed. On-demand
-   120-to-60 switching and 480 Hz sampling are open work items with the
-   measurements and the next step in `docs/UI_PERFORMANCE.md` item 11.
+3. **UI: frames now reach the panel in full; the renderer and idle heat
+   are the open fronts.** `0640` (2026-12-17, measured on the 13:48 kernel)
+   stops skipping the default surface in `present()`: since `0115` it is
+   ordinary memory, and CoreAnimation alternates it with its own surface,
+   so half its frames never reached the glass (`fps 119 present 119` with
+   `panel 30/120`, `out/rp-ring.txt`). The tick also kicks the command-mode
+   panel only when a frame or scanout changed; the fps line now counts
+   copies per surface and kicks. At rest on the home screen (live Clock
+   icon): `fps 10 present 10 intf +10 kick 10/0 def 5 oth 5`; on a page
+   without the Clock: `fps 0 ... intf +0 kick 0/0`. With both surfaces
+   presented the idle GL profile reads 7.5-7.9 ms a frame in GL calls
+   (1.8-1.9 outside) and 14 submits a frame (program reads the picture 10,
+   texture written 3, draw after a picture read 2): renderer submit cost is
+   the next fluidity front (`docs/UI_PERFORMANCE.md` item 12; runtime flush
+   switch in `tools/gpu/eagl.c`). `0642` drops the GPU to the idle OPP
+   (285 MHz) after two seconds at <= 24 submits: the live Clock redraw at
+   10 fps kept the 0631 "no submission for 1 s" rule from ever firing
+   (`gpuperf 13` at rest; measured after `0642`: `idle vote 2 (285 MHz)`,
+   `gpuperf 2`). `0641` reads one 26-byte touch block a tick (status 0 means
+   nothing new, both checksums checked, 0xC0/1 sent once and acknowledged:
+   `report rate 0xC0/1 (480 Hz) -> 0`), makes the proven IRQ gate the
+   default (`mondriantouchpoll=1` restores polling) and exports fresh blocks
+   and finger-down state; the old four-pass drain cost ~3.9 ms a tick with
+   a finger down (~47 % of a core) and its "480/s" was four passes per wake.
+   The default audio path is the DSP graph (`adspkeepgraph=1`): the CPU TDM
+   thread spun a whole core on `cntvct_el0` (`softtdm: stopped after
+   200196099 frames`) though `tdm off` left the ~70 °C idle reading unchanged
+   for 14 min; `0643` rate-limits the graph's `gpr rx` flood. `0639` stops
+   the report thread lifting and re-pressing the finger on wakes that find
+   no report; measured on glass 2026-12-17 the published-event cadence is a
+   clean 120/s. On-demand 120-to-60 switching and true 480 Hz reads are
+   still open (`docs/UI_PERFORMANCE.md` item 11). `boot_a` carries the
+   current image (2026-12-17: `0639` in the slot, then the 1.1 development
+   image with `glblob=0` during the GL A/B), so a normal power-on boots iOS
+   directly; RAM boots remain how a kernel is proven before it is flashed.
    `0635` replaces the old 84 C row-0 cap (10-11 fps) with
    four steps at 76/80/84/88 C and one-step releases (the first step moved
    from 72 C on 2026-12-17: the phone idles at about 65 C and a scroll

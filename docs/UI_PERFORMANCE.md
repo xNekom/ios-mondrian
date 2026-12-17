@@ -3556,3 +3556,74 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     elsewhere. Next step for that item: dump the full 193-byte ic_info and
     the config block the vendor driver writes, against mainline
     `goodix_berlin`, before writing any register.
+
+12. **Frames now reach the glass in full, the panel is kicked on demand and
+    the renderer is the next front (measured 2026-12-17, kernel 13:48).**
+    `present()` skipped the layer whose surface was `fSurface`, a leftover
+    from `0085` when that surface was the panel memory; since `0115` it is
+    ordinary VM memory and CoreAnimation alternates it with its own surface,
+    so half its frames were dropped (`fps 119 present 119` with
+    `panel 30/120`, `out/rp-ring.txt:8069`; the one boot without surface 1
+    read `panel 85/120`). `0640` copies it like any other layer, counts
+    copies per surface (`def`/`oth`) and kicks the command-mode panel only
+    when a frame or scanout changed (`kick done/busy`), since the panel
+    keeps its frame between starts. Measured at rest on the home screen with
+    the live Clock icon: `fps 10 present 10 intf +10 kick 10/0 def 5 oth 5`
+    (before: 120 kicks a second for an unchanged 18 MB frame); on a home
+    page without the Clock: `fps 0 present 0 intf +0 kick 0/0`.
+
+    That idle Clock redraw (10 fps) also kept the `0631` GPU idle vote from
+    firing: its rule wanted a full second with no submission, so `gpuperf`
+    read 13 (900 MHz) on an idle phone. `0642` samples submits a second and
+    votes the idle OPP (index 2, 285 MHz) after two consecutive seconds at
+    <= 24 submits unless a finger is down; a submit with a finger down or
+    within 25 ms of the previous one brings the active OPP back. Measured:
+    `MONDRIAN GPU: idle vote 2 (285 MHz)` in the ring and `gpuperf 2` at
+    rest. The idle GL profile on this kernel reads 7.5-7.9 ms a frame in GL
+    calls plus 1.8-1.9 ms outside, with 14 submits a frame (program reads
+    the picture 10, texture written 3, draw after a picture read 2): the
+    flush rules in `tools/gpu/eagl.c` are the next cost, and
+    `/private/var/vm/mondrian-gl-flush` selects the mode at run time (0 the
+    old default, 1 without the picture-read submit and with the fetch
+    flush off, 2 with the texture rule limited to textures actually drawn
+    into, 3 no shim submits), resetting the profile counters on a change
+    (`docs/COREANIMATION_GLES.md`).
+
+    **GL flush A/B (2026-12-17, widget page, 40-120 frames a mode, same
+    GL build).** Mode 0: 14.7-14.9 ms a frame in GL calls, 38-39 submits a
+    frame (program reads the picture 25-26, texture written 12, draw after
+    a picture read 2), 11.6-11.9 ms inside submits. Mode 1: **7.1 ms** in
+    GL calls, 13 submits (texture written 12, program reads the picture 1).
+    Mode 2: 6.7-6.9 ms, 23 submits (the draw-time mark fires more often
+    than the bind-time one). Mode 3: 6.1 ms, 0-1 submits. Captures of the
+    same static screen: mode 3 and mode 0 both show a dark band across the
+    lower part of the widget page; mode 1 draws the blurred wallpaper
+    continuously (`out/glab-mode1.png` against `out/glab-mode0.png` and
+    `out/glab-mode3.png`). Control Center is clean in mode 1 (blurred
+    backdrop, no blue glyph) and identical to mode 0 (`out/cc-mode1.png`,
+    `out/cc-mode0.png`). **Mode 1 is the default** since this change
+    (`glflushdraws=3`, `glfbflush` default off; `glflushdraws=2` or the
+    runtime file with `0` restores the old behaviour).
+
+    The touch side: `0641` reads one 26-byte Goodix block a tick (8-byte
+    header + two points + checksum; status 0 = nothing new, no clear;
+    header and point checksums; remaining contacts only when n > 2), sends
+    `0xC0/1` once after coordinate mode (measured: `MONDRIAN TOUCH: report
+    rate 0xC0/1 (480 Hz) -> 0`) and makes the proven IRQ gate the default.
+    The old four-pass drain re-read the same frame after its clear; at the
+    measured ~3 us a bit on the bit-banged SPI that was ~3.9 ms a tick with
+    a finger down (~47 % of one core) and the "480/s" was four passes per
+    120 Hz wake. The fps line now carries `touch` (fresh blocks/s), `rep`
+    (retained repeats) and `ev` (events/s).
+
+    The CPU-clocked TDM (`adspsoft`) was spinning a core on `cntvct_el0`
+    (`softtdm: stopped after 200196099 frames` when switched off at run
+    time), but `tdm off` left the ~70 °C idle reading unchanged for 14
+    minutes: the idle temperature was not that core alone. The default audio
+    path is now the DSP graph (`adspkeepgraph=1`), with the graph's
+    `gpr rx` flood rate-limited by `0643`.
+
+    Next: the GL flush A/B (modes 0-3 above) with real finger drags, then
+    the double buffer (copy a complete frame to the back buffer, flip with
+    SRC0 of VIG0/VIG1 and one flush after START clears), then 60/120 Hz
+    switching by kick and timing DCS.

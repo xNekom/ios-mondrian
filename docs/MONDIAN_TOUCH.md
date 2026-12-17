@@ -427,3 +427,25 @@ The ring then says `firmware ...` only when the blob is found.
   `q`, so the hit areas follow the glyphs; the first presentation draws the key
   plane about 33 pt right and clips its last column, and a later layout pass
   corrects it. The frames and the measurement are in `docs/UI_PERFORMANCE.md`.
+- **One checked 26-byte report a tick, `0xC0/1` accepted, IRQ gate default
+  (`0641`, measured 2026-12-17 on the 13:48 kernel).** The report block is read
+  the way mainline `goodix_berlin` does: 26 bytes (8-byte header, two points,
+  checksum), stop without clearing when status is 0, check the header and
+  point checksums, read the remaining contacts only when n > 2, handle the
+  reset request (request_type 3), clear status once. Before, the loop read the
+  header four times per wake without looking at status, so passes 2-4 re-read
+  the same frame after its clear: at the measured ~3 us a bit on the
+  bit-banged SPI (`spi last frame 387 us` for 16 bytes) that cost ~3.9 ms a
+  tick with a finger down (~47 % of one core), and the ring's ~480 "points
+  r1" a second was four passes per 120 Hz wake. The vendor rate command
+  `0xC0` with data0 1 (480 Hz; the stock LineageOS boot log on this phone
+  prints `report rate switch: 240HZ` for `0xC0/0`) is sent once after
+  coordinate mode and acknowledged: `MONDRIAN TOUCH: report rate 0xC0/1
+  (480 Hz) -> 0`. `ic_info` is parsed correctly (`counts 0 6 0 0 0`, misc at
+  byte 49); the block holds no report rate, which is runtime state of `0xC0`.
+  The proven IRQ gate is the default (`mondriantouchpoll=1` restores polling):
+  idle, nothing down and GPIO21 high costs only the TLMM read; a finger down
+  reads one block a tick. The fps line now carries `touch` (fresh blocks a
+  second), `rep` (retained repeats) and `ev` (events a second). Reading at
+  the controller's own 480 Hz needs the GENI SE transport first; with the
+  bit-banged bus only the one-read-per-tick model is cheap.

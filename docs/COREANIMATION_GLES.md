@@ -346,3 +346,29 @@ the panel buffer's source coherence and Safari's 10-bit tiles.
    `1 copied out` means the no-copy path did not take and a frame costs 5.7 s (`glcopy=1` also
    forces it). The `MONDRIAN FB: fps` line only counts display swaps: with `glwait=1` the frame
    waits on the CPU and the swap count drops even though the GPU is faster.
+
+## Flush modes (2026-12-17)
+
+`flush_before_draw()` in `tools/gpu/eagl.c` ends a Mesa batch before a draw that would read
+something the same batch is writing. The mode is selected at run time by the digit in
+`/private/var/vm/mondrian-gl-flush` (polled every 120 frames in `frame_end()`, which resets the
+profile counters so `mondrian-gl: profile`/`submits` describe the new mode alone):
+
+| Digit | Name | Rule |
+| --- | --- | --- |
+| 0 | old default | program-reads-the-picture submit + texture-written submit + fetch flush |
+| 1 | **default** | texture-written submit only (no program-read submit, fetch flush off) |
+| 2 | narrow | like 1, and a texture counts as written only when a draw targets it (draw-time mark) |
+| 3 | none | no shim submits at all |
+
+Boot args keep their old meaning (`glflushdraws=N`, `glfbflush=1`); without the file the compiled
+default is mode 1 (`glflushdraws=3`, `fetch_flush_on = 0`).
+
+Measured on the widget page (40-120 frames a mode, same build): mode 0 cost 14.7-14.9 ms a frame
+in GL calls with 38-39 submits (25-26 program-read, 12 texture-written, 2 draw-after-read); mode 1
+cost **7.1 ms** with 13 submits; mode 2 6.7-6.9 ms with 23 submits; mode 3 6.1 ms with 0-1. In
+captures mode 0 and mode 3 showed a dark band across the lower widget page while mode 1 drew the
+blurred wallpaper continuously (`out/glab-mode1.png` vs `out/glab-mode0.png`, `out/glab-mode3.png`);
+Control Center was clean and identical in modes 1 and 0 (`out/cc-mode1.png`, `out/cc-mode0.png`).
+The program-read submit and the fetch flush rely on the driver's colour-cache barrier in
+`tools/mesa/mondrian-darwin.patch` (`fd6_draw.cc`).
