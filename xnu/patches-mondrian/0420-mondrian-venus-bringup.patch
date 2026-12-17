@@ -48,10 +48,10 @@ index b432224..1f8930e 100644
  		mondrian_spmi_probe();
 diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
 new file mode 100644
-index 0000000..2ce9063
+index 0000000..690e03e
 --- /dev/null
 +++ b/bsd/dev/mondrian_venus.c
-@@ -0,0 +1,3592 @@
+@@ -0,0 +1,3601 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN VENUS V1: PAS 9 load and polled HFI system-property proof.
@@ -214,8 +214,9 @@ index 0000000..2ce9063
 +#define VENUS_AUX_PA            0xac900000ULL
 +#define VENUS_AUX_SIZE          0x00100000ULL
 +#define VENUS_TABLE_OFFSET      0x00000000u
-+#define VENUS_TABLE_SIZE        0x00020000u
-+#define VENUS_CANARY_OFFSET     0x00020000u
++/* 128 pages of 4 KiB page tables cover the full 70 MiB buffer layout (720p). */
++#define VENUS_TABLE_SIZE        0x00080000u
++#define VENUS_CANARY_OFFSET     0x00080000u
 +#define VENUS_META_OFFSET       0x000f0000u
 +#define VENUS_META_SIZE         0x00010000u
 +#define VENUS_BUFFER_PA         0xa7800000ULL
@@ -323,51 +324,51 @@ index 0000000..2ce9063
 +#define VENUS_BS_PA             0xa7800000ULL
 +#define VENUS_BS_MAP            0x00200000u
 +#define VENUS_BS_SIZE           0x00100000u
-+/* Access-unit slots live in the second half of the 2 MiB bitstream window. */
++/* Access-unit slots live in the second half of the 2 MiB bitstream window,
++ * packed at 4 KiB alignment so 720p access units fit too. */
 +#define VENUS_AU_BASE           0x00100000u
-+#define VENUS_AU_STRIDE         0x00002000u
++#define VENUS_AU_ALIGN          0x00001000u
 +#define VENUS_AU_MAX            120u
-+#define VENUS_DPB_PA            0xa7a00000ULL
-+#define VENUS_DPB_MAP           0x00800000u
-+#define VENUS_DPB_SIZE          0x00100000u
-+#define VENUS_RAW_PA            0xa8200000ULL
-+#define VENUS_RAW_MAP           0x00200000u
-+#define VENUS_RAW_SIZE          0x00040000u
-+#define VENUS_RAW_COUNT         8u
-+/* The H.265 BIN size is dominated by BIN_BUFFER_THRESHOLD, not by the
-+ * 128x128 frame: mainline asks for 5.4 MiB even at the minimum resolution.
-+ * DPB uses 8 x 1 MiB and RAW 8 x 256 KiB: the multi-frame stream reports
-+ * fw_min=7, so six slots are not enough for a stream. */
-+#define VENUS_BIN_PA            0xa8400000ULL
-+#define VENUS_BIN_MAP           0x00800000u
-+#define VENUS_BIN_SIZE          0x00800000u
-+#define VENUS_COMV_PA           0xa8c00000ULL
-+#define VENUS_COMV_MAP          0x00200000u
-+#define VENUS_COMV_SIZE         0x00100000u
-+#define VENUS_NONCOMV_PA        0xa8e00000ULL
-+#define VENUS_NONCOMV_MAP       0x00200000u
-+#define VENUS_NONCOMV_SIZE      0x00200000u
-+#define VENUS_LINE_PA           0xa9000000ULL
-+#define VENUS_LINE_MAP          0x00200000u
-+#define VENUS_LINE_SIZE         0x00200000u
-+#define VENUS_PARTIAL_PA        0xa9200000ULL
-+#define VENUS_PARTIAL_MAP       0x00200000u
-+#define VENUS_PARTIAL_SIZE      0x00100000u
-+#define VENUS_PERSIST_PA        0xa9400000ULL
-+#define VENUS_PERSIST_MAP       0x00200000u
-+#define VENUS_PERSIST_SIZE      0x00100000u
 +/*
++ * 70 MiB buffer layout up to the UC region: DPB and RAW are 8 x 1.5 MiB
++ * (720p QC08C DPB 1,445,888 B and raw NV12 1,413,120 B), COMV is 8 MiB
++ * (720p x 8 slots 7,373,312 B), BIN 8 MiB, NON_COMV/LINE 2 MiB.
 + * The SM8475 firmware pauses input on the first INPUT_PORT_SETTINGS_CHANGE.
 + * It expects Bank 0 internal buffers released by signature and a disjoint
 + * Bank 1 queued before RESUME(bitstream); the UniXNU-zizhan decode plan
 + * measured this on the same vpu20_4v.mbn.
 + */
-+#define VENUS_BIN1_PA           0xa9600000ULL
-+#define VENUS_COMV1_PA          0xa9e00000ULL
-+#define VENUS_NONCOMV1_PA       0xa9f00000ULL
-+#define VENUS_LINE1_PA          0xaa100000ULL
++#define VENUS_DPB_PA            0xa7a00000ULL
++#define VENUS_DPB_MAP           0x00c00000u
++#define VENUS_DPB_SIZE          0x00180000u
++#define VENUS_RAW_PA            0xa8600000ULL
++#define VENUS_RAW_MAP           0x00c00000u
++#define VENUS_RAW_SIZE          0x00180000u
++#define VENUS_RAW_COUNT         8u
++#define VENUS_BIN_PA            0xa9200000ULL
++#define VENUS_BIN_MAP           0x00800000u
++#define VENUS_BIN_SIZE          0x00800000u
++#define VENUS_COMV_PA           0xa9a00000ULL
++#define VENUS_COMV_MAP          0x00800000u
++#define VENUS_COMV_SIZE         0x00800000u
++#define VENUS_NONCOMV_PA        0xaa200000ULL
++#define VENUS_NONCOMV_MAP       0x00200000u
++#define VENUS_NONCOMV_SIZE      0x00200000u
++#define VENUS_LINE_PA           0xaa400000ULL
++#define VENUS_LINE_MAP          0x00200000u
++#define VENUS_LINE_SIZE         0x00200000u
++#define VENUS_PARTIAL_PA        0xaa600000ULL
++#define VENUS_PARTIAL_MAP       0x00200000u
++#define VENUS_PARTIAL_SIZE      0x00100000u
++#define VENUS_PERSIST_PA        0xaa800000ULL
++#define VENUS_PERSIST_MAP       0x00200000u
++#define VENUS_PERSIST_SIZE      0x00100000u
++#define VENUS_BIN1_PA           0xaaa00000ULL
++#define VENUS_COMV1_PA          0xab200000ULL
++#define VENUS_NONCOMV1_PA       0xaba00000ULL
++#define VENUS_LINE1_PA          0xabc00000ULL
 +#define VENUS_BANK1_PA          VENUS_BIN1_PA
-+#define VENUS_BANK1_MAP         0x00d00000u
++#define VENUS_BANK1_MAP         0x01400000u
 +
 +/* PIL SCM command numbers; Linux qcom_scm.c and the MIT donor agree. */
 +#define VENUS_SCM_PIL_BASE      0x42000200u
@@ -463,6 +464,7 @@ index 0000000..2ce9063
 +static uint32_t venus_header_id, venus_packet_id;
 +static uint32_t venus_au_off[VENUS_AU_MAX];
 +static uint32_t venus_au_len[VENUS_AU_MAX];
++static uint32_t venus_au_pa[VENUS_AU_MAX];
 +static uint8_t venus_fw_bounce[4096];
 +static uint32_t venus_response[VENUS_MAX_PACKET_SIZE / 4u];
 +static int venus_pas_accepted;
@@ -2510,8 +2512,8 @@ index 0000000..2ce9063
 +                    port == VENUS_HFI_PORT_BITSTREAM &&
 +                    next_au < total_au) {
 +                    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM,
-+                        next_au, VENUS_BS_PA + VENUS_AU_BASE +
-+                        next_au * VENUS_AU_STRIDE, VENUS_AU_STRIDE,
++                        next_au, venus_au_pa[next_au],
++                        (venus_au_len[next_au] + 255u) & ~255u,
 +                        venus_au_len[next_au], VENUS_HFI_BUF_NONSECURE,
 +                        VENUS_HFI_PORT_BITSTREAM) == 0) {
 +                        venus_log("V23 AU %u queued on input return",
@@ -2962,7 +2964,7 @@ index 0000000..2ce9063
 +    uint32_t zero[2] = { 0, 0 };
 +    uint32_t stride[2] = { res, (VENUS_PIC_W << 16) | (VENUS_PIC_H / 2) };
 +    struct venus_subcr sc;
-+    uint32_t flags = 0, i, bytes, au_count, slots;
++    uint32_t flags = 0, i, bytes, au_count, slots, au_pack;
 +    uint32_t pic_w, pic_h, dst_w, dst_h;
 +    int paused = 0, rc;
 +
@@ -3042,26 +3044,33 @@ index 0000000..2ce9063
 +    }
 +    au_count = venus_au_split((const uint8_t *)venus_bs_va, bytes,
 +        venus_au_off, venus_au_len, VENUS_AU_MAX);
-+    if (au_count == 0 ||
-+        VENUS_AU_BASE + au_count * VENUS_AU_STRIDE > VENUS_BS_MAP) {
++    if (au_count == 0) {
 +        venus_log("V23 access-unit split failed count=%u", au_count);
 +        return -1;
 +    }
++    au_pack = VENUS_AU_BASE;
 +    for (i = 0; i < au_count; i++) {
-+        if (venus_au_len[i] == 0 || venus_au_len[i] > VENUS_AU_STRIDE) {
-+            venus_log("V23 AU %u length %u invalid", i, venus_au_len[i]);
++        if (venus_au_len[i] == 0 || au_pack > VENUS_BS_MAP ||
++            venus_au_len[i] > VENUS_BS_MAP - au_pack) {
++            venus_log("V23 AU %u length %u invalid at %u", i,
++                venus_au_len[i], au_pack);
 +            return -1;
 +        }
-+        memcpy((uint8_t *)venus_bs_va + VENUS_AU_BASE + i * VENUS_AU_STRIDE,
++        memcpy((uint8_t *)venus_bs_va + au_pack,
 +            (const uint8_t *)venus_bs_va + venus_au_off[i],
 +            venus_au_len[i]);
++        venus_au_pa[i] = (uint32_t)VENUS_BS_PA + au_pack;
++        au_pack += venus_au_len[i];
++        au_pack = (au_pack + VENUS_AU_ALIGN - 1u) & ~(VENUS_AU_ALIGN - 1u);
 +    }
 +    flush_dcache64((addr64_t)(venus_bs_va + VENUS_AU_BASE),
-+        (au_count * VENUS_AU_STRIDE + 4095u) & ~4095u, FALSE);
-+    venus_log("V23 bitstream %u bytes -> %u AUs", bytes, au_count);
++        (au_pack - VENUS_AU_BASE + 4095u) & ~4095u, FALSE);
++    venus_log("V23 bitstream %u bytes -> %u AUs, packed %u",
++        bytes, au_count, au_pack - VENUS_AU_BASE);
 +    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM, 0,
-+            VENUS_BS_PA + VENUS_AU_BASE, VENUS_AU_STRIDE, venus_au_len[0],
-+            VENUS_HFI_BUF_NONSECURE, VENUS_HFI_PORT_BITSTREAM)) {
++            venus_au_pa[0], (venus_au_len[0] + 255u) & ~255u,
++            venus_au_len[0], VENUS_HFI_BUF_NONSECURE,
++            VENUS_HFI_PORT_BITSTREAM)) {
 +        venus_log("V23 AU 0 not queued");
 +        return -1;
 +    }
@@ -3236,8 +3245,8 @@ index 0000000..2ce9063
 +    venus_log("V23 capture buffers queued slots=%u", slots);
 +    if (au_count > 1) {
 +        if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM, 1,
-+            VENUS_BS_PA + VENUS_AU_BASE + VENUS_AU_STRIDE,
-+            VENUS_AU_STRIDE, venus_au_len[1], VENUS_HFI_BUF_NONSECURE,
++            venus_au_pa[1], (venus_au_len[1] + 255u) & ~255u,
++            venus_au_len[1], VENUS_HFI_BUF_NONSECURE,
 +            VENUS_HFI_PORT_BITSTREAM)) {
 +            venus_log("V23 AU 1 not queued");
 +            return -1;
