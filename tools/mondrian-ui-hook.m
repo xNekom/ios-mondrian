@@ -12328,6 +12328,61 @@ mondrian_switch_probe(id app)
 	}
 }
 
+/*
+ * The home-screen Clock icon is live: -[SBHClockApplicationIconImageView
+ * _setAnimating:] keeps a CADisplayLink on the main run loop at 10 fps for
+ * every view showing the icon, so a quiet home screen presents ten frames a
+ * second (rate 10.0 a second, `fps 10 ... def 5 oth 5`) and wakes the
+ * renderer just to move its second hand. Answering isAnimationAllowed with NO
+ * takes the unanimated path: the icon still redraws on the minute change
+ * (measured 8:20 -> 8:22) while the idle rate falls to 0.0-0.1 a second and
+ * the idle GPU vote stays at 285 MHz. `/private/var/vm/mondrian-clock-live`
+ * is the opt-in A/B that restores the second-hand animation.
+ */
+static BOOL (*mondrian_clock_allowed_orig)(id, SEL);
+
+static BOOL
+mondrian_clock_allowed(id self, SEL _cmd)
+{
+	if (access("/private/var/vm/mondrian-clock-live", F_OK) == 0) {
+		return mondrian_clock_allowed_orig(self, _cmd);
+	}
+	return NO;
+}
+
+static void
+mondrian_clock_hooks(void)
+{
+	static int installed;
+	static int said_live = -1;
+	Class cls = objc_getClass("SBHClockApplicationIconImageView");
+	Method method;
+	int live;
+
+	if (!installed && cls != Nil) {
+		method = class_getInstanceMethod(cls,
+		    sel_registerName("isAnimationAllowed"));
+		if (method != NULL) {
+			mondrian_clock_allowed_orig = (void *)
+			    method_setImplementation(method,
+			    (IMP)mondrian_clock_allowed);
+		}
+		if (mondrian_clock_allowed_orig != NULL) {
+			installed = 1;
+			say("MONDRIAN CLOCK: animation hook installed\n");
+		}
+	}
+	if (!installed) {
+		return;
+	}
+	live = access("/private/var/vm/mondrian-clock-live", F_OK) == 0;
+	if (live != said_live) {
+		said_live = live;
+		say(live ? "MONDRIAN CLOCK: live animation on (opt-in)\n" :
+		    "MONDRIAN CLOCK: live animation off (minute updates kept)\n");
+	}
+}
+
 static void
 mondrian_lock_step(void *context)
 {
@@ -12428,6 +12483,7 @@ mondrian_lock_step(void *context)
 		mondrian_boottree_step();
 		mondrian_library_step();
 		mondrian_layer_report();
+		mondrian_clock_hooks();
 		mondrian_relabel_arm();
 		mondrian_deep_probe();
 		mondrian_switch_probe(app);
