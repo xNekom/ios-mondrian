@@ -1,0 +1,72 @@
+xnu 0648: composite a whole record in the same panel buffer
+
+0645 chose the destination per layer: a full-panel layer went to the draw
+frame, a partial one to the front, and the record flipped when any layer
+was full. A record with a full layer plus an overlay (the blur and
+overlay layers of the home <-> widgets / App Library transitions) was
+therefore split: the overlay was copied into the frame being scanned (a
+tear) and was missing from the frame the tick then flipped to; with more
+than one active layer the screen glitched during those transitions and
+sometimes looked unresponsive.
+
+Choose by record instead: if any enabled layer of the record covers the
+whole panel, every layer of that record goes to the draw frame and the
+record flips; otherwise every layer goes to the front, exactly the
+single-buffer behaviour (a partial record keeps the front's previous
+content and the next full record overwrites the whole draw frame, so the
+draw frame never needs the old front). Layer order is preserved, so a
+full layer followed by an overlay composites correctly in the back frame.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index 5f0e37b..a5a7d41 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -3073,6 +3073,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 	bool drew = false;              /* copied or scanned a layer: the tick kicks */
+ 	bool fullDrew = false;          /* a complete panel frame went to the draw frame */
+ 	uintptr_t dst = fPixels;        /* where layers and the probe read/write this present */
++	bool recFull = false;           /* the record carries a full-panel layer (0648) */
+ 
+ 	/*
+ 	 * Two callers: the tick, and a swap() that has to present at once when
+@@ -3185,6 +3186,27 @@ AppleCLCD::present(const uint8_t *rec)
+ 		(void)mondrian_gpu_retire();
+ 		fGpuWaitTicks += mach_absolute_time() - waitBegan;
+ 	}
++	/*
++	 * 0648: choose the buffer once per record, not per layer. If any
++	 * enabled layer covers the whole panel, every layer of this record
++	 * goes to the draw frame and the record flips; otherwise every layer
++	 * goes to the front (single-buffer behaviour). A record that mixes a
++	 * full layer with an overlay must not be split across the two frames.
++	 */
++	for (uint32_t layer = 0; layer < MONDRIAN_FB_LAYERS; layer++) {
++		uint32_t id = get32(rec, 0x54 + 4 * layer);
++		const uint8_t *b = rec + 0xc4 + 16 * layer;
++		int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
++		int32_t w = (int32_t)get32(b, 8), h = (int32_t)get32(b, 12);
++
++		if (!(mask & (1u << layer)) || id == 0) {
++			continue;
++		}
++		if (dx == 0 && dy == 0 && w == (int32_t)fWidth &&
++		    h == (int32_t)fHeight) {
++			recFull = true;
++		}
++	}
+ 	for (uint32_t layer = 0; layer < MONDRIAN_FB_LAYERS; layer++) {
+ 		uint32_t id = get32(rec, 0x54 + 4 * layer);
+ 		const uint8_t *a = rec + 0x64 + 16 * layer;
+@@ -3586,11 +3608,8 @@ AppleCLCD::present(const uint8_t *rec)
+ 				fCleanTicks += mach_absolute_time() - cleanBegan;
+ 				cleaned = true;
+ 			}
+-			bool full = (dx == 0 && dy == 0 && w == (int32_t)fWidth &&
+-			    h == (int32_t)fHeight);
+-			dst = (fDoubleBuf && full) ? fDrawPixels : fPixels;
+-
+-			if (full) {
++			dst = (fDoubleBuf && recFull) ? fDrawPixels : fPixels;
++			if (fDoubleBuf && recFull) {
+ 				fullDrew = true;
+ 			}
+ 			for (int32_t y = 0; y < h; y++) {
