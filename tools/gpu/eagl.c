@@ -3962,7 +3962,14 @@ static unsigned fetch_flushes_told;
 static int flush_draws = 2;
 static int program_read_submit = 1;
 static int narrow_writes = 0;
-static int coalesce_reads = 0;
+/*
+ * Compiled default since 2026-12-17: one submit per run of consecutive
+ * picture-reading draws. A/B on the same boot, home page swipes plus Control
+ * Center open/close: coalesced 24-27 submits a frame and 4-5 ms of GL calls
+ * against 39-42 submits and 7-10 ms uncoalesced, with the Control Center
+ * capture clean. Runtime digit 8 selects the old uncoalesced rule for A/B.
+ */
+static int coalesce_reads = 1;
 static int texture_written_submit = 1;
 
 /*
@@ -4146,7 +4153,7 @@ flush_mode_poll(struct eagl *e)
 	 * the written-texture submit, the narrow (draw-time) mark and the
 	 * fetch flush:
 	 *
-	 *   0  picture-read submit (coalesced) + written-texture + fetch flush
+	 *   0  picture-read submit (coalesced, the compiled default rule)
 	 *   1  written-texture only (the old experimental mode 1)
 	 *   2  written-texture only, narrow marks (old mode 2)
 	 *   3  no shim submits at all
@@ -4154,7 +4161,7 @@ flush_mode_poll(struct eagl *e)
 	 *   5  no picture-read submit, narrow marks + fetch flush
 	 *   6  picture-read submit + narrow marks + fetch flush
 	 *   7  picture-read submit + written-texture, no fetch flush
-	 *   8  the old uncoalesced picture-read submit (every picture-reading draw)
+	 *   8  the uncoalesced picture-read submit (every picture-reading draw)
 	 *   9  no picture-read submit, no written-texture submit, fetch flush
 	 */
 	flush_draws = 2;
