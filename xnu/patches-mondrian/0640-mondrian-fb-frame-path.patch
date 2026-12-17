@@ -1,0 +1,197 @@
+xnu 0640: present the compositor's default surface and kick on demand
+
+MondrianFramebuffer::present() skipped the layer whose surface was
+fSurface because 0085 made fSurface the panel memory itself. 0115 turned
+the default surface into ordinary VM memory that swap() copies to the
+panel, but the skip stayed: CoreAnimation alternates its own surface with
+the default one, so every frame it presented in fSurface was dropped. The
+ring showed fps 119 present 119 with panel 30/120 (out/rp-ring.txt:8069);
+the one boot without surface 1 read panel 85/120. Copy it like any other
+layer and count copies per surface in the fps line (def/oth).
+
+The 120 Hz tick also wrote CTL_FLUSH and CTL_START on every tick even when
+nothing had changed: at rest the display fetched the same unchanged 18 MB
+120 times a second (present 0 intf +120, about 2.2 GB/s of DDR reads).
+The command-mode panel keeps its frame between kicks, so start it only
+when present() copied/scanned a layer (or the test band moved); a START
+bit still set leaves the kick pending for the next tick. The fps line
+carries kick done/busy alongside.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index 7da4659..64a9e9f 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -913,6 +913,21 @@ public:
+ 	uint32_t      fCtlActiveMask;
+ 	bool          fKick;
+ 	uint32_t      fKickFrom;
++	/*
++	 * Kick on demand: a command-mode panel keeps the frame it fetched
++	 * until the next CTL_START, so a tick with nothing new needs no
++	 * flush/start. Before this the tick wrote FLUSH and START at 120 Hz
++	 * forever: the display fetched the same unchanged 18 MB 120 times a
++	 * second (`present 0 ... intf +120`, about 2.2 GB/s of DDR reads) for
++	 * a still screen. present() sets fKickPending when it copied or
++	 * scanned a layer; the tick that writes the start clears it, and
++	 * while the previous START bit is still set it leaves it pending.
++	 */
++	bool          fKickPending;
++	uint32_t      fKickDone;          /* kicks written this fps period */
++	uint32_t      fKickBusy;          /* ticks that wanted a kick while START was set */
++	uint32_t      fCopyDef;           /* layer copies from the default surface, this period */
++	uint32_t      fCopyOther;         /* layer copies from any other surface, this period */
+ 	uint32_t      fStep;
+ 	uint32_t      fStuck;
+ 	bool          fDsiDumped;
+@@ -1591,6 +1606,8 @@ AppleCLCD::start(IOService *provider)
+ 	fCtlActiveMask = 0;
+ 	fKick = false;
+ 	fKickFrom = 0;
++	fKickPending = true;         /* the first tick starts the display */
++	fKickDone = fKickBusy = fCopyDef = fCopyOther = 0;
+ 	fStep = 0;
+ 	fStuck = 0;
+ 	fDsiDumped = false;
+@@ -2348,12 +2365,28 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 				}
+ 			}
+ 		}
+-		__asm__ volatile("dsb sy" ::: "memory");
+-		mondrian_mdp_wr(fb->fMdp, ctl + MONDRIAN_CTL_FLUSH, 0xC00607FFu);
+-		for (uint32_t c = 0; c < MONDRIAN_CTL_N; c++) {
+-			if ((fb->fCtlActiveMask & (1u << c)) != 0) {
+-				mondrian_mdp_wr(fb->fMdp,
+-				    MONDRIAN_CTL_OFF + c * MONDRIAN_CTL_STRIDE + MONDRIAN_CTL_START, 1);
++		/*
++		 * On demand: kick only when present() (or the test band) has
++		 * something new. A START bit still set is left alone; the
++		 * pending flag survives to the next tick rather than re-kicking
++		 * mid-frame. Nothing pending means the panel keeps its frame.
++		 */
++		{
++			bool want = fb->fKickPending || fb->fTest;
++
++			if (want && (start & 1u) == 0) {
++				__asm__ volatile("dsb sy" ::: "memory");
++				mondrian_mdp_wr(fb->fMdp, ctl + MONDRIAN_CTL_FLUSH, 0xC00607FFu);
++				for (uint32_t c = 0; c < MONDRIAN_CTL_N; c++) {
++					if ((fb->fCtlActiveMask & (1u << c)) != 0) {
++						mondrian_mdp_wr(fb->fMdp,
++						    MONDRIAN_CTL_OFF + c * MONDRIAN_CTL_STRIDE + MONDRIAN_CTL_START, 1);
++					}
++				}
++				fb->fKickPending = false;
++				fb->fKickDone++;
++			} else if (want && fb->fKickBusy < 0xffffffffu) {
++				fb->fKickBusy++;
+ 			}
+ 		}
+ 	}
+@@ -2533,7 +2566,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 
+ 			intf_delta = (int32_t)(f - fb->fIntfFrames[1]);
+ 		}
+-		IOLog("MONDRIAN FB: fps %u copy avg %llu us max %llu us late avg %llu us max %llu us clean avg %llu us gpuwait avg %llu us mode %s tick %u %u %u %u gap %llu/%llu us vsync %llu/%llu us present %u intf +%d\n",
++		IOLog("MONDRIAN FB: fps %u copy avg %llu us max %llu us late avg %llu us max %llu us clean avg %llu us gpuwait avg %llu us mode %s tick %u %u %u %u gap %llu/%llu us vsync %llu/%llu us present %u intf +%d kick %u/%u def %u oth %u touch %u rep %u ev %u\n",
+ 		    n, copy_avg / 1000, copy_max / 1000, late_avg / 1000, late_max / 1000,
+ 		    clean_avg / 1000, gpuwait_avg / 1000,
+ 		    (mondrian_fb_nocopy > 0 &&
+@@ -2542,7 +2575,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		    "nocopy" : "copy",
+ 		    fb->fTickRec[0], fb->fTickRec[1], fb->fTickRec[2], fb->fTickRec[3],
+ 		    gap_avg / 1000, gap_max / 1000, vsync_avg / 1000, vsync_max / 1000,
+-		    fb->fPresentCount, intf_delta);
++		    fb->fPresentCount, intf_delta, fb->fKickDone, fb->fKickBusy,
++		    fb->fCopyDef, fb->fCopyOther, fb->fTouchRate, fb->fTouchRepeatRate,
++		    fb->fTouchEventRate);
+ 		if (mondrian_fb_verbose) {
+ 		IOLog("MONDRIAN FB: gap avg %llu us min %llu us max %llu us lt15 %u 15-18 %u 18-21 %u 21-26 %u 26-34 %u gt34 %u\n",
+ 		    gap_avg / 1000, gap_min / 1000, gap_max / 1000, fb->fGapUnder15,
+@@ -2620,6 +2655,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		fb->fPresentGapTicks = fb->fPresentGapCount = 0;
+ 		fb->fPresentGapOver18 = fb->fPresentGapOver30 = 0;
+ 		fb->fQueueDrop = 0;
++		fb->fKickDone = fb->fKickBusy = fb->fCopyDef = fb->fCopyOther = 0;
+ 		IOLog("MONDRIAN FB: panel %u/%u sampled ticks changed\n",
+ 		    fb->fPanelChanges, fb->fPanelTicks);
+ 		fb->fPanelChanges = 0;
+@@ -2877,6 +2913,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 	uint64_t began;
+ 	uint64_t elapsed;
+ 	bool scanned = false;
++	bool drew = false;              /* copied or scanned a layer: the tick kicks */
+ 
+ 	/*
+ 	 * Two callers: the tick, and a swap() that has to present at once when
+@@ -3008,10 +3045,18 @@ AppleCLCD::present(const uint8_t *rec)
+ 			    s ? s->pixelFormat : 0, s ? s->bytesPerRow : 0, sx, sy, get32(a, 8),
+ 			    get32(a, 12), dx, dy, w, h);
+ 		}
+-		if (s == NULL || s == fSurface) {
++		if (s == NULL) {
+ 			OSSafeReleaseNULL(s);
+ 			continue;
+ 		}
++		/*
++		 * fSurface (CoreAnimation's default surface, 0115) is ordinary
++		 * memory, not the panel: skipping it here dropped every frame
++		 * CoreAnimation presented in it. The compositor alternates it
++		 * with its own surface, and the ring showed `fps 119 present 119`
++		 * with `panel 30/120`: half the drawn frames never reached the
++		 * glass. It goes through the same copy as any other layer.
++		 */
+ 		if (mondrian_fb_nocopy > 0 &&
+ 			    (fVsyncCount % (MONDRIAN_FB_REFRESH_HZ * 10)) <
+ 			    (uint64_t)mondrian_fb_nocopy * MONDRIAN_FB_REFRESH_HZ) {
+@@ -3251,6 +3296,12 @@ AppleCLCD::present(const uint8_t *rec)
+ 				}
+ 			}
+ 			fScaleTicks += mach_absolute_time() - scaleBegan;
++			if (s == fSurface) {
++				fCopyDef++;
++			} else {
++				fCopyOther++;
++			}
++			drew = true;
+ 			s->release();
+ 			continue;
+ 		}
+@@ -3357,6 +3408,8 @@ AppleCLCD::present(const uint8_t *rec)
+ 				mondrian_scan_src0(fMdp, (uint32_t)(iova + s->offset));
+ 				fScanID = id;
+ 				fScanFrames++;
++				fCopyOther++;
++				drew = true;
+ 				scanned = true;
+ 				s->release();
+ 				continue;
+@@ -3480,6 +3533,12 @@ AppleCLCD::present(const uint8_t *rec)
+ 			    (unsigned long long)sum);
+ 			mondrian_fb_probe--;
+ 		}
++		if (s == fSurface) {
++			fCopyDef++;
++		} else {
++			fCopyOther++;
++		}
++		drew = true;
+ 		s->release();
+ 	}
+ 	/*
+@@ -3490,6 +3549,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 	if (!scanned && fScanID != 0) {
+ 		fScanID = 0;
+ 		mondrian_scan_src0(fMdp, (uint32_t)fPhys);
++		drew = true;
+ 	}
+ 
+ 	elapsed = mach_absolute_time() - began;
+@@ -3502,6 +3562,9 @@ AppleCLCD::present(const uint8_t *rec)
+ 	if (elapsed > fPresentMaxTicks) {
+ 		fPresentMaxTicks = elapsed;
+ 	}
++	if (drew) {
++		fKickPending = true;
++	}
+ 	IOLockUnlock(fPresentLock);
+ }
+ 

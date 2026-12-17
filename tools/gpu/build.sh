@@ -10,7 +10,10 @@
 # MESA_BUILD_DIR is the Mesa build tree the mesa agent's tools/mk-mesa-ios.sh makes
 # (build-<drivers>/src/gallium/targets/osmesa); it supplies libOSMesa.8.dylib. The install name of
 # that library is @rpath/libOSMesa.8.dylib, hence the rpath below: on the phone it is
-# /usr/lib/libOSMesa.8.dylib (the meson prefix /usr).
+# /usr/lib/libOSMesa.8.dylib (the meson prefix /usr). A host that keeps only the built
+# library (no Mesa tree) can pass MONDRIAN_OSMESA_LIB; without it and without the default
+# tree, the newest $HOME/libOSMesa*.dylib is used through a link, because `ld` refuses an
+# absolute path as -lOSMesa.8.
 #
 # Both are ad-hoc signed. Nothing here runs on hardware: it compiles for iOS 16 arm64.
 set -euo pipefail
@@ -31,6 +34,19 @@ build=$(mktemp -d "${TMPDIR:-/tmp}/mondrian-gl.XXXXXX")
 trap 'rm -rf "$build"' EXIT
 
 mkdir -p "$out"
+
+if [ ! -e "$mesa/libOSMesa.8.dylib" ] && [ ! -e "$mesa/libOSMesa.8.tbd" ]; then
+	lib=${MONDRIAN_OSMESA_LIB:-}
+	if [ -z "$lib" ]; then
+		lib=$(ls -1t "$HOME"/libOSMesa*.dylib 2>/dev/null | head -1)
+	fi
+	if [ -n "$lib" ] && [ -f "$lib" ]; then
+		echo "mesa: no $mesa tree; linking $lib"
+		mkdir -p "$build/osmesa"
+		ln -sf "$lib" "$build/osmesa/libOSMesa.8.dylib"
+		mesa="$build/osmesa"
+	fi
+fi
 
 # eagl.c includes this file twice; it is generated, never committed.
 # `xcrun --show-sdk-path` can answer with a macOS or a stripped SDK that has no

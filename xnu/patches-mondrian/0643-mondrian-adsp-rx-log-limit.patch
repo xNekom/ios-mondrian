@@ -1,0 +1,38 @@
+xnu 0643: keep the gpr rx flood out of the ring while the graph runs
+
+With adspkeepgraph the DSP answers every rendered period and
+adsp_glink_receive printed one `gpr rx` line per answer (~100 a second).
+The log store flushes every 4 KiB to the polled UFS, so an idle graph
+wrote to flash continuously. Keep the first 24 answers, every thousandth
+and every answer that is not a clean success.
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+index 9d8075e..b50b1ec 100755
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -631,9 +631,23 @@ adsp_glink_receive(void *context, QcomGlinkChannel *channel,
+ 		adsp_ar_kind = kind;
+ 		adsp_ar_ready = 1;
+ 	}
+-	adsp_log("gpr rx %u -> rc=%d kind=%d token=%u state=%u status=%u "
+-	    "opcode=0x%x", length, rc, kind, answer.token, adsp_spf.state,
+-	    adsp_spf.last_status, adsp_spf.last_opcode);
++	/*
++	 * With adspkeepgraph the DSP answers every rendered period, so one
++	 * `gpr rx` line per answer is ~100 lines a second for as long as the
++	 * graph runs; the log store flushes every 4 KiB to the polled UFS and
++	 * that is needless heat on an idle screen. Keep the first lines, every
++	 * thousandth, and every answer that is not a clean success.
++	 */
++	{
++		static uint32_t rx_count;
++		uint32_t n = rx_count++;
++
++		if (n < 24 || (n % 1000) == 0 || kind <= 0 || answer.status != 0) {
++			adsp_log("gpr rx %u -> rc=%d kind=%d token=%u state=%u status=%u "
++			    "opcode=0x%x", length, rc, kind, answer.token, adsp_spf.state,
++			    adsp_spf.last_status, adsp_spf.last_opcode);
++		}
++	}
+ }
+ 
+ static int adsp_glink_up;
