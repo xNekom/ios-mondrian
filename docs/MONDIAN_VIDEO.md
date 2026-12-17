@@ -190,6 +190,31 @@ three things about the firmware:
   Every decoded frame reports `data=24576`; the Y samples change frame to
   frame (for example `4a 2f 45 20`, `4f 2a 4f 2a`, `50 24 59 36`), so the
   output is not a repeated first frame. Filled and empty raw/DPB buffers are
-  requeued during the wait. The probe still assumes 128x128 for its stride and
-  buffer sizes; other resolutions need the stride/raw sizes to come from the
-  first port change instead of `VENUS_PIC_W/H`.
+  requeued during the wait.
+
+## Higher resolution: 320x240 decodes 6/6 (2026-12-17)
+
+The first port change now drives the output geometry instead of the initial
+128x128 hint. Width/height are read from `HFI_PROP_BITSTREAM_RESOLUTION`
+(`320x240` -> `res=0x14000f0`), the destination is aligned as the donor does
+(`dst_w=ALIGN(w,128)=384`, `dst_h=ALIGN(h,32)=256`), and `LINEAR_STRIDE` is
+`0x1800100` / `0x1800080`; the raw NV12 size is 384x256x1.5 = 147456 bytes,
+which still fits the 256 KiB raw slot. The 20,350-byte 320x240 stream has 6
+AUs and reports `fw_min=5`:
+
+    MONDRIAN VENUS: V23 bitstream 20350 bytes -> 6 AUs
+    MONDRIAN VENUS: V22 subcr res=0x14000f0 depth=0x80008 min=5 prof=2 lvl=1 tier=0 color=0x34021202
+    MONDRIAN VENUS: V24 picture 320x240 dst=384x256 stride=0x1800100/0x1800080 raw=147456
+    MONDRIAN VENUS: V23 capture buffers queued slots=5
+    MONDRIAN VENUS: HFI buffer type=2 index=0 size=262144 data=147456 flags=0x0
+    MONDRIAN VENUS: HFI raw 0 Y 47 8b d2 26
+    MONDRIAN VENUS: V23 decode wait done frames=6 expected=6 requeued=7 next_au=6 drain=1
+    MONDRIAN VENUS: V19 PASS INPUT START
+    MONDRIAN VENUS: pas shutdown(9) -> rc=0 transport=0 result=0
+
+The Y samples advance across frames (`47 8b d2 26`, `47 8b d2 29`,
+`49 93 d2 2b`). 128x128 and 320x240 fit the current fixed DPB (1 MiB), raw
+(256 KiB) and internal buffer slots. Larger frames (640x360 raw = 368,640
+bytes; 720p raw = 1,413,120 bytes) need bigger raw/DPB slots and therefore a
+larger SMMU page-table pool than the current 32-page (128 KiB) table, which
+uses 30 pages after the bank-1 map.
