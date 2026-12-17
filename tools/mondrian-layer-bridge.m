@@ -2214,6 +2214,165 @@ bridge_switch_test(void)
 }
 
 /*
+ * The foreground app's switcher card hosts a live scene view
+ * (SBDeviceApplicationSceneView's remote CALayerHost) that draws nothing on
+ * this GLES port; a populated SBAppSwitcherReusableSnapshotView sits beside it
+ * under the same page view but stays hidden/transparent until the live overlay
+ * is handed off, which never happens while the scene is live. While the
+ * switcher window is visible, hide the live SBHitTestExtendedView branch and
+ * reveal the snapshot branch (hidden NO, alpha 1) for every page that has both.
+ */
+static id
+bridge_find_view(id view, const char *needle, int depth)
+{
+	NSArray *kids;
+	unsigned n, i;
+	const char *cn;
+
+	if (view == nil || depth > 24) {
+		return nil;
+	}
+	cn = object_getClassName(view);
+	if (cn != NULL && strstr(cn, needle) != NULL) {
+		return view;
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return nil;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[kids count] : 0;
+	for (i = 0; i < n; i++) {
+		id found = bridge_find_view([kids objectAtIndex:i], needle,
+		    depth + 1);
+
+		if (found != nil) {
+			return found;
+		}
+	}
+	return nil;
+}
+
+static void
+bridge_switcher_walk(id view, int depth)
+{
+	NSArray *kids;
+	unsigned n, i;
+	const char *cn;
+
+	if (view == nil || depth > 24) {
+		return;
+	}
+	cn = object_getClassName(view);
+	if (cn != NULL && strstr(cn, "SBAppSwitcherPageView") != NULL) {
+		id live = bridge_find_view(view,
+		    "SBDeviceApplicationSceneView", 0);
+		id snap = bridge_find_view(view,
+		    "SBAppSwitcherReusableSnapshotView", 0);
+
+		if (live != nil && snap != nil) {
+			id liveRoot = bridge_find_view(view,
+			    "SBHitTestExtendedView", 0);
+			id node = snap;
+			int steps = 0;
+
+			if (liveRoot != nil &&
+			    bridge_find_view(liveRoot,
+			    "SBDeviceApplicationSceneView", 0) != nil) {
+				BOOL hidden = ((BOOL (*)(id, SEL))
+				    objc_msgSend)(liveRoot,
+				    sel_registerName("isHidden"));
+
+				if (!hidden) {
+					((void (*)(id, SEL, BOOL))
+					    objc_msgSend)(liveRoot,
+					    sel_registerName("setHidden:"), YES);
+					bridge_chain_line(
+					    "SWLIVE hid live portal view");
+				}
+			}
+			while (node != nil && node != view && steps++ < 8) {
+				BOOL sh = ((BOOL (*)(id, SEL))
+				    objc_msgSend)(node,
+				    sel_registerName("isHidden"));
+				CGFloat al = ((CGFloat (*)(id, SEL))
+				    objc_msgSend)(node,
+				    sel_registerName("alpha"));
+
+				if (sh) {
+					((void (*)(id, SEL, BOOL))
+					    objc_msgSend)(node,
+					    sel_registerName("setHidden:"), NO);
+					bridge_chain_line(
+					    "SWLIVE showed snapshot view");
+				}
+				if (al < 0.99) {
+					((void (*)(id, SEL, CGFloat))
+					    objc_msgSend)(node,
+					    sel_registerName("setAlpha:"),
+					    (CGFloat)1.0);
+					bridge_chain_line(
+					    "SWLIVE snapshot alpha 1");
+				}
+				if (![node respondsToSelector:
+				    sel_registerName("superview")]) {
+					break;
+				}
+				node = ((id (*)(id, SEL))objc_msgSend)(node,
+				    sel_registerName("superview"));
+			}
+		}
+		return;
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[kids count] : 0;
+	for (i = 0; i < n; i++) {
+		bridge_switcher_walk([kids objectAtIndex:i], depth + 1);
+	}
+}
+
+static void
+bridge_switcher_live_fix(void)
+{
+	Class app_cls;
+	id app, wins;
+	unsigned n, i;
+
+	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") != 0) {
+		return;
+	}
+	app_cls = objc_getClass("UIApplication");
+	if (app_cls == Nil) {
+		return;
+	}
+	app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls,
+	    sel_registerName("sharedApplication"));
+	if (app == nil) {
+		return;
+	}
+	wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+	n = wins != nil ? (unsigned)[(NSArray *)wins count] : 0;
+	for (i = 0; i < n; i++) {
+		id w = [(NSArray *)wins objectAtIndex:i];
+		const char *cn = object_getClassName(w);
+		BOOL hidden;
+
+		if (cn == NULL || strstr(cn, "Switcher") == NULL) {
+			continue;
+		}
+		hidden = ((BOOL (*)(id, SEL))objc_msgSend)(w,
+		    sel_registerName("isHidden"));
+		if (!hidden) {
+			bridge_switcher_walk(w, 0);
+		}
+	}
+}
+
+/*
  * The dump needs the main thread (UIKit), and the dylib has no run loop of its
  * own: one main-queue timer per process, which reads a marker file every two
  * seconds and does nothing else while the file is absent.
@@ -2238,6 +2397,7 @@ bridge_deep_start(void)
 		bridge_deep_probe();
 		bridge_switch_test();
 		bridge_app_snapshot_tick();
+		bridge_switcher_live_fix();
 	});
 	dispatch_resume(bridge_timer);
 }
