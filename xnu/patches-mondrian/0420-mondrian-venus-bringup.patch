@@ -48,10 +48,10 @@ index b432224..1f8930e 100644
  		mondrian_spmi_probe();
 diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
 new file mode 100644
-index 0000000..bdab01d
+index 0000000..2173ae9
 --- /dev/null
 +++ b/bsd/dev/mondrian_venus.c
-@@ -0,0 +1,3449 @@
+@@ -0,0 +1,3573 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * MONDRIAN VENUS V1: PAS 9 load and polled HFI system-property proof.
@@ -319,19 +319,25 @@ index 0000000..bdab01d
 +#define VENUS_HFI_DRAIN_ERROR   0xffffffffu
 +#define VENUS_PIC_W             128u
 +#define VENUS_PIC_H             128u
-+#define VENUS_DPB_COUNT         6u
++#define VENUS_DPB_COUNT         8u
 +#define VENUS_BS_PA             0xa7800000ULL
 +#define VENUS_BS_MAP            0x00200000u
 +#define VENUS_BS_SIZE           0x00100000u
++/* Access-unit slots live in the second half of the 2 MiB bitstream window. */
++#define VENUS_AU_BASE           0x00100000u
++#define VENUS_AU_STRIDE         0x00002000u
++#define VENUS_AU_MAX            120u
 +#define VENUS_DPB_PA            0xa7a00000ULL
 +#define VENUS_DPB_MAP           0x00800000u
 +#define VENUS_DPB_SIZE          0x00100000u
 +#define VENUS_RAW_PA            0xa8200000ULL
 +#define VENUS_RAW_MAP           0x00200000u
 +#define VENUS_RAW_SIZE          0x00040000u
-+#define VENUS_RAW_COUNT         6u
++#define VENUS_RAW_COUNT         8u
 +/* The H.265 BIN size is dominated by BIN_BUFFER_THRESHOLD, not by the
-+ * 128x128 frame: mainline asks for 5.4 MiB even at the minimum resolution. */
++ * 128x128 frame: mainline asks for 5.4 MiB even at the minimum resolution.
++ * DPB uses 8 x 1 MiB and RAW 8 x 256 KiB: the multi-frame stream reports
++ * fw_min=7, so six slots are not enough for a stream. */
 +#define VENUS_BIN_PA            0xa8400000ULL
 +#define VENUS_BIN_MAP           0x00800000u
 +#define VENUS_BIN_SIZE          0x00800000u
@@ -455,6 +461,8 @@ index 0000000..bdab01d
 +    venus_comv_va, venus_noncomv_va, venus_line_va, venus_partial_va,
 +    venus_persist_va, venus_bank1_va;
 +static uint32_t venus_header_id, venus_packet_id;
++static uint32_t venus_au_off[VENUS_AU_MAX];
++static uint32_t venus_au_len[VENUS_AU_MAX];
 +static uint8_t venus_fw_bounce[4096];
 +static uint32_t venus_response[VENUS_MAX_PACKET_SIZE / 4u];
 +static int venus_pas_accepted;
@@ -2429,16 +2437,29 @@ index 0000000..bdab01d
 +}
 +
 +static unsigned
-+venus_hfi_decode_wait(unsigned ms)
++venus_hfi_decode_wait(unsigned ms, uint32_t total_au, uint32_t next_au)
 +{
 +    unsigned attempt, seen = 0, errors = 0, requeued = 0;
++    uint32_t decoded = 0;
++    int drain_sent = 0;
 +
++    if (next_au >= total_au) {
++        int drc = venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_DRAIN,
++            VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP,
++            VENUS_HFI_PORT_BITSTREAM, VENUS_HFI_PAYLOAD_NONE, 0);
++
++        venus_log("V22 DRAIN bitstream rc=%d", drc);
++        if (drc) {
++            return VENUS_HFI_DRAIN_ERROR;
++        }
++        drain_sent = 1;
++    }
 +    for (attempt = 0; attempt < ms; attempt++) {
 +        uint32_t count = 0, packets, i;
 +        int rc = venus_queue_read(venus_response, &count);
 +
 +        if (rc < 0) {
-+            return seen;
++            break;
 +        }
 +        if (rc == 0) {
 +            delay(1000);
@@ -2456,7 +2477,7 @@ index 0000000..bdab01d
 +
 +            if (size < VENUS_HFI_PACKET_WORDS * 4u ||
 +                i + size / 4u > count) {
-+                return seen;
++                break;
 +            }
 +            ptype = venus_response[i + 1];
 +            pflags = venus_response[i + 2];
@@ -2472,6 +2493,9 @@ index 0000000..bdab01d
 +                size >= VENUS_HFI_PACKET_WORDS * 4u + 64u) {
 +                const uint32_t *b = &venus_response[i +
 +                    VENUS_HFI_PACKET_WORDS];
++                uint64_t pa = (uint64_t)b[2] |
++                    ((uint64_t)b[3] << 32);
++
 +                venus_log("HFI buffer type=%u index=%u size=%u data=%u "
 +                    "flags=0x%x", b[0], b[1], b[5], b[7], b[10]);
 +                if (b[0] == VENUS_HFI_BUFFER_RAW && b[7] != 0) {
@@ -2480,20 +2504,43 @@ index 0000000..bdab01d
 +
 +                    venus_log("HFI raw %u Y %02x %02x %02x %02x",
 +                        b[1], y[0], y[64], y[128], y[192]);
++                    decoded++;
 +                }
-+                /* A raw buffer that comes back empty is requeued, which is
-+                 * what a capture client does when it dequeues one. */
-+                if (b[0] == VENUS_HFI_BUFFER_RAW &&
-+                    port == VENUS_HFI_PORT_RAW && b[7] == 0 &&
-+                    requeued < 20u) {
-+                    uint64_t pa = (uint64_t)b[2] |
-+                        ((uint64_t)b[3] << 32);
++                if (b[0] == VENUS_HFI_BUFFER_BITSTREAM &&
++                    port == VENUS_HFI_PORT_BITSTREAM &&
++                    next_au < total_au) {
++                    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM,
++                        next_au, VENUS_BS_PA + VENUS_AU_BASE +
++                        next_au * VENUS_AU_STRIDE, VENUS_AU_STRIDE,
++                        venus_au_len[next_au], VENUS_HFI_BUF_NONSECURE,
++                        VENUS_HFI_PORT_BITSTREAM) == 0) {
++                        venus_log("V23 AU %u queued on input return",
++                            next_au);
++                        next_au++;
++                    }
++                    if (!drain_sent && next_au >= total_au) {
++                        int drc = venus_hfi_send(VENUS_HFI_SESSION_ID,
++                            VENUS_HFI_CMD_DRAIN,
++                            VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP,
++                            VENUS_HFI_PORT_BITSTREAM,
++                            VENUS_HFI_PAYLOAD_NONE, 0);
 +
-+                    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_RAW, b[1],
-+                        pa, b[5], b[5], VENUS_HFI_BUF_NONSECURE,
++                        venus_log("V23 DRAIN after last AU rc=%d", drc);
++                        if (drc == 0) {
++                            drain_sent = 1;
++                        }
++                    }
++                }
++                if (port == VENUS_HFI_PORT_RAW &&
++                    (b[0] == VENUS_HFI_BUFFER_RAW ||
++                    b[0] == VENUS_HFI_BUFFER_DPB) &&
++                    requeued < 512u) {
++                    if (venus_hfi_buffer(b[0], b[1], pa, b[5],
 +                        VENUS_HFI_PORT_RAW) == 0) {
 +                        requeued++;
-+                        venus_log("HFI raw %u requeued", b[1]);
++                        venus_log("HFI %s %u requeued",
++                            b[0] == VENUS_HFI_BUFFER_RAW ? "raw" : "DPB",
++                            b[1]);
 +                    }
 +                }
 +            }
@@ -2505,6 +2552,9 @@ index 0000000..bdab01d
 +            i += size / 4u;
 +        }
 +    }
++    venus_log("V23 decode wait done frames=%u expected=%u requeued=%u "
++        "next_au=%u drain=%d", decoded, total_au, requeued, next_au,
++        drain_sent);
 +    return errors ? VENUS_HFI_DRAIN_ERROR : seen;
 +}
 +
@@ -2809,48 +2859,6 @@ index 0000000..bdab01d
 +        venus_hfi_subscribe(VENUS_HFI_PORT_RAW, prop, 2);
 +}
 +
-+static uint32_t
-+venus_bs_frame_off(const uint8_t *p, uint32_t len)
-+{
-+    uint32_t i = 0;
-+
-+    while (i + 4u < len) {
-+        uint32_t sc = 0;
-+
-+        if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) {
-+            sc = 3;
-+        } else if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 0 &&
-+            p[i + 3] == 1) {
-+            sc = 4;
-+        }
-+        if (sc != 0) {
-+            if (((p[i + sc] >> 1) & 0x3fu) <= 31u) {
-+                return i;
-+            }
-+            i += sc;
-+        } else {
-+            i++;
-+        }
-+    }
-+    return len;
-+}
-+
-+static int venus_bs_load(void);
-+
-+static int
-+venus_bs_load2(void)
-+{
-+    uint8_t *va = (uint8_t *)venus_bs_va + VENUS_BS_SIZE;
-+    int got = venus_bs_load();
-+
-+    if (got > 0 && (uint32_t)got <= VENUS_BS_SIZE) {
-+        memcpy(va, (const void *)venus_bs_va, (size_t)got);
-+        flush_dcache64((addr64_t)va, ((uint32_t)got + 4095u) & ~4095u,
-+            FALSE);
-+    }
-+    return got;
-+}
-+
 +static int
 +venus_bs_load(void)
 +{
@@ -2867,6 +2875,86 @@ index 0000000..bdab01d
 +    return got;
 +}
 +
++/*
++ * Split Annex B into access units. A VCL NAL whose
++ * first_slice_segment_in_pic_flag is set starts a new AU once the current
++ * AU already has a VCL NAL; non-VCL NALs after a VCL are kept for the next
++ * AU (prefix SEI/AUD). Parameter sets before the first VCL stay with it.
++ */
++static uint32_t
++venus_au_split(const uint8_t *p, uint32_t len, uint32_t *offs,
++    uint32_t *lens, uint32_t max)
++{
++    uint32_t pos = 0, sc, au_start = 0, seen_vcl = 0, pending = 0;
++    uint32_t count = 0;
++
++    while (pos + 3u < len && !(p[pos] == 0 && p[pos + 1] == 0 &&
++        (p[pos + 2] == 1 || (p[pos + 2] == 0 && p[pos + 3] == 1)))) {
++        pos++;
++    }
++    while (pos + 3u < len) {
++        uint32_t nal, type, next, j;
++
++        if (p[pos + 2] == 0) {
++            if (pos + 3u >= len || p[pos + 3] != 1) {
++                pos++;
++                continue;
++            }
++            sc = 4u;
++        } else if (p[pos + 2] == 1) {
++            sc = 3u;
++        } else {
++            pos++;
++            continue;
++        }
++        nal = pos + sc;
++        if (nal + 2u >= len) {
++            break;
++        }
++        type = (p[nal] >> 1) & 0x3fu;
++        j = nal + 2u;
++        next = len;
++        while (j + 3u <= len) {
++            if (p[j] == 0 && p[j + 1] == 0 && p[j + 2] == 1) {
++                next = (j > 0 && p[j - 1] == 0) ? j - 1u : j;
++                break;
++            }
++            j++;
++        }
++        if (type <= 31u) {
++            int first = (nal + 2u < len) && (p[nal + 2u] & 0x80u) != 0;
++
++            if (seen_vcl && first) {
++                uint32_t b = pending != 0 ? pending : pos;
++
++                if (b > au_start && count < max) {
++                    offs[count] = au_start;
++                    lens[count] = b - au_start;
++                    count++;
++                }
++                au_start = b;
++                pending = 0;
++                seen_vcl = 0;
++            }
++            seen_vcl = 1;
++        } else if (seen_vcl && pending == 0) {
++            pending = pos;
++        }
++        pos = next;
++    }
++    if (seen_vcl && au_start < len && count < max) {
++        offs[count] = au_start;
++        lens[count] = len - au_start;
++        count++;
++    }
++    if (count == 0) {
++        offs[0] = 0;
++        lens[0] = len;
++        count = 1;
++    }
++    return count;
++}
++
 +static int
 +venus_hfi_data_path(void)
 +{
@@ -2874,7 +2962,7 @@ index 0000000..bdab01d
 +    uint32_t zero[2] = { 0, 0 };
 +    uint32_t stride[2] = { res, (VENUS_PIC_W << 16) | (VENUS_PIC_H / 2) };
 +    struct venus_subcr sc;
-+    uint32_t flags = 0, i, bytes, csd;
++    uint32_t flags = 0, i, bytes, au_count, slots;
 +    int paused = 0, rc;
 +
 +    bzero(&sc, sizeof(sc));
@@ -2946,15 +3034,37 @@ index 0000000..bdab01d
 +        return -1;
 +    }
 +
-+    bytes = (uint32_t)venus_bs_load2();
-+    csd = bytes ? venus_bs_frame_off((const uint8_t *)venus_bs_va, bytes) : 0;
-+    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM, 0, VENUS_BS_PA,
-+            VENUS_BS_SIZE, bytes, VENUS_HFI_BUF_NONSECURE,
-+            VENUS_HFI_PORT_BITSTREAM)) {
-+        venus_log("V19 sequence not queued");
++    bytes = (uint32_t)venus_bs_load();
++    if (bytes == 0 || bytes > VENUS_BS_SIZE) {
++        venus_log("V23 bitstream size %u invalid", bytes);
 +        return -1;
 +    }
-+    venus_log("V19 sequence queued data=%u frame=%u", bytes, bytes - csd);
++    au_count = venus_au_split((const uint8_t *)venus_bs_va, bytes,
++        venus_au_off, venus_au_len, VENUS_AU_MAX);
++    if (au_count == 0 ||
++        VENUS_AU_BASE + au_count * VENUS_AU_STRIDE > VENUS_BS_MAP) {
++        venus_log("V23 access-unit split failed count=%u", au_count);
++        return -1;
++    }
++    for (i = 0; i < au_count; i++) {
++        if (venus_au_len[i] == 0 || venus_au_len[i] > VENUS_AU_STRIDE) {
++            venus_log("V23 AU %u length %u invalid", i, venus_au_len[i]);
++            return -1;
++        }
++        memcpy((uint8_t *)venus_bs_va + VENUS_AU_BASE + i * VENUS_AU_STRIDE,
++            (const uint8_t *)venus_bs_va + venus_au_off[i],
++            venus_au_len[i]);
++    }
++    flush_dcache64((addr64_t)(venus_bs_va + VENUS_AU_BASE),
++        (au_count * VENUS_AU_STRIDE + 4095u) & ~4095u, FALSE);
++    venus_log("V23 bitstream %u bytes -> %u AUs", bytes, au_count);
++    if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM, 0,
++            VENUS_BS_PA + VENUS_AU_BASE, VENUS_AU_STRIDE, venus_au_len[0],
++            VENUS_HFI_BUF_NONSECURE, VENUS_HFI_PORT_BITSTREAM)) {
++        venus_log("V23 AU 0 not queued");
++        return -1;
++    }
++    venus_log("V23 AU 0 queued data=%u", venus_au_len[0]);
 +    rc = venus_hfi_first_ipsc(3000, &sc, &paused);
 +    venus_log("V22 first input port change rc=%d paused=%d", rc, paused);
 +    if (rc != 1) {
@@ -3078,23 +3188,43 @@ index 0000000..bdab01d
 +    if (rc != 1 || (flags & VENUS_HFI_FW_SUCCESS) == 0) {
 +        return -1;
 +    }
-+    for (i = 0; i < VENUS_DPB_COUNT; i++) {
++    slots = sc.fw_min != 0 ? sc.fw_min : VENUS_DPB_COUNT;
++    if (slots > VENUS_DPB_COUNT) {
++        slots = VENUS_DPB_COUNT;
++    }
++    if (slots > VENUS_RAW_COUNT) {
++        slots = VENUS_RAW_COUNT;
++    }
++    if (slots == 0) {
++        slots = 1;
++    }
++    for (i = 0; i < slots; i++) {
 +        if (venus_hfi_buffer(VENUS_HFI_BUFFER_DPB, i,
 +            VENUS_DPB_PA + (uint64_t)i * VENUS_DPB_SIZE, VENUS_DPB_SIZE,
 +            VENUS_HFI_PORT_RAW)) {
-+            venus_log("V19 DPB %u not queued", i);
++            venus_log("V23 DPB %u not queued", i);
 +            return -1;
 +        }
 +    }
-+    for (i = 0; i < VENUS_RAW_COUNT; i++) {
++    for (i = 0; i < slots; i++) {
 +        if (venus_hfi_buffer(VENUS_HFI_BUFFER_RAW, i,
 +            VENUS_RAW_PA + (uint64_t)i * VENUS_RAW_SIZE, VENUS_RAW_SIZE,
 +            VENUS_HFI_PORT_RAW)) {
-+            venus_log("V19 raw %u not queued", i);
++            venus_log("V23 raw %u not queued", i);
 +            return -1;
 +        }
 +    }
-+    venus_log("V19 capture buffers queued");
++    venus_log("V23 capture buffers queued slots=%u", slots);
++    if (au_count > 1) {
++        if (venus_hfi_buffer_data(VENUS_HFI_BUFFER_BITSTREAM, 1,
++            VENUS_BS_PA + VENUS_AU_BASE + VENUS_AU_STRIDE,
++            VENUS_AU_STRIDE, venus_au_len[1], VENUS_HFI_BUF_NONSECURE,
++            VENUS_HFI_PORT_BITSTREAM)) {
++            venus_log("V23 AU 1 not queued");
++            return -1;
++        }
++        venus_log("V23 AU 1 queued data=%u; streaming", venus_au_len[1]);
++    }
 +    if (paused) {
 +        venus_log("V22 sending RESUME bitstream");
 +        rc = venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_RESUME,
@@ -3111,15 +3241,9 @@ index 0000000..bdab01d
 +    } else {
 +        venus_log("V22 no resume needed");
 +    }
-+    rc = venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_DRAIN,
-+        VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP, VENUS_HFI_PORT_BITSTREAM,
-+        VENUS_HFI_PAYLOAD_NONE, 0);
-+    venus_log("V22 DRAIN bitstream rc=%d", rc);
-+    if (rc) {
-+        return -1;
-+    }
-+    if (venus_hfi_decode_wait(6000) == VENUS_HFI_DRAIN_ERROR) {
-+        venus_log("V22 firmware rejected the decode buffers");
++    if (venus_hfi_decode_wait(6000, au_count, au_count > 1 ? 2 : 1) ==
++        VENUS_HFI_DRAIN_ERROR) {
++        venus_log("V23 firmware rejected the decode buffers");
 +        return -1;
 +    }
 +    return 0;
