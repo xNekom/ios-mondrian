@@ -182,8 +182,10 @@ Current blockers, in order:
    Wi-Fi Off); radio toggle; and sleep/wake, which needs a suspend path.
 3. **UI: 120 Hz and the display corruption are unresolved.** The GLES window
    server reaches 92-119 fps on swipes and 101-112 on Settings scrolls at
-   thermal level 0-1; at 72 C the governor's row-0 cap drops it to 10-11 fps
-   (`docs/UI_PERFORMANCE.md`). The black band and streaks that follow both
+   thermal level 0-1; `0635` replaces the old 84 C row-0 cap (10-11 fps) with
+   four steps at 72/76/80/84 C and one-step releases; switcher drag commits
+   reached 24/s at level 1 and level 2 capped d0/d1/d2 to rows 7/8/10 at
+   76.3 C (`docs/UI_PERFORMANCE.md`). The black band and streaks that follow both
    renderers are not yet attributed: two captures of the static corrupt screen
    are byte-identical, which points at the source IOSurface or its CPU
    coherence rather than a race with scanout. Wallpaper posters get a Metal

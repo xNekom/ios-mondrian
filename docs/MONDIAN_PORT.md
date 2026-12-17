@@ -310,7 +310,7 @@ measurement date.
 | UFS / `darwin` root | works | HFS+ read/write, 32 stock apps installed (2026-12-16) | `NOTES.md` | — |
 | USB / ring | works | ECM gadget enumerates cold (2026-12-03); locking with the power key detaches USB (2026-12-02) | `NOTES.md` | re-test lock after `0617` |
 | Panel: corruption | broken | persistent black band and streaks; two captures byte-identical (2026-12-11) | `docs/UI_PERFORMANCE.md` | IOSurface cache coherency check |
-| Fluency / 120 Hz | partial | GLES 112-119 fps swipes, 101-112 Settings (2026-12-15); 10-11 fps at 72 C; Metal 53 fps | `docs/UI_PERFORMANCE.md` | thermal policy steps |
+| Fluency / 120 Hz | partial | GLES 112-119 fps swipes, 101-112 Settings (2026-12-15); switcher drag commits up to 24/s at level 1 (2026-12-17); Metal 53 fps | `docs/UI_PERFORMANCE.md` | 120 Hz frame path, GPU wait |
 | GPU power / heat | partial | `0631` votes 900 MHz on work and 285 MHz after 1 s quiet (2026-12-16); no GX collapse or IFPC | `docs/MONDIAN_GPU.md` | IFPC/GX collapse, power measurement |
 | Touch | works | polling default; IRQ gate proven with a real finger (2026-12-16); latency unmeasured | `docs/MONDIAN_TOUCH.md` | poll vs gate A/B |
 | Buttons | partial | tap and volume work; long-press never engages; `0621` untested | `0616`-`0621` headers | boot `0621`, user holds keys |
@@ -318,7 +318,7 @@ measurement date.
 | Lock screen / vibrancy | partial | clock painted by the hook; portals draw nothing | `docs/UI_PERFORMANCE.md` | re-measure on GLES |
 | Wallpapers | partial | stills work; previews gray, Astronomy white, banding; poster `cb=0`, `setPaused:YES` | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_GPU.md` | CK probe + XR10/queue logging |
 | Home icons | partial | icon walk cap 8 -> 64 paints page-1 icons and dock; Calendar, Reminders, Wallet still label-only (2026-12-16) | `docs/UI_PERFORMANCE.md` | check those bundles' artwork |
-| App switcher | works | opens noninteractively via the hook; app-snapshot card substitution works after `0634` + hook getter fix (2026-12-17) | `docs/MONDIAN_PORT.md` | refresh cards for all apps; measure scroll after fix |
+| App switcher | partial | background cards carry app snapshots (Photos card drawn; 2026-12-17); foreground app card is the live overlay and black until it is backgrounded | `docs/MONDIAN_PORT.md` | render the live overlay or force snapshot handoff |
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
 | Photos / assetsd | works | one imported 800x600 asset shows its 4-quadrant tile and the viewer draws it (2026-12-16); assetsd/bookmark/checkpoint fixes | `docs/MONDIAN_PORT.md` | multi-asset/albums; PhotosFileProvider |
@@ -332,7 +332,7 @@ measurement date.
 | Bluetooth | partial | LE scan and PC-initiated pairing; `bluetoothd` SIGABRT twice per boot; no A2DP | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
 | Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
 | Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
-| Thermal | partial | 35 HID zones; row-0 cap at level 2 is a bug | `docs/UI_PERFORMANCE.md` | stepped governor |
+| Thermal | works | `0635` four steps 72/76/80/84 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; level 1/2/3 caps measured (2026-12-17) | `docs/MONDIAN_POWER.md` | sensor calibration; GPU-domain cooling policy |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
 | Video | blocked | `SETTINGS_CHANGE` answers, raw buffers empty; mapping/re-queue/format/sample/stride all negative | `docs/MONDIAN_VIDEO.md` | HFI `RESUME` on both ports |
 | Camera | blocked | CCI reads 0/0 under pull-up; `pm8350c_bob` never voted | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | try `pm8350c_bob`, then user meter reading |
@@ -656,11 +656,14 @@ The gaps that broke the card path after a fresh root:
   on the server's black placeholder. The bridge now writes the app PNG from its
   two-second main-queue timer while the app is active as well, so the first
   request finds an existing picture.
-- Cards are matched to apps by snapshot-request order. The queue used to note
-  only apps whose PNG existed, and a named app with no PNG fell back to the
-  last app picture, putting Photos' snapshot on Safari's card. Every request
-  now advances the queue whether or not its PNG exists, and a named app with
-  no PNG keeps its own server image.
+- Cards are matched to apps by the view chain, not request order:
+  `SBAppSwitcherReusableSnapshotView.appLayout` returns an `SBAppLayout` whose
+  `allItems[0]` is the `SBDisplayItem` (`bundleIdentifier`). The old
+  request-order queue and its last-app fallback mapped Photos' picture onto
+  other cards; both are gone, and a card with no bundle id or PNG keeps its
+  cache/server image. The foreground app's card is the live portal overlay
+  (`SBAppSwitcherPageView`), not a snapshot view; it stays black until the app
+  is backgrounded (home, then switcher), which is how the Photos card draws.
 
 The hook and the bridge both swizzle `-[CALayer contents]` in SpringBoard and
 Photos. The bridge's getter wraps the hook's, and the hook rebuilt a CGImage
@@ -669,7 +672,7 @@ picture for the card surface, converted it into a second surface, and the card
 drew black. The hook now hands the real surface to a
 `mondrian-layer-bridge.dylib` caller too. With the fixes a normal boot draws
 the Photos card from the app's own snapshot
-(`out/switcher-boot-firstopen.png`, `out/ring-switcher-firstopen.txt`, kernel
+(`out/switcher-thermal-final.png`, `out/ring-switcher-thermal-final.txt`, kernel
 build of 2026-12-17), and Settings and Safari keep their snapshots.
 
 ### 8. Video, HEVC and audio

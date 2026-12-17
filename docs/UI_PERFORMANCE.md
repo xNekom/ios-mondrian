@@ -2326,8 +2326,12 @@ boot each, so the three columns differ only in what changed:
   bridge converted a rebuilt CGImage into a second, black card surface. The
   app PNG is also written every two seconds while an app is active, because a
   noninteractive switcher open requests the snapshot before the app handles
-  `WillResignActive`; and the request-order queue advances for every request
-  (named apps with no PNG no longer fall back to another app's picture). The
+  `WillResignActive`. Card identity comes from the view chain
+  (`SBAppSwitcherReusableSnapshotView.appLayout -> SBAppLayout.allItems[0] ->
+  SBDisplayItem.bundleIdentifier`); the old request-order queue and last-app
+  fallback mapped Photos onto other cards and are removed. The foreground app's
+  card is the live portal overlay and stays black until the app is backgrounded.
+  The
   display is still not a substitute for the snapshot:
   `CARenderServerRenderDisplay` from the bridge returns black (diagnostic
   marker `mondrian-snap-probe` mode `2` prints the layer class, `contextID`
@@ -2337,7 +2341,10 @@ boot each, so the three columns differ only in what changed:
   Frame rate with the pictures in place: **24 fps steady** for eight drag
   seconds, `submits: 17 a frame, 5366 us a frame inside them`,
   `copy avg 1.9-2.2 ms` (measured 2026-11-24, the kernel that writes back only
-  the buffers the client announced). The submission path is the cost here, not
+  the buffers the client announced). Re-measured 2026-12-17 with the `0635`
+  stepped thermal policy at 68-73 °C (level 1): a 2.5 s switcher drag commits
+  `ca begin 24 commit 24`, then 19, 7, 4, 5 a second in the hook's
+  one-second counter (`out/ring-switcher-fps-final.txt`). The submission path is the cost here, not
   the scanout copy, so the next lever is what each card's draw submits.
 
 - **An app's console output does not reach the ring (2026-11-22).** The bridge

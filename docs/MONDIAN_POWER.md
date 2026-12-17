@@ -167,11 +167,13 @@ gates a thermal decision, not a calibrated degree.
 ### Thermal pressure
 
 The sensors drive something. A thread samples the hottest block-0 sensor twice
-a second and caps the CPU through the EPSS governor: at 72 °C every domain is
-held to three fifths of its rows, at 84 °C to the lowest row, and below 65 °C
-the ceiling is released, with the same band as hysteresis so a phone sitting on
-the threshold does not flap. The governor keeps running underneath, so releasing
-gives the frequency back to the load instead of to a value chosen here.
+a second and caps the CPU through the EPSS governor in four steps: at 72 °C
+three fifths of each domain's rows, at 76 °C one half, at 80 °C two fifths, and
+at 84 °C one quarter with a floor of two rows (never row 0). A cooler reading
+releases one step at a time with 4 °C of hysteresis per step; level 1 keeps the
+older 7 °C band, so level 0 returns below 65 °C. The governor keeps running
+underneath, so releasing gives the frequency back to the load instead of to a
+value chosen here.
 
 The thresholds started at 62/72 °C with the release at 55 °C and that was too
 early: the SoC throttles itself at 83-86 °C (measured 2026-12-07, with this loop
@@ -179,20 +181,29 @@ off: at 84 °C the panel copy doubled from 3.7 to 15 ms and the fence wait from
 2.7 to 15 ms), so a 72 °C hard cap took a usable UI down to its lowest row 12 °C
 before the hardware would have asked. 84 °C is where the hardware's own limit
 is; the CPU is not the phone's only heat source and the unit still gets hot to
-hold, which is the price of the dedicated-test-unit policy.
+hold, which is the price of the dedicated-test-unit policy. `0635` split the old
+two-step ceiling (3/5 of the rows at 72 °C, row 0 at 84 °C) into the four steps
+above: the row-0 cap parked every domain at 300/633/787 MHz and measured
+10-11 fps on the UI at the hardware's own throttle point, while the last step
+now keeps a quarter of the rows with a two-row floor.
 
 `tools/usb-ring.py thermal` prints the decision and the p-states behind it
-(`thermal 45.1 C level 0 d0 4/14 806 MHz …`) and each change is one ring line
-(`MONDRIAN THERM: 73.4 C level 1 capped`). `mondriantherm=0` turns the loop off
-and `thermalthr=N` moves the first threshold to N °C (hard cap at N+10, release
-at N-7), which is how the mechanism is exercised on a phone at 40 °C.
+(`thermal 68.9 C level 1 d0 8/14 1228 MHz cap 8 d1 10/17 1651 MHz cap 10`) and
+each change is one ring line (`MONDRIAN THERM: 76.3 C level 2 capped`).
+`mondriantherm=0` turns the loop off and `thermalthr=N` moves the first threshold
+to N °C (the steps follow 4 °C apart, the release 7 °C below), which is how the
+mechanism is exercised on a phone at 40 °C.
 
-Measured 2026-11-16 on a boot that runs iOS to SpringBoard: at 63.4 °C the
-level-1 cap landed on three fifths of each domain's rows — `domain 0 row 13 -> 8
-(1228 MHz)`, `domain 1 16 -> 10 (1766 MHz)`, `domain 2 19 -> 12 (2246 MHz)` —
-and at 51.0 °C it released and the governor climbed again (`domain 0 8 -> 9`).
-With `thermalthr=30` the same loop takes level 2 on a 40 °C phone and `thermal`
-reports every domain at row 0 (300/633/787 MHz) with `cap 0`.
+Measured 2026-12-17 on the normal boot with the four steps: at 72.8 °C level 1
+capped the domains to caps 8/10/12; at 76.3 °C level 2 capped `domain 0 row 8 ->
+7 (1132 MHz)`, `domain 1 row 10 -> 8 (1555 MHz)` and `domain 2 row 12 -> 10
+(1996 MHz)`, and at 70.8 °C it stepped back to level 1 (`domain 0 row 7 -> 8,
+1228 MHz`). A `thermalthr=60` boot moved the thresholds to 60/64/68/72 °C and
+showed the next step: `70.8 C level 3 capped` with `thermal` reading `level 3 d0
+5/14 940 MHz cap 5 d1 6/17 1324 MHz cap 6 d2 8/20 1766 MHz cap 8`, then a
+one-step release at 63.8 °C to level 2. The old `thermalthr=30` measurement put
+every domain at row 0 (300/633/787 MHz) with `cap 0`; that row-0 cap is gone,
+and level 4's quarter-of-rows cap keeps a floor of two rows.
 
 `tools/usb-ring.py burn N` keeps one core busy for N seconds from a kernel
 thread (`delay()` in a loop), because the port cannot run a spinner in userland
