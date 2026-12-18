@@ -1,0 +1,77 @@
+xnu 0673: publish display alignment dictionaries and plane row stride
+
+AppleCLCD published DisplayPipePlaneBaseAlignment as the number 64, while an
+iPhone publishes dictionaries that VideoToolbox and QuartzCore look up:
+DisplayPipePlaneBaseAlignment = { PlaneBaseAlignmentLinear = 64 } and
+DisplayPipeStrideRequirements = { StrideLinearHorizontal = 64,
+StrideLinearVertical = 1 }. A number made mediaserverd die with an
+unrecognized selector and VideoToolbox fail before opening a session (-11819).
+
+IOSurface.framework (16.7) reads a plane's bytes per row at +0x10 of the
+plane entry in the lock result (IOSurfaceGetBytesPerRowOfPlane: client + 0xe0 +
+0x80 * plane). MondrianSurface only wrote it at +0x08, so every bi-planar
+surface (420f/420v) reported 0 bytes per row and VideoToolbox refused pixel
+transfers (-12902).
+
+Ported from DenialOfGravity/ios-redfin 0925 and 0927 (MIT, Rory Axton) and
+the iOSPlus10 display-property notes.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -1877,7 +1877,37 @@
+ 
+ 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+ 	setProperty("external", false);
+-	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
++	/*
++	 * 0673: the display alignment properties are dictionaries on an iPhone.
++	 * VideoToolbox's FigGetAlignmentForIOSurfaceOutputToDisplayService takes
++	 * CFDictionaryGetValue(property, "PlaneBaseAlignmentLinear") and
++	 * "StrideLinearHorizontal"; QuartzCore reads both dictionaries and also
++	 * StrideLinearVertical. A number made mediaserverd die with an
++	 * unrecognized selector and VT fail before opening a session (-11819).
++	 * Same values as DenialOfGravity/ios-redfin 0925 and iOSPlus10.
++	 */
++	{
++		OSDictionary *align = OSDictionary::withCapacity(1);
++		OSNumber *linear = OSNumber::withNumber(64ULL, 32);
++		OSDictionary *stride = OSDictionary::withCapacity(2);
++		OSNumber *sh = OSNumber::withNumber(64ULL, 32);
++		OSNumber *sv = OSNumber::withNumber(1ULL, 32);
++
++		if (align != NULL && linear != NULL) {
++			align->setObject("PlaneBaseAlignmentLinear", linear);
++			setProperty("DisplayPipePlaneBaseAlignment", align);
++		}
++		if (stride != NULL && sh != NULL && sv != NULL) {
++			stride->setObject("StrideLinearHorizontal", sh);
++			stride->setObject("StrideLinearVertical", sv);
++			setProperty("DisplayPipeStrideRequirements", stride);
++		}
++		OSSafeReleaseNULL(linear);
++		OSSafeReleaseNULL(align);
++		OSSafeReleaseNULL(sh);
++		OSSafeReleaseNULL(sv);
++		OSSafeReleaseNULL(stride);
++	}
+ 	/*
+ 	 * The GL interposer asks this before it decides to glFinish a frame
+ 	 * (`display_waits()` in tools/gpu/eagl.c). With the fence on, the copy in
+diff --git a/iokit/Kernel/arm/MondrianSurface.cpp b/iokit/Kernel/arm/MondrianSurface.cpp
+--- a/iokit/Kernel/arm/MondrianSurface.cpp
++++ b/iokit/Kernel/arm/MondrianSurface.cpp
+@@ -840,6 +840,14 @@
+ 		put32(p, 0x04, pl->height);
+ 		put32(p, 0x08, pl->bytesPerRow);
+ 		put32(p, 0x0c, pl->offset);
++		/*
++		 * 0673: IOSurface.framework reads a plane's bytes per row at +0x10
++		 * (IOSurfaceGetBytesPerRowOfPlane: client + 0xe0 + 0x80 * plane).
++		 * Without it every bi-planar surface reported 0 bytes per row and
++		 * VideoToolbox refused its pixel transfers (-12902); ported from
++		 * DenialOfGravity/ios-redfin 0927.
++		 */
++		put32(p, 0x10, pl->bytesPerRow);
+ 		put32(p, 0x14, pl->size);
+ 		memcpy(p + 0x18, &pl->bytesPerElement, 2);
+ 		p[0x1a] = pl->elementWidth;
