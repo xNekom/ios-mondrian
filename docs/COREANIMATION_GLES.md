@@ -371,6 +371,12 @@ profile counters so `mondrian-gl: profile`/`submits` describe the new mode alone
 | 12 | dirty + sampled | mode 11 plus the mode 10 rule |
 | 13 | default since 2026-12-18 | mode 12 with the plain picture-read fetch flush off |
 
+The sampler-unit cache (`sampler_program_of`) is dropped on `glLinkProgram` and
+`glDeleteProgram` (a reused program id otherwise kept the old unit mask and
+skipped a needed texture-written flush), and `glClear` marks its framebuffer
+dirty so the `read_only_dirty_fb` modes (10/12/13) keep the picture-reading
+submit after a clear (fixed 2026-12-18).
+
 Every mode checks the sampled-texture hazard on **all** draws, a picture-reading draw included
 (the check used to return before it, so a vibrant layer over a freshly rendered texture sampled
 its old contents: the Calendar icon / media button glitches of 2026-12-17). The shim's own

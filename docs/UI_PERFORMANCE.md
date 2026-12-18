@@ -3941,6 +3941,19 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     zoom is still the 6-7 full-screen layer composite (42 ms/frame measured
     on 2026-12-09, 18 submits / 3.9 ms inside and 5.7 ms GL calls per frame
     in the mode-12 profile) and the snapshot/live-portal handoff stays open.
+    The user described those app-open/close glitches as black/flat-colour
+    flicker plus bands/tearing. Two bugs in the mode 11-13 rules were fixed in
+    `eagl.c`: `sampler_program_of()` cached a program's sampler locations and
+    units across `glLinkProgram`/`glDeleteProgram`, so a reused program name
+    checked the wrong texture units and could skip a written-texture flush;
+    and `glClear` did not mark its framebuffer dirty, so the picture-reading
+    submit could be skipped after a clear under `read_only_dirty_fb`. The
+    rebuilt GL dylib was pushed to `/private/var/vm` (glblob=0) and the phone
+    rebooted cleanly (0 `fence gate`, 0 backboardd aborts). A synthetic
+    Settings open (bt-openpane marker) plus swipe-up close on mode 12
+    measured backboardd's busiest frames at **20-24 submits/frame** (15-16
+    picture-read, 4-7 texture-written, 1 fetch), 3.3-3.5 ms inside submits
+    and 5.5-5.9 ms in GL calls; the user's visual check is pending.
 
     **Idle logging and hook overhead removed (measured 2026-12-18).** The
     living ring was filling at 2.1-3.4 KB/s while the screen was still, and
