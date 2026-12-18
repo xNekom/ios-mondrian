@@ -635,11 +635,24 @@ Transparency did not move these stalls (knob reverted). Hiding the live
 portal in mode 4 as soon as the snapshot is ready (same condition as modes
 1/2) took the held switcher open from 6-18 to 69-119 frames/s (10-25 ms
 gaps after one 93-300 ms transition spike) and the quick swipe-up to home
-to 96-118 frames/s, with the card picture and the return to home intact;
-what remains is that transition-start spike and the launch composite.
-0666 fixes the
+to 96-118 frames/s, with the card picture and the return to home intact.
+Instrumenting the spike (`SWLIVE timing`) puts the first walk at 34.4 ms,
+including 5.0 ms and 10.5 ms PNG loads for Settings and Photos; `eagl`'s
+longest fetch flush in the same transitions is 52 ms then 243-284 ms, so
+the spike is both. The walk now collects a page in one traversal and caches
+its fixed snapshot image view: later force walks read 0.2-1.0 ms (mode 3
+2.4 ms, mode 1 0.6 ms); the PNG loads remain. Sliding between cards in the
+settled switcher reads 55-57 frames/s (16-25 ms gaps, 12 submits a frame,
+2.0 ms inside, ~4.4 ms GL calls) at 43-51 C level 0: the remaining cost is
+outside eagl's submits. A `vblur=0` boot read 73-74 frames/s on rubber-band
+swipes with no card change, so a real card-change A/B of variable blur is
+still open. 0666 fixes the
 IOPMrootDomain idle sentinel but with `keepawake=0 autolock=30` the phone
-still did not lock in a short test.
+still did not lock in 70 s at 42.8 C level 0. The idle report's
+`_idleTimerPolicyAggregator` selector is absent because this SpringBoard's
+name is `idleTimerPolicyAggregator`; the binary also has
+`SBIdleTimerGlobalCoordinator` and `SBDashBoardIdleTimerProvider` to
+report next.
 
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open

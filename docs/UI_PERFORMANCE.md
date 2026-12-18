@@ -1227,11 +1227,17 @@ and they stay in the ring after the gesture).
   produced no `panel blank`/`panel off`, no `MONDRIAN LOCK` change and no idle
   lock. On the next boot the preference read `SBLockScreenAutoLockTime = 30`,
   so the preference is not the blocker; SpringBoard's iOS 16 idle timer never
-  proposes locking on this port and the `_idleTimerPolicyAggregator` selector
-  is absent from `SBLockScreenManager`. Next: find the idle-timer provider /
-  policy path in iOS 16 SpringBoard and drive the existing panel blank/wake
-  (DCS `0x28`/`0x10`) from it. The daily image was restored with
-  `mondriankeepawake=1` afterwards.
+  proposes locking on this port. A repeat boot with the same arguments stayed
+  70 s with no input at 42.8 C level 0 and again produced no `panel blank`/
+  `panel off` and no lock-screen transition. The reported selector is the
+  wrong one for this SpringBoard: the framework binary carries
+  `idleTimerPolicyAggregator` (no leading underscore) and the classes
+  `SBIdleTimerGlobalCoordinator` (`start`,
+  `idleTimerProvider:didProposeBehavior:forReason:`,
+  `resetIdleTimerForReason:`) and `SBDashBoardIdleTimerProvider`. Next:
+  report/hook that coordinator and its dashboard provider and drive the
+  existing panel blank/wake (DCS `0x28`/`0x10`) from it. The daily image was
+  restored with `mondriankeepawake=1` afterwards.
 
 - **An app launch that times out freezes the compositor.** Measured chain, all
   in the ring: SpringBoard's launch thread waits on an `os_unfair_lock` inside
@@ -4178,4 +4184,34 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     shows the Settings card over the blurred home screen and the Photos
     card beside it, and the return to home restores the portal (`mode 4 ->
     0`, `SWLIVE restored live portal view`) with 0 fence gate and 0
-    `CRASH backboardd`.
+    `CRASH backboardd`. The user's check after this deployment: the
+    swipe from home into the switcher is smoother, sliding between open
+    apps in the settled switcher still feels slow, and opening/closing apps
+    is better than before but still glitches.
+
+    **The transition spike instrumented, and the page walk cached (measured
+    2026-12-18 on the 0666 diagnostic image).** The bridge's `SWLIVE timing`
+    lines put the first switcher/minimize walk at 34.4 ms total (walk 34.0
+    ms), of which 5.0 ms is the Preferences PNG load and 10.5 ms the Photos
+    PNG load; the force walks that follow cost 2.0-3.9 ms each. In the same
+    transitions `eagl`'s longest fetch flush was 52 ms on the first and
+    243-284 ms on the next, so the 93-300 ms frame spike is partly the
+    main-thread walk and mostly the GPU submission at the switcher's first
+    frame; the horizontal card drag then runs at 55-57 frames/s with 16-25
+    ms gaps at 43-51 C level 0 (35 fps on the return swipe), 12 submits a
+    frame and 2.0 ms inside them, while the `eagl` profile reads ~4.4 ms
+    in GL calls and 1.1 ms outside them, present copy 2.6 ms and `gpuwait`
+    0.1 ms: the remaining carousel cost is outside `eagl`'s submits. The
+    walk now collects a page's live view, snapshot view, live root, shadow
+    and scene flag in one traversal instead of five, caches the fixed
+    `SBSwitcherSnapshotImageView` keyed by snapshot and CGImage (validated
+    by hidden state and `CGImage` identity, cleared on mode 0), and the
+    dump state uses the computed `ready` instead of re-testing pixels.
+    After the first walk, force walks take 266-1010 us (page work 197-317
+    us against 1.5-2.6 ms before), the presented mode-1 walk 600 us and the
+    drag mode-3 walk 2.4 ms; the first walk falls to 27.7 ms (the two PNG
+    loads are 11 ms of it), cards and portal restore stay correct and there
+    are 0 fence gate / 0 `CRASH backboardd`. A `vblur=0` diagnostic boot
+    made three carousel swipes read 73-74 fps, but the screenshots show the
+    swipes were rubber-band bounces (Settings was already centred), so the
+    variable-blur A/B on a real card change is still open.
