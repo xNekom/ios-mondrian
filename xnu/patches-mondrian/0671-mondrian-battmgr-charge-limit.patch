@@ -1,0 +1,165 @@
+xnu 0671: battctl limit through BATTMGR_CHG_CTRL_LIMIT_EN (opcode 0x48)
+
+Linux qcom_battmgr.c sends the charge limit as opcode 0x48 with the 24-byte
+body { enable, target_soc, delta_soc } after the pmic_glink header, not as a
+property SET. Extend the battctl mailbox with kind 3 ("battctl limit ENABLE
+TARGET DELTA") which builds that message on the ADSP PMIC service and treats
+an opcode 0x48 reply as success (payload result word when present, else 0),
+with the same 2 s timeout. GET/SET properties are unchanged.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -671,6 +671,7 @@
+ #define PMIC_NOTIF_OP		0x7u
+ #define PMIC_BAT_PROP_GET		0x30u
+ #define PMIC_BAT_PROP_SET		0x31u
++#define PMIC_BAT_CHG_LIMIT		0x48u
+ #define PMIC_USB_PROP_GET		0x32u
+ #define PMIC_USB_PROP_SET		0x33u
+ #define PMIC_PROP_BATT_STATUS		0u
+@@ -705,6 +706,7 @@
+ static volatile uint32_t adsp_pmic_ctl_kind;   /* 1 get, 2 set */
+ static volatile uint32_t adsp_pmic_ctl_prop;
+ static volatile uint32_t adsp_pmic_ctl_val;
++static volatile uint32_t adsp_pmic_ctl_extra;
+ static volatile uint32_t adsp_pmic_ctl_done;
+ static volatile uint32_t adsp_pmic_ctl_result;
+ static volatile uint32_t adsp_pmic_ctl_reply;
+@@ -859,6 +861,20 @@
+ 		adsp_log("pmic enable ok len=%u", length);
+ 		return;
+ 	}
++	if (opcode == PMIC_BAT_CHG_LIMIT && length >= 12u) {
++		uint32_t res = length >= 16u ? adsp_pmic_le32(data + 12) : 0u;
++
++		adsp_log("pmic chg limit reply len=%u res=%u", length, res);
++		if (adsp_pmic_ctl_inflight != 0) {
++			adsp_pmic_ctl_reply = res;
++			adsp_pmic_ctl_result = res;
++			adsp_pmic_ctl_done = 1;
++			adsp_pmic_ctl_inflight = 0;
++			adsp_pmic_awaiting = 0;
++			adsp_pmic_next_ms = adsp_now_ms() + 200;
++		}
++		return;
++	}
+ 	if ((opcode == PMIC_BAT_PROP_GET || opcode == PMIC_BAT_PROP_SET ||
+ 	    opcode == PMIC_USB_PROP_GET || opcode == PMIC_USB_PROP_SET) &&
+ 	    length >= 24u) {
+@@ -948,8 +964,8 @@
+ 			uint32_t prop = adsp_pmic_plan[adsp_pmic_step].prop;
+ 
+ 			if (adsp_pmic_ctl_inflight != 0) {
+-				adsp_log("pmic ctl prop=%u timeout",
+-				    adsp_pmic_ctl_prop);
++				adsp_log("pmic ctl %s timeout",
++				    adsp_pmic_ctl_inflight == 3 ? "limit" : "prop");
+ 				adsp_pmic_ctl_result = ~0u;
+ 				adsp_pmic_ctl_reply = 0;
+ 				adsp_pmic_ctl_done = 1;
+@@ -975,15 +991,24 @@
+ 		uint32_t kind = adsp_pmic_ctl_kind;
+ 		uint32_t prop = adsp_pmic_ctl_prop;
+ 		uint32_t val = adsp_pmic_ctl_val;
++		uint32_t extra = adsp_pmic_ctl_extra;
+ 
+ 		memset(msg, 0, 24);
+ 		adsp_pmic_put32(msg, PMIC_OWNER_BATTMGR);
+ 		adsp_pmic_put32(msg + 4, PMIC_REQ_RESP);
+-		adsp_pmic_put32(msg + 8,
+-		    kind == 2 ? PMIC_BAT_PROP_SET : PMIC_BAT_PROP_GET);
+-		adsp_pmic_put32(msg + 12, 0);
+-		adsp_pmic_put32(msg + 16, prop);
+-		adsp_pmic_put32(msg + 20, kind == 2 ? val : 0);
++		if (kind == 3) {
++			/* BATTMGR_CHG_CTRL_LIMIT_EN: enable, target_soc, delta_soc */
++			adsp_pmic_put32(msg + 8, PMIC_BAT_CHG_LIMIT);
++			adsp_pmic_put32(msg + 12, prop);
++			adsp_pmic_put32(msg + 16, val);
++			adsp_pmic_put32(msg + 20, extra);
++		} else {
++			adsp_pmic_put32(msg + 8, kind == 2 ?
++			    PMIC_BAT_PROP_SET : PMIC_BAT_PROP_GET);
++			adsp_pmic_put32(msg + 12, 0);
++			adsp_pmic_put32(msg + 16, prop);
++			adsp_pmic_put32(msg + 20, kind == 2 ? val : 0);
++		}
+ 		rc = qcom_glink_send(&adsp_glink, adsp_pmic_ch, msg, 24);
+ 		if (rc == QcomGlinkOk) {
+ 			adsp_pmic_awaiting = 1;
+@@ -1021,7 +1046,7 @@
+ 
+ int
+ mondrian_pmic_ctl(uint32_t kind, uint32_t prop, uint32_t val,
+-    uint32_t *reply)
++    uint32_t extra, uint32_t *reply)
+ {
+ 	int i;
+ 
+@@ -1029,9 +1054,10 @@
+ 	    !adsp_pmic_enabled) {
+ 		return -1;
+ 	}
+-	if (kind != 1 && kind != 2) {
++	if (kind != 1 && kind != 2 && kind != 3) {
+ 		return -1;
+ 	}
++	adsp_pmic_ctl_extra = extra;
+ 	adsp_pmic_ctl_done = 0;
+ 	adsp_pmic_ctl_result = ~0u;
+ 	adsp_pmic_ctl_reply = 0;
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2274,8 +2274,8 @@
+ ud_cmd_battctl(socket_t so, struct sockaddr_in *to, const char *line)
+ {
+ 	extern int mondrian_pmic_ctl(uint32_t kind, uint32_t prop,
+-	    uint32_t val, uint32_t *reply);
+-	uint32_t kind = 0, prop = 0, val = 0, reply = 0;
++	    uint32_t val, uint32_t extra, uint32_t *reply);
++	uint32_t kind = 0, prop = 0, val = 0, extra = 0, reply = 0;
+ 	const char *p = line + 7;
+ 	char out[128];
+ 	int rc, n;
+@@ -2286,22 +2286,33 @@
+ 	} else if (strncmp(p, " set ", 5) == 0) {
+ 		kind = 2;
+ 		p += 5;
++	} else if (strncmp(p, " limit ", 7) == 0) {
++		kind = 3;
++		p += 7;
+ 	} else {
+ 		n = snprintf(out, sizeof(out),
+-		    "usage: battctl get PROP | battctl set PROP VALUE\n");
++		    "usage: battctl get PROP | set PROP VALUE | limit ENABLE TARGET DELTA\n");
+ 		ud_cmd_send(so, to, out, (size_t)n);
+ 		return;
+ 	}
+ 	p = ud_cmd_num(p, &prop);
+-	if (p == NULL || (kind == 2 && (p = ud_cmd_num(p, &val)) == NULL)) {
++	if (p == NULL || ((kind == 2 || kind == 3) &&
++	    (p = ud_cmd_num(p, &val)) == NULL) ||
++	    (kind == 3 && (p = ud_cmd_num(p, &extra)) == NULL)) {
+ 		n = snprintf(out, sizeof(out), "battctl bad number\n");
+ 		ud_cmd_send(so, to, out, (size_t)n);
+ 		return;
+ 	}
+-	rc = mondrian_pmic_ctl(kind, prop, val, &reply);
+-	n = snprintf(out, sizeof(out),
+-	    "battctl %s prop=%u val=%u rc=%d reply=0x%x\n",
+-	    kind == 2 ? "set" : "get", prop, val, rc, reply);
++	rc = mondrian_pmic_ctl(kind, prop, val, extra, &reply);
++	if (kind == 3) {
++		n = snprintf(out, sizeof(out),
++		    "battctl limit enable=%u target=%u delta=%u rc=%d reply=0x%x\n",
++		    prop, val, extra, rc, reply);
++	} else {
++		n = snprintf(out, sizeof(out),
++		    "battctl %s prop=%u val=%u rc=%d reply=0x%x\n",
++		    kind == 2 ? "set" : "get", prop, val, rc, reply);
++	}
+ 	ud_cmd_send(so, to, out, (size_t)n);
+ 	printf("%s", out);
+ }
