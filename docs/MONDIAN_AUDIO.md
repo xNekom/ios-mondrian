@@ -33,10 +33,17 @@ and daily boots with VAD live. The hook's one-shot `MONDRIAN REAP: killed
 mediaserverd` (SIGKILL by SpringBoard) still appears once per boot and is not
 this crash. `tools/mondrian-vad-restore.c` accepts
 `/private/var/vm/mondrian-vad-park` to move the plug-in back for recovery.
-`AudioServicesPlaySystemSound(1104)` from `mondrian-audio-play sysonly` still
-completes with no `client: start io` or `PCM` line and no crash, so the
-system-sound renderer still needs the `AudioServicesPlaySystemSound`
-interpose described below.
+With the `__interpose` tuple inside `mondrian-ui-hook.m` (an `__interpose`
+dylib dlopen'd later did not rebind calls already bound at launch), the marker
+`/private/var/vm/mondrian-sound-hook.on`, and the bridge (`mondrian-audio-
+aggregate hold` with `/private/var/vm/mondrian-sound-bridge`), a
+`AudioServicesPlaySystemSound(1104)` call now logs `MONDRIAN SND: id 1104 ->
+click ok (0)`, writes `/private/var/tmp/mondrian-sound-req` (uid 501 cannot
+write `/private/var/vm`), and the bridge logs `MONDRIAN AGG: system sound 1104
+sent`, `MONDRIAN AGG: bridge ioproc 0 start 0`, `MONDRIAN ADSP: client: start
+io 2 at 48000 Hz (node 48000 Hz)`, `client: write 1024 frames` and `audio node:
+PCM 256 frames` with no `CRASH mediaserverd`. It remains off by default
+because the held aggregate costs ~53% of a core.
 
 **System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
 held, `'dOut'` and `'sOut'` on the system object both name it
@@ -116,17 +123,19 @@ samples, not silence. So the `peak 0` above is exactly the bypassed branch, and
 both routes (CPU soft TDM and DSP graph) receive the audio; what is left for
 either is a listener.
 
-**The interpose: entry patching fails, a dlopen'd tuple loads (measured
-2026-12-12).** Rewriting `AudioServicesPlaySystemSound`'s entry in place
-(`ldr x16, #8; br x16; .quad target`) answered `MONDRIAN SND: patch protect 2`
-— `KERN_PROTECTION_FAILURE`, because the framework lives in the dyld shared
-cache and the page will not become writable. The supported route is
-`mondrian-sound-hook.dylib` (`tools/build-mondrian-sound-hook.sh`), whose
-`__DATA,__interpose` tuple the hook dlopens in every process it enters; its
-dynamic_lookup binding makes the load succeed only where AudioToolbox is present
-(`MONDRIAN SND: interposer 0x…` in four processes, and it fails harmlessly in
-containermanagerd). The replacement writes the request file and logs to
-`/dev/console` because a daemon's stdout is not the ring.
+**The interpose lives in the UI hook image (measured 2026-12-18).** Rewriting
+`AudioServicesPlaySystemSound`'s entry in place (`ldr x16, #8; br x16; .quad
+target`) answered `MONDRIAN SND: patch protect 2` (`KERN_PROTECTION_FAILURE`),
+because the framework lives in the dyld shared cache and the page will not
+become writable. A separate dylib dlopen'd by the hook loaded (`MONDRIAN SND:
+interposer 0x…`) but did not rebind call sites already bound at launch; its
+`struct mondrian_interpose` initializer also had an extra brace and it wrote
+`/private/var/vm/mondrian-sound-req`, which uid 501 cannot create. Moving the
+`__DATA,__interpose` tuples into `tools/mondrian-ui-hook.m` (which already
+links AudioToolbox), fixing the initializer, logging to `/dev/console` and
+writing `/private/var/tmp/mondrian-sound-req` made a real
+`AudioServicesPlaySystemSound(1104)` call fire (`MONDRIAN SND: id 1104 ->
+click ok (0)`), and the rebuilt aggregate bridge played it to the node.
 
 **No trigger yet (measured 2026-12-12).** A volume key press produces no
 `MONDRIAN SND: id` line in any hooked process: the volume beep is not an
@@ -140,13 +149,13 @@ is not an `AudioServicesPlaySystemSound` call in the hooked processes, and
 `com.apple.preferences.sounds.plist` does not exist on this root to say whether
 the setting is even on.
 
-**The interposer is off by default.** The first session with it loaded ended in a
-SpringBoard crash loop (`CRASH SpringBoard sig 6`, 140 crashes, black screen);
-deleting the dylib and rebooting brought the UI back with zero SpringBoard
-crashes, and the cause was not isolated (the signature matches the pre-existing
-AegirPoster one). The hook now loads it only when
-`/private/var/vm/mondrian-sound-hook.on` exists, so a default boot never depends
-on it.
+**The interposer is off by default.** The first session with the separate
+dylib loaded ended in a SpringBoard crash loop (`CRASH SpringBoard sig 6`, 140
+crashes, black screen); deleting the dylib and rebooting brought the UI back,
+and the signature matched the pre-existing AegirPoster one. The marker
+`/private/var/vm/mondrian-sound-hook.on` still gates the request side and
+`/private/var/vm/mondrian-sound-bridge` gates the aggregate bridge, so a
+default boot never depends on it.
 
 **AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
 carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`
