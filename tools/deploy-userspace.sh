@@ -40,7 +40,7 @@ cd "$here/.."
 
 M2V_DYLIB=${M2V_DYLIB:-out/m2v/out/libmondrianmetal.dylib}
 TURNIP=${TURNIP:-out/mesa-turnip/stage/libvulkan_freedreno.dylib}
-HOOK=${HOOK:-out/mondrian-ui-hook.dylib}
+HOOK=${HOOK:-out/gpu/mondrian-ui-hook.dylib}
 GL=${GL:-out/gpu/mondrian-gl.dylib}
 INJECT=${INJECT:-out/gpu/mondrian-inject.dylib}
 SND_PLAYER=${SND_PLAYER:-out/mondrian-audio-aggregate}

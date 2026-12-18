@@ -12926,6 +12926,171 @@ mondrian_zoom_attach_install(void)
 }
 
 /*
+ * During the app-open zoom SpringBoard's SBMainSwitcherWindow is visible and
+ * its SBAppSwitcherPageView carries the app's live layer tree under the opaque
+ * zoom snapshot; CoreAnimation redraws that page every zoom frame while the
+ * snapshot covers it. Measured 2026-12-18 with glframes=1 on the diagnostic
+ * image: 212 draws into the display surface per zoom frame (median) and 29-32
+ * fps; hiding the visible page drops it to 82-87 draws and 46 fps (same boot,
+ * warm launches). Hide the visible page views when the placeholder attaches
+ * and restore them after the ~0.6 s zoom (900 ms), when the app is full
+ * screen. /private/var/vm/mondrian-zoom-show-page restores the old path.
+ */
+static id mondrian_zoom_pages[8];
+static unsigned mondrian_zoom_page_count;
+static unsigned mondrian_zoom_gen;
+
+static void
+mondrian_zoom_page_walk(id view, unsigned depth, unsigned *known,
+    unsigned *added)
+{
+	NSArray *kids;
+	unsigned n, i;
+	const char *cn;
+
+	if (view == nil || depth > 16) {
+		return;
+	}
+	cn = object_getClassName(view);
+	if (cn != NULL && strstr(cn, "SBAppSwitcherPageView") != NULL) {
+		unsigned k;
+
+		for (k = 0; k < mondrian_zoom_page_count; k++) {
+			if (mondrian_zoom_pages[k] == view) {
+				(*known)++;
+				return;
+			}
+		}
+		if (mondrian_zoom_page_count <
+		    sizeof(mondrian_zoom_pages) / sizeof(mondrian_zoom_pages[0]) &&
+		    [view respondsToSelector:sel_registerName("setHidden:")]) {
+			[view retain];
+			mondrian_zoom_pages[mondrian_zoom_page_count++] = view;
+			((void (*)(id, SEL, BOOL))objc_msgSend)(view,
+			    sel_registerName("setHidden:"), YES);
+			(*added)++;
+		}
+		return;
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[kids count] : 0;
+	for (i = 0; i < n; i++) {
+		mondrian_zoom_page_walk([kids objectAtIndex:i], depth + 1,
+		    known, added);
+	}
+}
+
+static void
+mondrian_zoom_page_restore(void)
+{
+	unsigned i;
+
+	for (i = 0; i < mondrian_zoom_page_count; i++) {
+		id view = mondrian_zoom_pages[i];
+
+		if (view == nil) {
+			continue;
+		}
+		if ([view respondsToSelector:sel_registerName("setHidden:")]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(view,
+			    sel_registerName("setHidden:"), NO);
+		}
+		[view release];
+		mondrian_zoom_pages[i] = nil;
+	}
+	if (mondrian_zoom_page_count != 0) {
+		say("MONDRIAN LAUNCH: restored switcher page after zoom\n");
+	}
+	mondrian_zoom_page_count = 0;
+}
+
+static void
+mondrian_zoom_page_scan(unsigned gen)
+{
+	Class app_cls = objc_getClass("UIApplication");
+	id app;
+	id wins;
+	unsigned n, i;
+	unsigned known = 0, added = 0;
+
+	if (gen != 0 && gen != mondrian_zoom_gen) {
+		return;
+	}
+	if (mondrian_file_on("/private/var/vm/mondrian-zoom-show-page")) {
+		return;
+	}
+	if (app_cls == Nil) {
+		return;
+	}
+	app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls,
+	    sel_registerName("sharedApplication"));
+	if (app == nil || ![app respondsToSelector:sel_registerName("windows")]) {
+		return;
+	}
+	wins = ((id (*)(id, SEL))objc_msgSend)(app,
+	    sel_registerName("windows"));
+	if (wins == nil || ![wins respondsToSelector:sel_registerName("count")]) {
+		return;
+	}
+	n = (unsigned)[(NSArray *)wins count];
+	for (i = 0; i < n; i++) {
+		id w = [(NSArray *)wins objectAtIndex:i];
+		const char *cn = object_getClassName(w);
+
+		if (cn == NULL || strstr(cn, "Switcher") == NULL) {
+			continue;
+		}
+		mondrian_zoom_page_walk(w, 0, &known, &added);
+	}
+	if (added != 0) {
+		char line[128];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN LAUNCH: hid switcher page for zoom (%u)\n",
+		    mondrian_zoom_page_count);
+		say(line);
+	}
+}
+
+static void
+mondrian_zoom_hide_page(void)
+{
+	static const int delays[] = { 80, 160, 240, 320, 420, 520, 650, 780 };
+	unsigned k, gen;
+
+	if (mondrian_file_on("/private/var/vm/mondrian-zoom-show-page")) {
+		return;
+	}
+	mondrian_zoom_page_restore();
+	gen = ++mondrian_zoom_gen;
+	/*
+	 * The page already exists on a warm launch and is created in the middle
+	 * of a cold one, so scan again through the zoom window; the restore
+	 * timer (900 ms) is the only one that touches the views.
+	 */
+	mondrian_zoom_page_scan(gen);
+	for (k = 0; k < sizeof(delays) / sizeof(delays[0]); k++) {
+		int delay_ms = delays[k];
+
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+		    (int64_t)delay_ms * NSEC_PER_MSEC),
+		    dispatch_get_main_queue(), ^{
+			mondrian_zoom_page_scan(gen);
+		});
+	}
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+	    (int64_t)900 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		if (gen == mondrian_zoom_gen) {
+			mondrian_zoom_page_restore();
+		}
+	});
+}
+
+/*
  * Diagnostic: slow every SpringBoard window's Core Animation clock so the
  * launch zoom can be sampled by the (slow) panel row reader. Armed by
  * /private/var/vm/mondrian-slowanim.
@@ -13514,6 +13679,7 @@ sup_done:
 						    blank ?
 						    "MONDRIAN LAUNCH: hid blank zoom snapshot\n" :
 						    "MONDRIAN LAUNCH: hid zoom placeholder snapshot\n");
+						mondrian_zoom_hide_page();
 						for (k = 0; k <
 						    sizeof(delays) / sizeof(delays[0]);
 						    k++) {
