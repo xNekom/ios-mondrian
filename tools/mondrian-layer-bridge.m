@@ -2467,15 +2467,13 @@ bridge_snapshot_reveal(id view, int depth)
 		((void (*)(id, SEL, BOOL))objc_msgSend)(view,
 		    sel_registerName("setHidden:"), NO);
 	}
-	if ([view respondsToSelector:sel_registerName("alpha")]) {
-		CGFloat al = ((CGFloat (*)(id, SEL))objc_msgSend)(view,
-		    sel_registerName("alpha"));
-
-		if (al < 0.99) {
-			((void (*)(id, SEL, CGFloat))objc_msgSend)(view,
-			    sel_registerName("setAlpha:"), (CGFloat)1.0);
-		}
-	}
+	/*
+	 * Do not force alpha to 1 on every descendant: the snapshot subtree
+	 * carries intentionally transparent layers (the SBCrossfadeView's
+	 * second snapshot image, the SBWallpaperEffectView with its blank
+	 * PBUIFakeBlurView). Raising them exposed blank/stale layers over the
+	 * card (black/flat flicker and bands during the switcher animation).
+	 */
 	if (![view respondsToSelector:sel_registerName("subviews")]) {
 		return;
 	}
@@ -2497,43 +2495,13 @@ bridge_snapshot_reveal(id view, int depth)
  * switcher gets through the snapshot cache, just applied to the visible view.
  */
 static bool
-bridge_fix_snapshot_image(id page, id snap)
+bridge_snapshot_set_image(id iv, const char *bid, CGImageRef src)
 {
-	static int said;
-	id iv = bridge_find_view(snap, "SBSwitcherSnapshotImageView", 0);
-	char bid[96];
-	CGImageRef src;
 	Class ui;
 	id img;
 
-	if (iv == nil) {
-		iv = bridge_find_view(snap, "UIImageView", 0);
-	}
-	if (iv == nil || ![iv respondsToSelector:
+	if (iv == nil || src == NULL || ![iv respondsToSelector:
 	    sel_registerName("setImage:")]) {
-		if (!said && bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
-			said = 1;
-			bridge_chain_line("SWFIX no image view");
-		}
-		return false;
-	}
-	bridge_card_bid(page, bid, sizeof(bid));
-	if (bid[0] == '\0') {
-		bridge_card_bid(snap, bid, sizeof(bid));
-	}
-	if (bid[0] == '\0') {
-		bridge_card_bid(iv, bid, sizeof(bid));
-	}
-	src = bridge_app_image_for(bid);
-	if (!said && bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
-		char dl[220];
-
-		said = 1;
-		snprintf(dl, sizeof(dl), "SWFIX iv=%s bid='%s' src=%p",
-		    object_getClassName(iv), bid, (void *)src);
-		bridge_chain_line(dl);
-	}
-	if (src == NULL) {
 		return false;
 	}
 	if ([iv respondsToSelector:sel_registerName("image")]) {
@@ -2545,13 +2513,34 @@ bridge_fix_snapshot_image(id page, id snap)
 			CGImageRef cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(
 			    cur, sel_registerName("CGImage"));
 
-			if (cg != NULL &&
-			    CGImageGetWidth(cg) == CGImageGetWidth(src) &&
-			    CGImageGetHeight(cg) == CGImageGetHeight(src) &&
-			    !bridge_image_is_blank(cg)) {
+			if (bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+				char dl[200];
+
+				snprintf(dl, sizeof(dl),
+				    "SWSET iv=%s bid=%s cg=%p src=%p%s",
+				    object_getClassName(iv), bid, (void *)cg,
+				    (void *)src, cg == src ? " same" : "");
+				bridge_chain_line(dl);
+			}
+			/* Only the PNG the bridge installed counts as ready;
+			 * a same-size non-blank server snapshot was the black
+			 * card. */
+			if (cg == src) {
 				return true;
 			}
+		} else if (bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+			char dl[200];
+
+			snprintf(dl, sizeof(dl), "SWSET iv=%s bid=%s cur=nil/no-cg src=%p",
+			    object_getClassName(iv), bid, (void *)src);
+			bridge_chain_line(dl);
 		}
+	} else if (bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+		char dl[200];
+
+		snprintf(dl, sizeof(dl), "SWSET iv=%s bid=%s no-image-selector",
+		    object_getClassName(iv), bid);
+		bridge_chain_line(dl);
 	}
 	ui = objc_getClass("UIImage");
 	if (ui == Nil) {
@@ -2579,6 +2568,85 @@ bridge_fix_snapshot_image(id page, id snap)
 		bridge_chain_line(line);
 	}
 	return true;
+}
+
+static void
+bridge_snapshot_fix_walk(id view, const char *bid, CGImageRef src, int depth,
+    int *found, bool *ready)
+{
+	NSArray *kids;
+	unsigned n, i;
+	const char *cn;
+
+	if (view == nil || depth > 12) {
+		return;
+	}
+	cn = object_getClassName(view);
+	if (cn != NULL && strstr(cn, "SBSwitcherSnapshotImageView") != NULL) {
+		(*found)++;
+		if (bridge_snapshot_set_image(view, bid, src)) {
+			*ready = true;
+		}
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n; i++) {
+		bridge_snapshot_fix_walk([(NSArray *)kids objectAtIndex:i],
+		    bid, src, depth + 1, found, ready);
+	}
+}
+
+static bool
+bridge_fix_snapshot_image(id page, id snap)
+{
+	static int said;
+	char bid[96];
+	CGImageRef src;
+	int found = 0;
+	bool ready = false;
+
+	bridge_card_bid(page, bid, sizeof(bid));
+	if (bid[0] == '\0') {
+		bridge_card_bid(snap, bid, sizeof(bid));
+	}
+	src = bridge_app_image_for(bid);
+	if (!said && bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+		char dl[220];
+
+		said = 1;
+		snprintf(dl, sizeof(dl), "SWFIX snap=%s bid='%s' src=%p",
+		    snap != nil ? object_getClassName(snap) : "(nil)",
+		    bid, (void *)src);
+		bridge_chain_line(dl);
+	}
+	if (src == NULL) {
+		return false;
+	}
+	/* Apply the app PNG to every snapshot image view in the subtree: the
+	 * visible one can be the second SBSwitcherSnapshotImageView inside
+	 * SBCrossfadeView, not the hidden first one bridge_find_view found. */
+	bridge_snapshot_fix_walk(snap, bid, src, 0, &found, &ready);
+	if (found == 0) {
+		id iv = bridge_find_view(snap, "UIImageView", 0);
+
+		if (iv != nil && bridge_snapshot_set_image(iv, bid, src)) {
+			ready = true;
+		}
+	}
+	if (bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+		char dl[220];
+
+		(void)said;
+		snprintf(dl, sizeof(dl),
+		    "SWFIX done bid='%s' found=%d ready=%d", bid, found,
+		    (int)ready);
+		bridge_chain_line(dl);
+	}
+	return ready;
 }
 
 static void
@@ -2652,6 +2720,33 @@ bridge_tree_dump(id view, int depth, int *budget)
 					    object_getClassName(contents));
 				}
 			}
+			if ([layer respondsToSelector:
+			    sel_registerName("shadowOpacity")]) {
+				float so = ((float (*)(id, SEL))objc_msgSend)(layer,
+				    sel_registerName("shadowOpacity"));
+				CGFloat sr = [layer respondsToSelector:
+				    sel_registerName("shadowRadius")] ?
+				    ((CGFloat (*)(id, SEL))objc_msgSend)(layer,
+				    sel_registerName("shadowRadius")) : 0;
+
+				if (so > 0.001f || sr > 0.001) {
+					snprintf(extra + strlen(extra),
+					    sizeof(extra) - strlen(extra),
+					    " shadow %.3f/r%.1f", (double)so,
+					    (double)sr);
+				}
+			}
+			if ([layer respondsToSelector:
+			    sel_registerName("cornerRadius")]) {
+				CGFloat cr = ((CGFloat (*)(id, SEL))objc_msgSend)(
+				    layer, sel_registerName("cornerRadius"));
+
+				if (cr > 0.001) {
+					snprintf(extra + strlen(extra),
+					    sizeof(extra) - strlen(extra),
+					    " corner %.1f", (double)cr);
+				}
+			}
 		}
 	}
 	cn = object_getClassName(view);
@@ -2705,12 +2800,54 @@ bridge_switcher_walk(id view, int depth, int mode)
 		    "SBHitTestExtendedView", 0);
 		bool ready = false;
 
-		/* Mode 1 is the settled switcher; mode 2 is an active gesture
-		 * transaction (interactive close/drag), where the comment above
-		 * says to leave the portal alone. Treating mode 2 as presented
-		 * hid the live view and swapped snapshots mid-gesture, which is
-		 * the flicker/bands seen while opening and closing apps. */
-		if (mode == 1 && live != nil && snap != nil) {
+		/*
+		 * The card's shadow view (SBAppSwitcherPageShadowView -> SBFView)
+		 * draws with the CA shadow/filter path, which on this GLES port
+		 * leaves horizontal and vertical striped bands around the rounded
+		 * card edges (measured 2026-12-18: a settled switcher capture
+		 * showed green/grey lines in the card's top strip and along its
+		 * right edge; hiding this view removed every one of them, see
+		 * out/noshadow2.png against out/static-a.png). The shadow is
+		 * cosmetic; the banded card is not. /private/var/vm/
+		 * mondrian-card-shadow puts it back for an A/B.
+		 */
+		{
+			id shadow = bridge_find_view(view,
+			    "SBAppSwitcherPageShadowView", 0);
+
+			if (shadow != nil && !((BOOL (*)(id, SEL))objc_msgSend)(
+			    shadow, sel_registerName("isHidden")) &&
+			    !bridge_file_on(
+			    "/private/var/vm/mondrian-card-shadow")) {
+				static bool shadow_said;
+
+				((void (*)(id, SEL, BOOL))objc_msgSend)(shadow,
+				    sel_registerName("setHidden:"), YES);
+				if (!shadow_said) {
+					shadow_said = true;
+					bridge_chain_line(
+					    "SWLIVE hid card shadow view");
+				}
+			}
+		}
+
+		/* Mode 1 is the settled switcher; mode 2 is the active close
+		 * gesture that opened the switcher (swipe up from an app); mode
+		 * 3 is a gesture transaction while the switcher was already
+		 * settled (card drag or app-open zoom), which must leave the
+		 * page alone; mode 4 is the pre-presentation swipe: the
+		 * switcher window (and its card) is already on screen while
+		 * isAnySwitcherVisible is still false. Mode 4 only reveals the
+		 * snapshot subtree (alpha 1, image = app PNG); it does not hide
+		 * the live portal, because that portal is the app's own card
+		 * until the switcher presents. Measured 2026-12-18: on a fresh
+		 * SpringBoard the snapshot view starts at alpha 0 and holding
+		 * the swipe showed the black live portal with
+		 * `SWLIVE page mode=2 liveHid=0 snapA=0.00 ready=1` until the
+		 * walk ran after presentation; revealing it before
+		 * presentation makes the snapshot (child above the portal)
+		 * cover the black portal for the whole gesture. */
+		if ((mode == 1 || mode == 2 || mode == 4) && snap != nil) {
 			if (bridge_fix_snapshot_image(view, snap)) {
 				ready = true;
 			} else if (bridge_snapshot_ready(snap)) {
@@ -2718,13 +2855,35 @@ bridge_switcher_walk(id view, int depth, int mode)
 			}
 		}
 
+		if (bridge_file_on("/private/var/vm/mondrian-swlive-dump") &&
+		    live != nil && snap != nil && liveRoot != nil) {
+			static int last_state = -1;
+			BOOL lh = ((BOOL (*)(id, SEL))objc_msgSend)(liveRoot,
+			    sel_registerName("isHidden"));
+			CGFloat sa = ((CGFloat (*)(id, SEL))objc_msgSend)(snap,
+			    sel_registerName("alpha"));
+			bool pic = bridge_snapshot_ready(snap);
+			int state = (mode << 9) | ((int)pic << 8) |
+			    ((int)lh << 4) | ((int)(sa * 10.0f) & 0xf);
+
+			if (state != last_state) {
+				char sl[220];
+
+				last_state = state;
+				snprintf(sl, sizeof(sl),
+				    "SWLIVE page mode=%d liveHid=%d snapA=%.2f "
+				    "ready=%d", mode, (int)lh, (double)sa,
+				    (int)pic);
+				bridge_chain_line(sl);
+			}
+		}
 		if (live != nil && snap != nil && liveRoot != nil &&
 		    bridge_find_view(liveRoot,
 		    "SBDeviceApplicationSceneView", 0) != nil) {
 			BOOL hidden = ((BOOL (*)(id, SEL))objc_msgSend)(
 			    liveRoot, sel_registerName("isHidden"));
 
-			if (mode == 1 && !hidden && ready) {
+			if ((mode == 1 || mode == 2) && !hidden && ready) {
 				((void (*)(id, SEL, BOOL))objc_msgSend)(
 				    liveRoot, sel_registerName("setHidden:"),
 				    YES);
@@ -2741,7 +2900,8 @@ bridge_switcher_walk(id view, int depth, int mode)
 				    "SWLIVE restored live portal view");
 			}
 		}
-		if (mode == 1 && live != nil && snap != nil && ready) {
+		if ((mode == 1 || mode == 2 || mode == 4) && snap != nil &&
+		    ready) {
 			id node = snap;
 			int steps = 0;
 
@@ -2820,61 +2980,6 @@ bridge_switcher_live_fix(void)
 	}
 	presented = ((BOOL (*)(id, SEL))objc_msgSend)(coordinator,
 	    sel_registerName("isAnySwitcherVisible")) ? 1 : 0;
-	/* During the interactive swipe up from an open app the switcher is
-	 * already visible but the foreground card is the live app view: its
-	 * snapshot is not in the render tree yet. Leave the portal alone while
-	 * a gesture transaction is active; only hand off on the settled
-	 * switcher (mode 1). Not presented restores the live view (mode 0). */
-	mode = presented ? 1 : 0;
-	if (presented && [coordinator respondsToSelector:
-	    sel_registerName("activeGestureTransaction")]) {
-		id tx = ((id (*)(id, SEL))objc_msgSend)(coordinator,
-		    sel_registerName("activeGestureTransaction"));
-
-		if (tx != nil) {
-			mode = 2;
-		}
-	}
-	/*
-	 * Walking every window's tree twice a second while the switcher is
-	 * open is more main-thread work than the handoff needs: run on the
-	 * visibility transition, for the first few frames while pages are
-	 * built, then sparsely; when the switcher is closed and nothing was
-	 * hidden there is nothing to restore, so skip the walk entirely.
-	 */
-	if (!presented) {
-		int was = last_presented;
-
-		if (was == 0) {
-			return;
-		}
-		last_presented = 0;
-		open_ticks = 0;
-		if (was == 1) {
-			bridge_chain_line("SWLIVE presented 0");
-		}
-		if (was == -1) {
-			return;
-		}
-	} else {
-		if (last_presented != 1) {
-			last_presented = 1;
-			open_ticks = 0;
-			bridge_chain_line("SWLIVE presented 1");
-		}
-		open_ticks++;
-		/*
-		 * The first six ticks (three seconds) catch pages that are
-		 * still being built as the switcher opens and starts to
-		 * drag; after that the tree walk is far too heavy to run
-		 * during the drag, so only check every four seconds. A
-		 * shorter grace left newly-entered pages on their black
-		 * live portal view for seconds during a drag.
-		 */
-		if (open_ticks > 6 && (open_ticks % 8) != 0) {
-			return;
-		}
-	}
 	app_cls = objc_getClass("UIApplication");
 	if (app_cls == Nil) {
 		return;
@@ -2886,6 +2991,133 @@ bridge_switcher_live_fix(void)
 	}
 	wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
 	n = wins != nil ? (unsigned)[(NSArray *)wins count] : 0;
+	{
+		bool any_win_visible = false;
+		CGFloat win_alpha = 0;
+
+		for (i = 0; i < n; i++) {
+			id w = [(NSArray *)wins objectAtIndex:i];
+			const char *cn = object_getClassName(w);
+			CGFloat wa;
+
+			if (cn == NULL || strstr(cn, "Switcher") == NULL) {
+				continue;
+			}
+			if (((BOOL (*)(id, SEL))objc_msgSend)(w,
+			    sel_registerName("isHidden"))) {
+				continue;
+			}
+			wa = ((CGFloat (*)(id, SEL))objc_msgSend)(w,
+			    sel_registerName("alpha"));
+			if (wa > win_alpha) {
+				win_alpha = wa;
+			}
+			/* A non-hidden window behind a running app still exists
+			 * with alpha 0: only an on-screen card counts as the
+			 * pre-presentation swipe. */
+			if (wa > 0.01) {
+				any_win_visible = true;
+			}
+		}
+		(void)win_alpha;
+		/* During the interactive swipe up from an open app the switcher
+		 * window and its card are already on screen while the
+		 * coordinator still reports not presented (mode 4). Reveal the
+		 * snapshot there so the card never shows the black live portal;
+		 * only the presented switcher hides that portal (modes 1/2),
+		 * and leaving the switcher restores it (mode 0). */
+		static int last_mode = -1;
+		static bool gesture_closing;
+
+		mode = presented ? 1 : 0;
+		if (!presented) {
+			gesture_closing = false;
+			if (last_presented == 0 && any_win_visible) {
+				mode = 4;
+			}
+		} else if ([coordinator respondsToSelector:
+		    sel_registerName("activeGestureTransaction")]) {
+			id tx = ((id (*)(id, SEL))objc_msgSend)(coordinator,
+			    sel_registerName("activeGestureTransaction"));
+
+			if (tx != nil) {
+				/* A gesture that began before the switcher was
+				 * visible is the swipe up from an open app
+				 * (interactive close): swap to the snapshot
+				 * during it. A gesture started while the
+				 * switcher was already settled is a card drag or
+				 * app-open zoom: leave its live view alone. */
+				if (last_mode == 0 || last_mode == -1) {
+					gesture_closing = true;
+				} else if (last_mode == 1) {
+					gesture_closing = false;
+				}
+				mode = gesture_closing ? 2 : 3;
+			} else {
+				gesture_closing = false;
+			}
+		} else {
+			gesture_closing = false;
+		}
+		if (mode != last_mode) {
+			struct timeval tv;
+			char ml[160];
+
+			gettimeofday(&tv, NULL);
+			snprintf(ml, sizeof(ml),
+			    "SWLIVE mode %d -> %d t=%lld.%03lld winA=%.2f",
+			    last_mode, mode,
+			    (long long)tv.tv_sec,
+			    (long long)tv.tv_usec / 1000,
+			    (double)win_alpha);
+			last_mode = mode;
+			if (bridge_file_on(
+			    "/private/var/vm/mondrian-swlive-dump")) {
+				bridge_chain_line(ml);
+			}
+		}
+		/*
+		 * Walking every window's tree twice a second is more
+		 * main-thread work than the handoff needs: run on the
+		 * visibility transition, for the first few frames while pages
+		 * are built, then sparsely; when the switcher is closed and no
+		 * switcher window is visible there is nothing to do.
+		 */
+		if (!presented) {
+			int was = last_presented;
+
+			if (was != 0) {
+				last_presented = 0;
+				open_ticks = 0;
+				if (was == 1) {
+					bridge_chain_line("SWLIVE presented 0");
+				}
+				if (was == -1) {
+					return;
+				}
+			} else if (!any_win_visible) {
+				return;
+			}
+		} else {
+			if (last_presented != 1) {
+				last_presented = 1;
+				open_ticks = 0;
+				bridge_chain_line("SWLIVE presented 1");
+			}
+			open_ticks++;
+			/*
+			 * The first six ticks (three seconds) catch pages that are
+			 * still being built as the switcher opens and starts to
+			 * drag; after that the tree walk is far too heavy to run
+			 * during the drag, so only check every four seconds. A
+			 * shorter grace left newly-entered pages on their black
+			 * live portal view for seconds during a drag.
+			 */
+			if (open_ticks > 6 && (open_ticks % 8) != 0) {
+				return;
+			}
+		}
+	}
 	for (i = 0; i < n; i++) {
 		id w = [(NSArray *)wins objectAtIndex:i];
 		const char *cn = object_getClassName(w);
