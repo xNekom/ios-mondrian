@@ -1,0 +1,51 @@
+xnu 0663: free every GPU buffer on close and raise the per-client limit
+
+Backboardd crashed during repeated Control Center open/close swipes with
+gem_new 0x8000 refused (buffer count) at bufs 8192, then a SIGSEGV inside
+libOSMesa's glFlush (measured 2026-12-18). Two causes: the per-client table
+of 8192 buffers was reached by a boot's GPU working set with 64 KiB
+freedreno heap blocks (MONDRIAN MEM read 6853 live buffers / 537 MiB just
+before the refusal), and freeAll() advanced an index while bufferFree()
+swap-removed entries and decremented fBufferCount, so a closing client freed
+only about half its buffers and leaked the rest in IOVA mappings and the
+global buffer count (after the respring, mem still reported 10083 buffers /
+662 MiB). Raise kMondrianBuffers to 32768 (hash table 131072 slots, 1.25
+MiB per GL client) and free slot 0 until the array is empty.
+
+diff --git a/iokit/Kernel/arm/MondrianGPU.cpp b/iokit/Kernel/arm/MondrianGPU.cpp
+--- a/iokit/Kernel/arm/MondrianGPU.cpp
++++ b/iokit/Kernel/arm/MondrianGPU.cpp
+@@ -143,8 +143,8 @@
+ #define MSM_SUBMIT_BO_CPU_WRITE	0x10000000
+ 
+ #define kMondrianBufferMax	(256u << 20)
+-#define kMondrianBuffers	8192
+-#define kMondrianHashSlots	32768
++#define kMondrianBuffers	32768
++#define kMondrianHashSlots	131072
+ /*
+  * One BO per buffer the frame touches: a lock-screen frame submits 95 of them
+  * (measured: `bos[94]` in Mesa's dump), and the old 64 refused the whole
+@@ -608,12 +608,17 @@
+ void
+ MondrianGPUUserClient::freeAll(void)
+ {
+-	uint32_t i;
+-
+-	for (i = 0; i < fBufferCount; i++) {
+-		bufferFree(fBuffers[i]);
++	/*
++	 * bufferFree() swap-removes the buffer from fBuffers and decrements
++	 * fBufferCount, so advancing an index skipped half the array: the
++	 * swapped-in tail entry was never freed and its IOVA, wired pages and
++	 * global buffer count leaked when a client closed (measured 2026-12-18
++	 * after a backboardd respring: 10085 buffers / 662 MiB stayed live).
++	 * Always free slot 0; the swap puts the next buffer there.
++	 */
++	while (fBufferCount > 0) {
++		bufferFree(fBuffers[0]);
+ 	}
+-	fBufferCount = 0;
+ 	fScratch = NULL;
+ }
+ 
