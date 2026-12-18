@@ -1,0 +1,40 @@
+xnu 0660: sleep the Wi-Fi bundle worker 4 ms when idle
+
+The ath11k bundle worker polled all its simulated IRQ lines and slept 1 ms
+when no traffic moved, about 850 wakes a second on one core while the phone
+sat idle. Sleep 4 ms instead (latency for the first packet after idle rises by
+at most 3 ms; nw_wifi_step() returns busy while frames move, so the loop spins
+without sleeping during traffic) and print bundle_status every 2000 loops
+instead of 500. The 1 ms polled IRQ route stays until the PARF MSI route to
+GIC SPI 140 replaces it.
+
+diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
+--- a/bsd/dev/mondrian_wifi_bundle.c
++++ b/bsd/dev/mondrian_wifi_bundle.c
+@@ -3627,7 +3627,7 @@
+ 					}
+ 				}
+ 			}
+-			if (n % 500 == 0) {
++			if (n % 2000 == 0) {
+ 				bundle_status(n);
+ 				if (scan_started) {
+ 					int count = nw_wifi_bss_count();
+@@ -3662,7 +3662,16 @@
+ 				}
+ 			}
+ 			if (!busy) {
+-				bundle_sleep_ms(1);
++				/*
++				 * Polled IRQ delivery wakes every registered line once per
++				 * loop; the thread used to sleep 1 ms, about 850 wakeups a
++				 * second while idle. Four milliseconds cuts that by 4x with
++				 * at most 4 ms of extra latency for the first packet after
++				 * idle; while traffic moves nw_wifi_step() returns busy and
++				 * the loop spins without sleeping, so throughput is not
++				 * throttled by this delay.
++				 */
++				bundle_sleep_ms(4);
+ 			}
+ 		}
+ 	}
