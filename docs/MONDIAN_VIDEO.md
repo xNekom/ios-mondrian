@@ -402,8 +402,23 @@ four `server: session closed`, `pas auth_and_reset` only once, zero
 `CRASH`/0 fence gate and 49.0 C level 0 after activity. `avplay` through
 `venusd` still decodes the whole 720p clip on a reused powered Venus.
 
-Safari's VideoToolbox plugin still sends `EOS` after 1-2 AUs per session, so
-the page only shows the first frame(s) from hardware; full hardware playback
-inside Safari/AVPlayer and the 1080p layout remain open. The daily image keeps
-using the software decoder (verified above), and `venusd` is not started
-there.
+Safari's 1-2 AU `EOS` is a preview/poster decoder session, not the playback
+session: VideoToolbox calls `FinishDelayedFrames` after the first frames and
+the plugin sends `VD_EOS` for that session by design. On the `20:59:27`
+diagnostic boot, muted autoplay did not start on its own; tapping the video's
+play control started playback. Ring `out/ring-video-final.txt` then shows
+four closed sessions in one boot and no reset: session 0 frames 1 / `EOS at 1
+AUs` (`loop end rc=0 frames=1`), session 1 `reusing powered Venus` frames 60
+/ `EOS at 60 AUs` (`loop end rc=0 frames=60 acked=1 errors=0`), session 2
+frames 1, session 3 `reusing powered Venus` frames 60 (`loop end rc=0
+frames=60 acked=1 errors=0`). There are 3 `reusing powered Venus`, 0 SMR
+mismatch, 1 `pas auth_and_reset` (initial bring-up only), 0 `pas shutdown`,
+0 `CRASH`, 0 fence gate and 41.2 C level 0 after playback. Screenshots
+`out/video-play-after2.png` at `00:00:00.000` and `out/video-now.png` at
+`00:00:01.967` show the frame advancing. Full 720p HEVC hardware playback
+inside Safari is therefore working with `0679`.
+
+Still open: the 1080p layout (a 1080p raw slot is 3,133,440 bytes against the
+current 1.5 MiB slot), a video with audio, and autoplay without a tap. The
+daily image keeps the software decoder path (verified above) and does not
+start `venusd`.
