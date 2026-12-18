@@ -342,6 +342,12 @@ and `EOS at 60 AUs`/`DRAIN ack`, and `vtvenus.log` shows `first CreateInstance
 ... venusd connected`, `hvc1 1280x720`, `venusd session 1 open ... in 0 ms`
 and `frame 0 copied from the socket (venusd had no credit)`. The log file must
 not be precreated by `wfile` (root-owned 0755): mediaserverd creates it itself
-in `/private/var/tmp` with mode 0644 and appends to it. The remaining latency
-is the ~5.8 s first-session setup in the kernel; mapping/zeroing the Venus
-windows at worker start instead of inside the session is the next lever.
+in `/private/var/tmp` with mode 0644 and appends to it. `0674` moves
+`venus_map_windows()` (mapping, zeroing and flushing the BS/DPB/RAW/BIN/COMV/
+LINE/PARTIAL/PERSIST/BANK1 windows) to `venus_server_thread` before it waits
+for sessions, so the worker starts at boot and the first session only powers
+Venus and opens the HFI session. On the 0674 diagnostic boot the ring shows
+`step: canary ok` and `server thread waiting for sessions` before any OPEN;
+a 12 s `avplay` run reads `t=1.0 item=0.12 frames=4 new=4 1280x720 420v`,
+`t=3.0 item=2.00 frames=60` and `60 frames in 12.0 s` (exit 0), so the first
+frame now arrives within the first second instead of after 5.8 s.
