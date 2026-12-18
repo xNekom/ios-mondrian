@@ -1,0 +1,50 @@
+xnu 0678: clear the Venus SMR slots and PAS acceptance on teardown
+
+A second Venus session in the same boot fails SMMU setup: this SMMU keeps the
+valid bit in SMR (idr0 bit 8 is clear), and venus_smmu_teardown() cleared only
+S2CR. The next venus_smmu_pick_slots() then finds the old SMR still matching
+Venus SID and returns -1 ("SMR slot 9 already matches Venus SID"). The cleanup
+also left venus_pas_accepted set after a successful PIL_SHUTDOWN, so that
+failed second power-on called PIL_SHUTDOWN without an initialised PAS; the
+phone reset at that SMC (measured 2026-12-18 opening a second Safari video
+session). Clear SMR after S2CR in the teardown and reset venus_pas_accepted
+when the shutdown succeeds.
+diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
+index c6a0b2a..f115673 100644
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -1605,6 +1605,18 @@ venus_smmu_teardown(void)
+                     venus_smmu.slot[i]);
+                 return;
+             }
++            /*
++             * This SMMU keeps the valid bit in SMR (idr0 bit 8 is clear).
++             * Clearing only S2CR left the old SMR matching Venus SID, so the
++             * next power-on failed venus_smmu_pick_slots() and the cleanup
++             * path shut down a PAS that had not been initialised.
++             */
++            if (venus_put32(venus_smmu.base,
++                VENUS_SMMU_SMR(venus_smmu.slot[i]), 0)) {
++                venus_log("SMMU teardown uncertain at slot %u",
++                    venus_smmu.slot[i]);
++                return;
++            }
+         }
+         venus_smmu.slots_touched = 0;
+         venus_smmu.attached = 0;
+@@ -3592,6 +3604,7 @@ out:
+         args[2] = 0;
+         if (venus_power_check() == 0 &&
+             venus_pas_call(VENUS_SCM_PIL_SHUTDOWN, 1, args, "shutdown") == 0) {
++            venus_pas_accepted = 0;
+             venus_smmu_teardown();
+         } else {
+             venus_log("PAS shutdown failed/uncertain; leave power and SMMU live");
+@@ -4268,6 +4281,7 @@ out:
+         args[2] = 0;
+         if (venus_power_check() == 0 &&
+             venus_pas_call(VENUS_SCM_PIL_SHUTDOWN, 1, args, "shutdown") == 0) {
++            venus_pas_accepted = 0;
+             venus_smmu_teardown();
+         } else if (power_up) {
+             venus_log("server: PAS shutdown failed/uncertain");
