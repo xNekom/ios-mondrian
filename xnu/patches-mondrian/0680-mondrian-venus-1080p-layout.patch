@@ -1,0 +1,122 @@
+xnu 0680: size the Venus buffer window for 1080p
+
+A 1080p raw NV12 slot at 1920x1088 is 3,133,440 bytes, above the 720p
+1.5 MiB slot, and a 1080x1920 picture aligns to a 1152x1920 stride
+(3,317,760 bytes), while its DPB/COMV/BIN buffers grow too. The 70 MiB
+window below the UC region cannot hold eight 4 MiB slots of each. Move the
+buffer window after the UC region to 0xaca00000..0xb7000000 (166 MiB,
+below the 0xb8000000 splash). DPB/RAW slots are 4 MiB each, COMV 24 MiB
+per bank, BIN 16 MiB, NON_COMV/LINE 4 MiB, PARTIAL/PERSIST 2 MiB; the
+512 KiB SMMU page-table pool covers 256 MiB and still fits the span.
+diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
+index e230ee1..db3c528 100644
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -165,13 +165,13 @@ extern int mondrian_rpmh_write_one(uint32_t, uint32_t);
+ #define VENUS_AUX_PA            0xac900000ULL
+ #define VENUS_AUX_SIZE          0x00100000ULL
+ #define VENUS_TABLE_OFFSET      0x00000000u
+-/* 128 pages of 4 KiB page tables cover the full 70 MiB buffer layout (720p). */
++/* 128 pages of 4 KiB page tables cover 256 MiB, the 1080p layout included. */
+ #define VENUS_TABLE_SIZE        0x00080000u
+ #define VENUS_CANARY_OFFSET     0x00080000u
+ #define VENUS_META_OFFSET       0x000f0000u
+ #define VENUS_META_SIZE         0x00010000u
+-#define VENUS_BUFFER_PA         0xa7800000ULL
+-#define VENUS_BUFFER_SIZE       0x04e00000ULL /* stops at the UC region */
++#define VENUS_BUFFER_PA         0xaca00000ULL
++#define VENUS_BUFFER_SIZE       0x0a600000ULL /* 166 MiB, ends at 0xb7000000 below the splash */
+ 
+ /* HFI queue geometry: SM8475 vendor msm_vidc_internal.h. */
+ #define VENUS_QTABLE_SIZE       0x000001c8u
+@@ -272,54 +272,58 @@ extern int mondrian_rpmh_write_one(uint32_t, uint32_t);
+ #define VENUS_PIC_W             128u
+ #define VENUS_PIC_H             128u
+ #define VENUS_DPB_COUNT         8u
+-#define VENUS_BS_PA             0xa7800000ULL
++#define VENUS_BS_PA             0xaca00000ULL
+ #define VENUS_BS_MAP            0x00200000u
+ #define VENUS_BS_SIZE           0x00100000u
+ /* Access-unit slots live in the second half of the 2 MiB bitstream window,
+- * packed at 4 KiB alignment so 720p access units fit too. */
++ * packed at 4 KiB alignment so 1080p access units fit too. */
+ #define VENUS_AU_BASE           0x00100000u
+ #define VENUS_AU_ALIGN          0x00001000u
+ #define VENUS_AU_MAX            120u
+ /*
+- * 70 MiB buffer layout up to the UC region: DPB and RAW are 8 x 1.5 MiB
+- * (720p QC08C DPB 1,445,888 B and raw NV12 1,413,120 B), COMV is 8 MiB
+- * (720p x 8 slots 7,373,312 B), BIN 8 MiB, NON_COMV/LINE 2 MiB.
++ * 1080p layout: DPB and RAW are 8 slots of 4 MiB each (1080p raw NV12
++ * 1920x1088 is 3,133,440 B and 1080x1920 aligns to a 1152x1920 stride,
++ * 3,317,760 B; 720p QC08C DPB was 1,445,888 B and the 4 MiB DPB slot leaves
++ * room for the 1080p DPB), COMV is 24 MiB per bank (720p used 7.4 MiB),
++ * BIN 16 MiB, NON_COMV/LINE 4 MiB, PARTIAL/PERSIST 2 MiB.  The window sits
++ * between the UC region (0xac600000..0xaca00000) and the splash carve-out
++ * at 0xb8000000.
+  * The SM8475 firmware pauses input on the first INPUT_PORT_SETTINGS_CHANGE.
+  * It expects Bank 0 internal buffers released by signature and a disjoint
+  * Bank 1 queued before RESUME(bitstream); the UniXNU-zizhan decode plan
+  * measured this on the same vpu20_4v.mbn.
+  */
+-#define VENUS_DPB_PA            0xa7a00000ULL
+-#define VENUS_DPB_MAP           0x00c00000u
+-#define VENUS_DPB_SIZE          0x00180000u
+-#define VENUS_RAW_PA            0xa8600000ULL
+-#define VENUS_RAW_MAP           0x00c00000u
+-#define VENUS_RAW_SIZE          0x00180000u
++#define VENUS_DPB_PA            0xacc00000ULL
++#define VENUS_DPB_MAP           0x02000000u
++#define VENUS_DPB_SIZE          0x00400000u
++#define VENUS_RAW_PA            0xaec00000ULL
++#define VENUS_RAW_MAP           0x02000000u
++#define VENUS_RAW_SIZE          0x00400000u
+ #define VENUS_RAW_COUNT         8u
+-#define VENUS_BIN_PA            0xa9200000ULL
+-#define VENUS_BIN_MAP           0x00800000u
+-#define VENUS_BIN_SIZE          0x00800000u
+-#define VENUS_COMV_PA           0xa9a00000ULL
+-#define VENUS_COMV_MAP          0x00800000u
+-#define VENUS_COMV_SIZE         0x00800000u
+-#define VENUS_NONCOMV_PA        0xaa200000ULL
+-#define VENUS_NONCOMV_MAP       0x00200000u
+-#define VENUS_NONCOMV_SIZE      0x00200000u
+-#define VENUS_LINE_PA           0xaa400000ULL
+-#define VENUS_LINE_MAP          0x00200000u
+-#define VENUS_LINE_SIZE         0x00200000u
+-#define VENUS_PARTIAL_PA        0xaa600000ULL
++#define VENUS_BIN_PA            0xb0c00000ULL
++#define VENUS_BIN_MAP           0x01000000u
++#define VENUS_BIN_SIZE          0x01000000u
++#define VENUS_COMV_PA           0xb1c00000ULL
++#define VENUS_COMV_MAP          0x01800000u
++#define VENUS_COMV_SIZE         0x01800000u
++#define VENUS_NONCOMV_PA        0xb3400000ULL
++#define VENUS_NONCOMV_MAP       0x00400000u
++#define VENUS_NONCOMV_SIZE      0x00400000u
++#define VENUS_LINE_PA           0xb3800000ULL
++#define VENUS_LINE_MAP          0x00400000u
++#define VENUS_LINE_SIZE         0x00400000u
++#define VENUS_PARTIAL_PA        0xb3c00000ULL
+ #define VENUS_PARTIAL_MAP       0x00200000u
+-#define VENUS_PARTIAL_SIZE      0x00100000u
+-#define VENUS_PERSIST_PA        0xaa800000ULL
++#define VENUS_PARTIAL_SIZE      0x00200000u
++#define VENUS_PERSIST_PA        0xb3e00000ULL
+ #define VENUS_PERSIST_MAP       0x00200000u
+-#define VENUS_PERSIST_SIZE      0x00100000u
+-#define VENUS_BIN1_PA           0xaaa00000ULL
+-#define VENUS_COMV1_PA          0xab200000ULL
+-#define VENUS_NONCOMV1_PA       0xaba00000ULL
+-#define VENUS_LINE1_PA          0xabc00000ULL
++#define VENUS_PERSIST_SIZE      0x00200000u
++#define VENUS_BIN1_PA           0xb4000000ULL
++#define VENUS_COMV1_PA          0xb5000000ULL
++#define VENUS_NONCOMV1_PA       0xb6800000ULL
++#define VENUS_LINE1_PA          0xb6c00000ULL
+ #define VENUS_BANK1_PA          VENUS_BIN1_PA
+-#define VENUS_BANK1_MAP         0x01400000u
++#define VENUS_BANK1_MAP         0x03000000u
+ 
+ /* PIL SCM command numbers; Linux qcom_scm.c and the MIT donor agree. */
+ #define VENUS_SCM_PIL_BASE      0x42000200u
