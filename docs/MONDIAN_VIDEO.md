@@ -331,7 +331,17 @@ writable by mediaserverd. Both defaults now live in `/private/var/tmp`
 listens on `/private/var/tmp/venusd.sock`, `avplay` connects (msg OPEN
 codec=2 1280x720), Venus powers on and the kernel decodes and queues two
 frames; `vtvenus.log` is created by mediaserverd and records the session.
-The bridge is not yet frame-correct: the plugin reports
-`DecodeFrame blocked >500 ms (send)` for about 4 s during the cold start,
-then `venusd session error -5` and `avplay` prints 0 frames in 5 s, so the
-plugin/daemon timing and frame-reply path are the next things to fix.
+With an `avplay` run longer than the kernel's cold start, the hardware path
+delivers the whole clip: a 5 s run shows 0 frames because the first session
+spends 5.8 s mapping/zeroing the Venus windows and powering Venus
+(`DecodeFrame resumed after 5836 ms` in `vtvenus.log`; the earlier
+`venusd session error -5` was that test cancelling the session at 5 s), while
+a 15 s run reads `t=7.0 item=1.07 frames=32 1280x720 420v`, then
+`60 frames in 15.0 s` and exits 0. The ring shows `server: frame 0..59 ready`
+and `EOS at 60 AUs`/`DRAIN ack`, and `vtvenus.log` shows `first CreateInstance
+... venusd connected`, `hvc1 1280x720`, `venusd session 1 open ... in 0 ms`
+and `frame 0 copied from the socket (venusd had no credit)`. The log file must
+not be precreated by `wfile` (root-owned 0755): mediaserverd creates it itself
+in `/private/var/tmp` with mode 0644 and appends to it. The remaining latency
+is the ~5.8 s first-session setup in the kernel; mapping/zeroing the Venus
+windows at worker start instead of inside the session is the next lever.
