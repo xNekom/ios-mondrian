@@ -1,0 +1,77 @@
+xnu 0676: expose the raw RTC and a wall-clock setter to userspace
+
+The PMK8350 RTC ticks seconds (measured via `rtc`: 1380590 then 1380595 five
+seconds later) but the AP cannot write it (owner 4), and the boot image's
+`mondriantime=` is fixed at build time. Expose the raw counter through
+`kern.mondrian_rtc` (QUAD read, CTLFLAG_ANYBODY) and a validated wall-clock
+setter `kern.mondrian_clock` (QUAD write, 2020..2100, calls
+clock_set_calendar_microtime) so the SpringBoard hook can persist
+`offset = wall - rtc` in the root and restore `rtc + offset` at boot after
+NTP or a host `rtc set` has corrected the clock.
+diff --git a/bsd/dev/mondrian_clock.c b/bsd/dev/mondrian_clock.c
+--- a/bsd/dev/mondrian_clock.c
++++ b/bsd/dev/mondrian_clock.c
+@@ -17,6 +17,7 @@
+ #include <mach/clock_types.h>
+ #include <mach/mach_time.h>
+ #include <pexpert/pexpert.h>
++#include <sys/sysctl.h>
+ 
+ extern uint64_t ml_get_timebase(void);
+ extern int mondrian_spmi_rtc_read(uint32_t *secs);
+@@ -122,3 +123,55 @@
+ 	(void)usecs;
+ 	return 1;
+ }
++
++/*
++ * Userspace clock persistence: the PMK8350 RTC ticks seconds but is owned by
++ * another processor, so the AP can read it but not write it. kern.mondrian_rtc
++ * exposes the raw seconds to the SpringBoard hook, and kern.mondrian_clock
++ * sets the wall clock so the hook can apply rtc + saved offset at boot and
++ * refresh the offset whenever NTP or the host moves the clock.
++ */
++static int
++sysctl_mondrian_rtc SYSCTL_HANDLER_ARGS
++{
++	uint32_t secs = 0;
++
++#pragma unused(oidp, arg1, arg2)
++	if (!mondrian_spmi_rtc_read(&secs)) {
++		return EIO;
++	}
++	return sysctl_io_number(req, (long long)secs, sizeof(uint64_t), NULL,
++	    NULL);
++}
++
++SYSCTL_PROC(_kern, OID_AUTO, mondrian_rtc,
++    CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    0, 0, sysctl_mondrian_rtc, "Q", "PMK8350 raw RTC seconds");
++
++static int
++sysctl_mondrian_clock SYSCTL_HANDLER_ARGS
++{
++	clock_sec_t secs = 0;
++	clock_usec_t usecs = 0;
++	long long cur = 0, newv = 0;
++	int changed = 0;
++	int err;
++
++#pragma unused(oidp, arg1, arg2)
++	if (mondrian_pe_get_utc(&secs, &usecs)) {
++		cur = (long long)secs;
++	}
++	err = sysctl_io_number(req, cur, sizeof(uint64_t), &newv, &changed);
++	if (err == 0 && changed != 0) {
++		if (newv < (long long)MONDRIAN_UTC_MIN ||
++		    newv >= (long long)MONDRIAN_UTC_MAX) {
++			return EINVAL;
++		}
++		clock_set_calendar_microtime((clock_sec_t)newv, 0);
++	}
++	return err;
++}
++
++SYSCTL_PROC(_kern, OID_AUTO, mondrian_clock,
++    CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    0, 0, sysctl_mondrian_clock, "Q", "MONDRIAN wall clock setter");
