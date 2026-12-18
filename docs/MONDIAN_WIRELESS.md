@@ -1646,7 +1646,14 @@ Four board facts cost a boot each and are the shape of the integration:
   `bufs_max=4096`), the REO ring 2048 entries (`rs=32768 es=16`); the
   next check is whether the refill replenish drops slots when the ring
   is full (`ath11k_dp_rxbufs_replenish` requests only the reaped count)
-  and whether the REO ring carries stale/duplicate entries.
+  and whether the REO ring carries stale/duplicate entries. A deficit-tracking
+  replenish experiment (`refill_deficit`: ask for the shortfall on later
+  calls, still bounded by `num_free`) left `invalid buf_id` at ~16k in 200 s
+  and changed `invalid msdu len` to variable 7504/7510 values without arena
+  exhaustion, so replenish holes are not the whole cause; the retired-id
+  REO entries point to stale/duplicate ring entries or a REO pointer
+  mismatch. (A first naive top-up of every free slot instead exhausted the
+  8192-block DMA block table; don't refill the whole ring per call.)
 
 The module's own model is the mirror image of the sheng reference
 (`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
