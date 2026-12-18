@@ -4037,7 +4037,24 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `bridge_switcher_walk` removes every one of them (`out/noshadow2.png`,
     `out/final-post.png`); `/private/var/vm/mondrian-card-shadow` restores
     it for an A/B. The user confirmed the glitch is gone after this boot;
-    the UI is still laggy, which remains open.
+    the UI is still laggy, which remains open. For rapid open/minimize the
+    500 ms timer was also late: hooks on
+    `-[SBAppSwitcherReusableSnapshotView didMoveToWindow]` and
+    `-[SBAppSwitcherPageView didMoveToWindow]` (`SWLIVE immediate snapshot
+    hook` / `SWLIVE immediate page hook`) schedule the walk on the main queue
+    as soon as a page enters a window, and `bridge_app_image_for()` checks
+    `mondrian-app-snap-<bid>.png` by mtime and loads it on demand instead of
+    waiting for the snapshot cache request to patch it. Pre-presentation mode
+    4 runs only while `activeGestureTransaction` is non-nil: the switcher
+    window is non-hidden at alpha 1 behind a running app, so revealing its
+    snapshot on every launch added another full-screen layer to the app-open
+    zoom and could show the previous card over the opening app. A rapid
+    minimize then logs `SWLIVE mode 0 -> 4 ... tx=1`, `SWLIVE snapshot image
+    com.apple.Preferences 480x1067`, `page mode=4 ... ready=1`, `snapshot
+    alpha 1` before the presentation tick. The opening zoom is still slow
+    (65 ms swap gaps at d1 2496 MHz / d2 2995 MHz in the mjank run): its
+    6-7 full-screen layer composite is GPU-bound and remains the next thing
+    to cut.
 
     **Lag after the switcher fix: GPU idle ramp and P-cluster clocks (measured
     2026-12-18, diagnostic image with `mondrianfb_fps=1 mjank=1` and
@@ -4091,7 +4108,12 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     safely skip them. These diagnostic runs also drove
     the SoC to 76-84 C and 0635 capped the clocks (level 1-3) within seconds
     of continuous synthetic swipes, so short bursts at 42 C idle are required
-    to measure the governor without the thermal cap.
+    to measure the governor without the thermal cap. The `0666` IOPMrootDomain
+    sentinel fix (`!XNU_TARGET_OS_OSX || defined(MONDRIAN)`) is in the daily
+    kernel (built clean, booted 10:39:02); a quick `mondriankeepawake=0
+    mondrianautolock=30 mondrianfb_blank=0` boot still stayed in Photos
+    without locking, so the real auto-lock path (2.5) stays open and the
+    daily image is back on `keepawake=1`.
 
     **Idle logging and hook overhead removed (measured 2026-12-18).** The
     living ring was filling at 2.1-3.4 KB/s while the screen was still, and

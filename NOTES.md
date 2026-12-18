@@ -618,6 +618,17 @@ continuous swipes raise the SoC to 76-84 C and trigger the 0635 stepped caps
 (level 1-3), so measure short bursts from ~42 C idle. The runtime flush mode
 is 13 (the compiled default).
 
+**Rapid open/minimize snapshot timing (measured 2026-12-18).** The switcher
+walk's 500 ms timer is too late for a quick swipe: the page/snapshot view's
+`didMoveToWindow` now schedules `bridge_switcher_live_fix()` on the main
+queue, `bridge_app_image_for()` loads/checks the app PNG by mtime on demand,
+and pre-presentation mode 4 runs only while `activeGestureTransaction` is
+non-nil (the switcher window is alpha 1 behind running apps, so launching
+from home must not reveal it over the opening app). The opening zoom is
+still ~65 ms/frame at top P clocks, which is the GPU-bound full-screen
+layer composite; 0666 fixes the IOPMrootDomain idle sentinel but with
+`keepawake=0 autolock=30` the phone still did not lock in a short test.
+
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open
 transition too; hiding the `SBHitTestExtendedView` live portal there leaves
