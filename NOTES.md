@@ -171,7 +171,13 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   `bundle_status` every 2000 loops; the next boot auto-joined, got DHCP
   `192.168.1.214`, `tcp ... err 0`, DNS rc 0 and an HTTPS `status 200`. The
   Wi-Fi premap + log cap and the HTTPS / USB fallback checks are in item 2
-  below. The intermittent boot GPU wedge
+  below. One boot of the final image (2026-12-18) halted the bundle just
+  after `connect_done` with `bug at shim/src/lx_rt.c:118` (`lx_mutex_lock`
+  on a mutex already held) and `module halted`, leaving en0 at 169.254.x;
+  the next cold boot joined cleanly (`192.168.1.215`, HTTPS 200). Watch for
+  this intermittent worker halt; a reboot recovers it, not a Wi-Fi toggle.
+  The clean final cmdline without diagnostic lines settles at 0.5 KB/s of
+  ring writes and 59.5 C level 0 on external power. The intermittent boot GPU wedge
   (2 of 12 boots with the patched lib and `gpusyncwrites=1`; `gpusyncwrites=0`
   0 of 4 within chance: CP stops at the boot home-screen frame, fence gate
   waits ~240 submits then refuses everything with -5, panel left on a stale

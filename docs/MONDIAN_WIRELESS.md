@@ -1804,7 +1804,13 @@ capture and ~2.2 MB/5 s of ring writes while idle; now ~2.4 KB/s), and
 (the loop still spins while frames move) and prints `bundle_status` every
 2000 loops; the boot after it auto-joined, received `192.168.1.214` over
 DHCP, answered TCP/DNS and fetched HTTPS `status 200`, with the ring down to
-about 1.1 KB/s including the diagnostic `mondrianfb_fps=1` lines. The hook's dynamic-store publication is now static per process with
+about 1.1 KB/s including the diagnostic `mondrianfb_fps=1` lines. One boot
+of the final image halted the bundle right after `connect_done` with `bug at
+shim/src/lx_rt.c:118` (`lx_mutex_lock` on an already-held mutex, `module
+halted`) and left en0 at 169.254.x; the next cold boot joined cleanly
+(`192.168.1.215`, HTTPS 200) and the ring settled at 0.5 KB/s without the
+diagnostic lines. This intermittent halt is the existing worker-wedge class
+and is not fixed by a Wi-Fi toggle; reboot recovers it. The hook's dynamic-store publication is now static per process with
 `PrimaryRank Last` and no static default route: with Wi-Fi up
 `State:/Network/Global/IPv4` names the en0 service, `tcp 1.1.1.1:80 err 0
 local 192.168.1.211`, DNS is `rc 0 udp 0`, and an HTTPS fetch triggered by

@@ -3870,4 +3870,7 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     paths. `0660` also sleeps the ath11k bundle worker 4 ms instead of 1 ms
     when idle (bundle busy still spins) and prints its status every 2000
     loops; the next boot links, completes DHCP, resolves DNS and fetches an
-    HTTPS URL with `status 200`.
+    HTTPS URL with `status 200`. The clean final cmdline (no `mjank` or
+    `mondrianfb_fps` diagnostic lines, `dbuf=1`, Wi-Fi tokens, `glblob=0`)
+    settles at **0.5 KB/s** and reads 59.5 C level 0 with d2 at 1996 MHz
+    (row 10/20) while charging.
