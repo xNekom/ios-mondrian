@@ -70,6 +70,7 @@ extern int xpc_pipe_routine(xpc_object_t pipe, xpc_object_t message,
 /* Defined far below; the XPC wrapper above needs them. */
 static int boot_arg_set(const char *name);
 static int boot_arg_int(const char *name, int fallback);
+static void http_probe_once(void);
 static void mondrian_probe_fmt(const char *fmt, ...);
 static int mondrian_file_on(const char *path);
 static CGImageRef mondrian_wallpaper_image(void);
@@ -4245,6 +4246,7 @@ run_watcher(void *unused)
 		keyboard_probe_once();
 		proc_probe_once();
 		switcher_probe_once();
+		http_probe_once();
 	}
 	return NULL;
 }
@@ -15661,14 +15663,17 @@ mondrian_net_publish(void)
 	typedef const void *(*create_opts_f)(CFAllocatorRef, CFStringRef,
 	    const void *, const void *, const void *);
 	typedef unsigned char (*set_f)(const void *, CFStringRef, const void *);
+	typedef const void *(*copy_f)(const void *, CFStringRef);
+	typedef const void *(*copy_list_f)(const void *, CFStringRef);
+	static set_f set_value;
+	static const void *store;
 	void *handle;
 	create_f create;
 	create_opts_f create_opts;
-	set_f set_value;
-	const void *store;
+	copy_f copy_value;
+	copy_list_f copy_list;
 	CFMutableArrayRef addrs = NULL, masks = NULL, servers = NULL;
 	CFMutableDictionaryRef service = NULL, dns = NULL, rank = NULL;
-	CFMutableDictionaryRef iface = NULL;
 	unsigned ok = 0;
 
 	handle = dlopen("/System/Library/Frameworks/SystemConfiguration.framework"
@@ -15678,42 +15683,49 @@ mondrian_net_publish(void)
 		return;
 	}
 	create = (create_f)dlsym(handle, "SCDynamicStoreCreate");
-	create_opts = (create_opts_f)dlsym(handle, "SCDynamicStoreCreateWithOptions");
+	create_opts = (create_opts_f)dlsym(handle,
+	    "SCDynamicStoreCreateWithOptions");
 	set_value = (set_f)dlsym(handle, "SCDynamicStoreSetValue");
+	copy_value = (copy_f)dlsym(handle, "SCDynamicStoreCopyValue");
+	copy_list = (copy_list_f)dlsym(handle, "SCDynamicStoreCopyKeyList");
 	if (create == NULL || set_value == NULL) {
 		mondrian_net_note("MONDRIAN NET: no SCDynamicStore\n");
 		return;
 	}
-	store = NULL;
-	if (create_opts != NULL) {
-		/* Session keys (kSCDynamicStoreUseSessionKeys): a cleaner ever
-		 * removes what this process published, so configd rebuilds the
-		 * real service ranking instead of keeping a stale override. */
-		const void *const *sessionp = (const void *const *)dlsym(handle,
-		    "kSCDynamicStoreUseSessionKeys");
+	if (store == NULL) {
+		if (create_opts != NULL) {
+			/* Session keys (kSCDynamicStoreUseSessionKeys): a
+			 * cleaner ever removes what this process published, so
+			 * configd rebuilds the real service ranking instead of
+			 * keeping a stale override. */
+			const void *const *sessionp =
+			    (const void *const *)dlsym(handle,
+			    "kSCDynamicStoreUseSessionKeys");
 
-		if (sessionp != NULL && *sessionp != NULL) {
-			const void *keys[1], *values[1];
-			const void *opts;
+			if (sessionp != NULL && *sessionp != NULL) {
+				const void *keys[1], *values[1];
+				const void *opts;
 
-			keys[0] = *sessionp;
-			values[0] = kCFBooleanTrue;
-			opts = CFDictionaryCreate(NULL, keys, values, 1,
-			    &kCFTypeDictionaryKeyCallBacks,
-			    &kCFTypeDictionaryValueCallBacks);
-			if (opts != NULL) {
-				store = create_opts(NULL, CFSTR("mondrian-net"), opts,
-				    NULL, NULL);
-				CFRelease(opts);
+				keys[0] = *sessionp;
+				values[0] = kCFBooleanTrue;
+				opts = CFDictionaryCreate(NULL, keys, values, 1,
+				    &kCFTypeDictionaryKeyCallBacks,
+				    &kCFTypeDictionaryValueCallBacks);
+				if (opts != NULL) {
+					store = create_opts(NULL,
+					    CFSTR("mondrian-net"), opts, NULL,
+					    NULL);
+					CFRelease(opts);
+				}
 			}
 		}
-	}
-	if (store == NULL) {
-		store = create(NULL, CFSTR("mondrian-net"), NULL, NULL);
-	}
-	if (store == NULL) {
-		mondrian_net_note("MONDRIAN NET: no dynamic store\n");
-		return;
+		if (store == NULL) {
+			store = create(NULL, CFSTR("mondrian-net"), NULL, NULL);
+		}
+		if (store == NULL) {
+			mondrian_net_note("MONDRIAN NET: no dynamic store\n");
+			return;
+		}
 	}
 	addrs = CFArrayCreateMutable(NULL, 1, &kCFTypeArrayCallBacks);
 	masks = CFArrayCreateMutable(NULL, 1, &kCFTypeArrayCallBacks);
@@ -15724,10 +15736,8 @@ mondrian_net_publish(void)
 	    &kCFTypeDictionaryValueCallBacks);
 	rank = CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
-	iface = CFDictionaryCreateMutable(NULL, 3, &kCFTypeDictionaryKeyCallBacks,
-	    &kCFTypeDictionaryValueCallBacks);
 	if (addrs == NULL || masks == NULL || servers == NULL || service == NULL ||
-	    dns == NULL || rank == NULL || iface == NULL) {
+	    dns == NULL || rank == NULL) {
 		mondrian_net_note("MONDRIAN NET: no CF objects\n");
 		return;
 	}
@@ -15742,22 +15752,86 @@ mondrian_net_publish(void)
 	CFDictionarySetValue(service, CFSTR("InterfaceName"), CFSTR("ue0"));
 	CFDictionarySetValue(dns, CFSTR("ServerAddresses"), servers);
 	CFDictionarySetValue(rank, CFSTR("PrimaryRank"), CFSTR("Last"));
-	CFDictionarySetValue(iface, CFSTR("Addresses"), addrs);
-	CFDictionarySetValue(iface, CFSTR("SubnetMasks"), masks);
 
-	ok += set_value(store, CFSTR("State:/Network/Interface/ue0/IPv4"), iface);
-	ok += set_value(store, CFSTR("State:/Network/Service/mondrian-usb/IPv4"),
-	    service);
-	ok += set_value(store, CFSTR("State:/Network/Service/mondrian-usb/DNS"),
-	    dns);
-	/* PrimaryRank Last: a real Wi-Fi service (First) wins the default
-	 * route; with Wi-Fi off configd picks this one as the fallback. */
-	ok += set_value(store, CFSTR("State:/Network/Service/mondrian-usb"), rank);
-	if (ok != 4) {
-		char line[128];
+	{
+		char fail[192] = "";
+		size_t len;
 
-		snprintf(line, sizeof(line), "MONDRIAN NET: store keys %u of 4\n",
-		    ok);
+#define NETKEY(key, val) do { \
+		if (set_value(store, CFSTR(key), val)) { \
+			ok++; \
+		} else { \
+			len = strlen(fail); \
+			snprintf(fail + len, sizeof(fail) - len, " %s", key); \
+		} \
+	} while (0)
+
+		NETKEY("State:/Network/Service/mondrian-usb/IPv4", service);
+		NETKEY("State:/Network/Service/mondrian-usb/DNS", dns);
+		/* PrimaryRank Last: a real Wi-Fi service (First) wins the
+		 * default route; with Wi-Fi off configd picks this one as the
+		 * fallback. */
+		NETKEY("State:/Network/Service/mondrian-usb", rank);
+#undef NETKEY
+		if (ok != 3) {
+			char line[256];
+
+			snprintf(line, sizeof(line),
+			    "MONDRIAN NET: store keys %u of 3 failed%s\n",
+			    ok, fail);
+			mondrian_net_note(line);
+		}
+	}
+	if (copy_value != NULL) {
+		const void *g = copy_value(store,
+		    CFSTR("State:/Network/Global/IPv4"));
+		char ps[80] = "?", pi[80] = "?";
+		char line[220];
+
+		if (g != NULL) {
+			CFStringRef s = CFDictionaryGetValue((CFDictionaryRef)g,
+			    CFSTR("PrimaryService"));
+			CFStringRef i = CFDictionaryGetValue((CFDictionaryRef)g,
+			    CFSTR("PrimaryInterface"));
+
+			if (s != NULL) {
+				(void)CFStringGetCString(s, ps, sizeof(ps),
+				    kCFStringEncodingUTF8);
+			}
+			if (i != NULL) {
+				(void)CFStringGetCString(i, pi, sizeof(pi),
+				    kCFStringEncodingUTF8);
+			}
+		}
+		snprintf(line, sizeof(line),
+		    "MONDRIAN NET: global primary service=%s iface=%s\n",
+		    ps, pi);
+		mondrian_net_note(line);
+	}
+	if (copy_list != NULL) {
+		const void *list = copy_list(store,
+		    CFSTR("State:/Network/Service/.*/IPv4"));
+		char names[320] = "";
+		unsigned n = 0, k;
+		char line[420];
+
+		if (list != NULL) {
+			n = (unsigned)CFArrayGetCount((CFArrayRef)list);
+			for (k = 0; k < n && k < 6; k++) {
+				CFStringRef key = CFArrayGetValueAtIndex(
+				    (CFArrayRef)list, (CFIndex)k);
+				char kb[96] = "?";
+
+				if (key != NULL) {
+					(void)CFStringGetCString(key, kb,
+					    sizeof(kb), kCFStringEncodingUTF8);
+				}
+				strlcat(names, " ", sizeof(names));
+				strlcat(names, kb, sizeof(names));
+			}
+		}
+		snprintf(line, sizeof(line),
+		    "MONDRIAN NET: services %u:%s\n", n, names);
 		mondrian_net_note(line);
 	}
 }
@@ -15833,10 +15907,11 @@ mondrian_dns_query(void)
 static int
 mondrian_net_probe(void)
 {
-	struct sockaddr_in a;
+	struct sockaddr_in a, loc;
 	struct timeval tv;
 	fd_set wfds;
-	char line[128];
+	char line[160];
+	unsigned la = 0;
 	int s, err = -1;
 
 	s = socket(AF_INET, SOCK_STREAM, 0);
@@ -15868,9 +15943,21 @@ mondrian_net_probe(void)
 		} else {
 			err = errno;
 		}
+		if (err == 0) {
+			socklen_t llen = sizeof(loc);
+
+			bzero(&loc, sizeof(loc));
+			if (getsockname(s, (struct sockaddr *)&loc,
+			    &llen) == 0) {
+				la = ntohl(loc.sin_addr.s_addr);
+			}
+		}
 		close(s);
 	}
-	snprintf(line, sizeof(line), "MONDRIAN NET: tcp 1.1.1.1:80 err %d\n", err);
+	snprintf(line, sizeof(line),
+	    "MONDRIAN NET: tcp 1.1.1.1:80 err %d local %u.%u.%u.%u\n",
+	    err, (la >> 24) & 0xff, (la >> 16) & 0xff,
+	    (la >> 8) & 0xff, la & 0xff);
 	mondrian_net_note(line);
 	{
 		struct addrinfo hints, *res = NULL;
@@ -15892,6 +15979,112 @@ mondrian_net_probe(void)
 		}
 	}
 	return err;
+}
+
+/*
+ * An HTTPS round trip on demand: /private/var/vm/mondrian-http holds a URL
+ * (rewrite it with a fresh query for another request) and SpringBoard fetches
+ * it with Foundation's HTTP stack, logging the status and byte count to the
+ * console ring and /private/var/tmp/mondrian-net.txt. This is the 2.2 proof
+ * that plain TCP and DNS are not enough: Safari renders no web content on
+ * this renderer, so the page cannot be read off the glass.
+ */
+static void *
+http_fetch_thread(void *arg)
+{
+	char url_text[192];
+	char line[440];
+
+	strlcpy(url_text, (const char *)arg, sizeof(url_text));
+	free(arg);
+	@autoreleasepool {
+		NSURL *url = [NSURL URLWithString:
+		    [NSString stringWithUTF8String:url_text]];
+		NSMutableURLRequest *req;
+		NSHTTPURLResponse *resp = nil;
+		NSError *err = nil;
+		NSData *data;
+
+		if (url == nil) {
+			snprintf(line, sizeof(line),
+			    "MONDRIAN HTTP: %s bad url\n", url_text);
+			mondrian_net_note(line);
+			return NULL;
+		}
+		req = [NSMutableURLRequest
+		    requestWithURL:url
+		    cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+		    timeoutInterval:12.0];
+		[req setHTTPMethod:@"GET"];
+		data = [NSURLConnection sendSynchronousRequest:req
+		    returningResponse:(NSURLResponse **)&resp error:&err];
+		if (err != nil) {
+			const char *desc = [[err localizedDescription]
+			    UTF8String];
+
+			snprintf(line, sizeof(line),
+			    "MONDRIAN HTTP: %s err %ld %s\n", url_text,
+			    (long)[err code], desc != NULL ? desc : "?");
+		} else {
+			snprintf(line, sizeof(line),
+			    "MONDRIAN HTTP: %s status %ld bytes %lu\n",
+			    url_text, resp != nil ? (long)[resp statusCode] : -1L,
+			    (unsigned long)[data length]);
+		}
+		mondrian_net_note(line);
+	}
+	return NULL;
+}
+
+static void
+http_probe_once(void)
+{
+	static char last[192];
+	static struct timespec seen;
+	struct stat st;
+	char url[192], line[256];
+	ssize_t n;
+	int fd;
+	pthread_t t;
+	char *copy;
+
+	if (getprogname() == NULL ||
+	    strcmp(getprogname(), "SpringBoard") != 0 ||
+	    stat("/private/var/vm/mondrian-http", &st) != 0) {
+		return;
+	}
+	fd = open("/private/var/vm/mondrian-http", O_RDONLY);
+	if (fd < 0) {
+		return;
+	}
+	memset(url, 0, sizeof(url));
+	n = read(fd, url, sizeof(url) - 1);
+	close(fd);
+	if (n <= 0) {
+		return;
+	}
+	url[strcspn(url, "\r\n")] = '\0';
+	if (url[0] == '\0') {
+		return;
+	}
+	if (strcmp(url, last) == 0 &&
+	    st.st_mtimespec.tv_sec == seen.tv_sec &&
+	    st.st_mtimespec.tv_nsec == seen.tv_nsec) {
+		return;
+	}
+	strlcpy(last, url, sizeof(last));
+	seen = st.st_mtimespec;
+	snprintf(line, sizeof(line), "MONDRIAN HTTP: fetch %s\n", url);
+	mondrian_net_note(line);
+	copy = strdup(url);
+	if (copy == NULL) {
+		return;
+	}
+	if (pthread_create(&t, NULL, http_fetch_thread, copy) != 0) {
+		free(copy);
+	} else {
+		pthread_detach(t);
+	}
 }
 
 /*
@@ -15993,6 +16186,15 @@ mondrian_net_relay_pass(void)
 	if (f < 0) {
 		return;
 	}
+	{
+		struct stat st;
+
+		/* The last boot's file is truncated at boot by the root net
+		 * thread, so a shrinking file starts the relay from 0 again. */
+		if (fstat(f, &st) == 0 && (off_t)st.st_size < offset) {
+			offset = 0;
+		}
+	}
 	if (lseek(f, offset, SEEK_SET) < 0) {
 		close(f);
 		return;
@@ -16030,12 +16232,29 @@ mondrian_net_thread(void *unused)
 {
 	char line[128];
 	int attempt, err = -1;
+	unsigned i;
 
 	(void)unused;
 
+	/* One root process runs the net setup; running it in every root
+	 * process duplicated the thread and the log flood (runningboardd,
+	 * containermanagerd, xpcproxy all ran it). */
+	if (getprogname() == NULL ||
+	    strcmp(getprogname(), "containermanagerd") != 0) {
+		return NULL;
+	}
 	sleep(5);
 	if (geteuid() != 0) {
 		return NULL;
+	}
+	for (i = 0; i < sizeof(mondrian_net_logs) /
+	    sizeof(mondrian_net_logs[0]); i++) {
+		int f = open(mondrian_net_logs[i],
+		    O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+		if (f >= 0) {
+			close(f);
+		}
 	}
 	snprintf(line, sizeof(line), "MONDRIAN NET: setup uid %d prog %s\n",
 	    (int)geteuid(), getprogname());
