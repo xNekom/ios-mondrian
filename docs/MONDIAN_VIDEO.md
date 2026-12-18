@@ -386,5 +386,24 @@ resets again: the donor port records that `auth_and_reset` unpowered resets
 the phone and `venusd` defaults its idle timeout to 0 so a warm session never
 does a full PAS shutdown. Hardware decode in apps therefore needs the Venus
 worker to keep power/SMMU/firmware up across userland sessions instead of
-shutting PAS down after each `venus_server_session()`; until then in-app
-video uses the software decoder and only one Venus session per boot is safe.
+shutting PAS down after each `venus_server_session()`.
+
+`0679` does that: `venus_server_session()` runs the power/SMMU/firmware and
+HFI system init once, sets `venus_server_up`, and on later sessions logs
+`server: reusing powered Venus`; the session teardown closes only the HFI
+session and logs `server: leaving Venus powered for the next session`.
+
+Measured on the diagnostic boot with kernel `20:59:27`, `mondrianvideo=1`,
+`vpu20_4v.mbn`, `venus.on`, `venusd` and `vtvenus` installed: four sessions
+in one boot (Safari `video2.html` frames 0-1, `avplay` 60/60 frames in 3.0 s,
+another Safari frame 0, one aborted client), three `reusing powered Venus`,
+four `server: session closed`, `pas auth_and_reset` only once, zero
+`pas shutdown`, zero SMR mismatch, the same boot banner throughout, 0
+`CRASH`/0 fence gate and 49.0 C level 0 after activity. `avplay` through
+`venusd` still decodes the whole 720p clip on a reused powered Venus.
+
+Safari's VideoToolbox plugin still sends `EOS` after 1-2 AUs per session, so
+the page only shows the first frame(s) from hardware; full hardware playback
+inside Safari/AVPlayer and the 1080p layout remain open. The daily image keeps
+using the software decoder (verified above), and `venusd` is not started
+there.
