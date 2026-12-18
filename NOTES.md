@@ -787,7 +787,12 @@ SpringBoard/backboardd crashes and 0 fence gate, and rowtrace from home to
 Settings now changes in steps over about 200 ms (dark 16% at +1.03 s through
 32% at +1.19 s) instead of one jump from home green to the dark app. Surface
 reuse and placeholder timing were not the whole cause; the remaining glitch
-is still the user's visual call. Seven unconfirmed boots mark `boot_a`
+is still the user's visual call. `0675` skips the per-frame surface cache
+clean by default: on the same-kernel A/B clean dropped 507-614 us to 0,
+copy avg 2.28-3.16 ms to 1.65-1.70 ms and swipes rose 101-110 to 114-119 fps;
+the 0675 daily kernel (`19:25:58`) measured `clean avg 0 us`, `copy avg
+1.68-1.85 ms`, `fps 119-120`, 0 `CRASH`/`fence gate`, screenshots unchanged
+(`mondrianfb_nocoh=0` turns the clean back on). Seven unconfirmed boots mark `boot_a`
 unbootable and fall back to Android `boot_b`; `fastboot set_active a` resets
 the retry count to 7.
 

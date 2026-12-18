@@ -4440,3 +4440,17 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     a gradual transition (row-average 74/93/67 dark 16% at +1.03 s, 32/35/35
     dark 32% at +1.19 s) instead of a single jump from home green to the dark
     app; the visual check of the launch zoom is still the user's call.
+
+    **The per-frame surface cache clean is skipped by default (measured
+    2026-12-18).** A same-kernel A/B with `mondrianfb_fps=1 mjank=1` on the
+    0675 probe kernel: with `mondrian_fb_clean()` active the swipes read
+    `clean avg 507-614 us`, `copy avg 2.28-3.16 ms` and 68-110 fps; with
+    `mondrianfb_nocoh=1` clean is 0, `copy avg 1.65-1.70 ms` and the same
+    swipes reach 114-119 fps, with 0 `CRASH`/0 `fence gate` and home, swipe
+    and Settings screenshots unchanged (home pixel mean diff 0.03). `0675`
+    makes the clean off by default and keeps `mondrianfb_nocoh=0` as the
+    switch that turns it back on. Verified on the 0675 daily kernel (banner
+    `19:25:58`) with `fps=1 mjank=1`: swipes read `clean avg 0 us`,
+    `copy avg 1.68-1.85 ms`, `fps 119-120`, 0 `CRASH`/0 `fence gate`; the
+    home and Settings captures match the earlier ones (home mean diff
+    0.013/0.007/0.016).
