@@ -465,5 +465,11 @@ mismatch, 1 `pas auth_and_reset` (initial bring-up only), 0 `pas shutdown`,
 `00:00:01.967` show the frame advancing. Full 720p HEVC hardware playback
 inside Safari is therefore working with `0679`.
 
-Still open: a video with audio and autoplay without a tap. The daily image
-keeps the software decoder path (verified above) and does not start `venusd`.
+Still open: a video with audio and autoplay without a tap. A 1080p HEVC+AAC
+MP4 in Safari crashes `mediaserverd` (`sig 11`, `far 0`) once play starts:
+the stack resolves to `AQTapIONode` via `AudioQueueObject::DoIONodeConnect`,
+`AcquirePlayResources` and `Start`; the poster stays black with the
+crossed-out play icon. This is independent of Venus (tested on the daily
+software path) and belongs with the audio route/system-sound work. The daily
+image keeps the software decoder path (verified above) and does not start
+`venusd`.
