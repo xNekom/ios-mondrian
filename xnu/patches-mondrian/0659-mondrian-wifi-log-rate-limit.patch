@@ -1,0 +1,40 @@
+diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
+index 6c34c51..ce63431 100644
+--- a/bsd/dev/mondrian_wifi_bundle.c
++++ b/bsd/dev/mondrian_wifi_bundle.c
+@@ -113,10 +113,35 @@ bundle_poll(void)
+ {
+ }
+ 
++/*
++ * The ath11k port can emit tens of thousands of warnings a second when the
++ * RX ring walks descriptors it cannot map (measured 2026-12-18: 83k lines in
++ * one ring capture, ~440 KiB/s of console writes while idle). That fills the
++ * 4 MiB ring, hides every other diagnostic and burns CPU on formatting and
++ * IOLog. Keep at most 32 lines a second and report the suppressed count in
++ * the next window.
++ */
+ static void
+ bundle_log(int level, const char *line)
+ {
++	static uint64_t window_ns;
++	static unsigned int window_lines, window_dropped;
++	uint64_t now = bundle_ns();
+ 
++	if (now - window_ns >= 1000000000ULL) {
++		if (window_dropped != 0) {
++			printf("MONDRIAN WIFI %d: %u log lines suppressed\n",
++			    level, window_dropped);
++		}
++		window_ns = now;
++		window_lines = 0;
++		window_dropped = 0;
++	}
++	if (window_lines >= 32) {
++		window_dropped++;
++		return;
++	}
++	window_lines++;
+ 	printf("MONDRIAN WIFI %d: %s\n", level, line);
+ }
+ 
