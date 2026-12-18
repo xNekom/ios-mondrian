@@ -3987,17 +3987,11 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     (single buffer, `double buffer 0 front 0xb8000000 draw 0xb8000000`) also
     still flickered: every `eagl` flush rule and the display double buffer
     are ruled out. In `tools/mondrian-layer-bridge.m`, `bridge_switcher_walk`
-    was then found to treat `mode == 2` (an active gesture transaction,
-    documented right above as "leave the portal alone while a gesture
-    transaction is active; only hand off on the settled switcher (mode 1)")
+    was then found to treat `mode == 2` (an active gesture transaction)
     like the settled switcher (`mode != 0`): during an interactive app
-    close/drag it hid the live portal and swapped in the snapshot mid-gesture,
-    the flicker and bands reported for app open/close. The handoff now runs
-    only for `mode == 1` (mode 0 still restores the hidden portal; mode 2
-    changes nothing), built and pushed to `/private/var/vm/mondrian-layer-bridge.dylib`
-    (read back sha256 `fd6092c9…`). The daily image was restored (`dbuf=1`,
-    mode 12) with the new bridge. The user still saw the glitch after that
-    boot, so a donor check led to the SpringBoard card-clip workaround:
+    close/drag it hid the live portal and swapped in the snapshot mid-gesture.
+    The handoff was restricted to `mode == 1` while the real causes were
+    isolated. A donor check led to the SpringBoard card-clip workaround:
     `oosexgang/hakios-xnu-kernel` (`userland/src/inject_sb.c`, 2026-12-01)
     documents the same horizontal band during app close —
     `_SBFActualClippingView` jumps to its final close bounds (about 46% of
@@ -4009,10 +4003,8 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `addPresentationModifier:`; our tree had no such hook (though
     `_SBFActualClippingView` appears in the `out/appdeep-switch.log` layer
     dumps). Implemented in `tools/mondrian-ui-hook.m` (SpringBoard watcher,
-    opt-out `/private/var/vm/mondrian-no-clip-hold`), rebuilt and pushed to
-    `/private/var/vm/mondrian-ui-hook.dylib` (read back sha256
-    `975279bf…`), daily image restored; the boot-log `clip hold installed`
-    confirmation and the user's visual check are pending. The same build
+    opt-out `/private/var/vm/mondrian-no-clip-hold`); the ring confirms
+    `MONDRIAN UI: clip hold installed` in SpringBoard. The same build
     re-tested mode 4 (no picture-read submit): home/close frames fell to
     **5-7 submits/frame** (0 picture-read, 4 texture-written, 1 fetch) with
     2.1-2.9 ms inside submits, but a static Control Center capture in mode 4
@@ -4020,6 +4012,32 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     across the bottom, while mode 12 was clean in the same session. Mode 4
     stays rejected; mode 12 was restored and confirmed active in the ring
     (`flush mode 12`).
+
+    **Switcher glitch fixed: snapshot pre-reveal and card shadow (measured
+    2026-12-18).** Two separate causes produced the black card and the bands
+    the user still saw after the clip hold. First, the focused card stayed
+    black for the whole interactive close: the reusable snapshot view starts
+    at alpha 0 while the live portal draws black on this port, and
+    `bridge_switcher_live_fix` returned early whenever
+    `isAnySwitcherVisible` was false, so the handoff never ran before
+    presentation (`SWLIVE page mode=2 liveHid=0 snapA=0.00 ready=1` in the
+    ring with `mondrian-swlive-dump` armed). A visible switcher window
+    (`alpha > 0.01`) while not presented is now mode 4:
+    `bridge_fix_snapshot_image()` and the snapshot reveal (alpha 1) run
+    there, without hiding the live portal; the portal is hidden only in the
+    presented modes 1/2 after the picture is ready, and mode 0 restores it.
+    The held capture `out/final-hold.png` shows Settings on the moving card
+    and `out/final-post.png` the settled switcher. Second, the remaining
+    stripes along the card edges came from the page shadow:
+    `SBAppSwitcherPageShadowView -> SBFView` renders with CA's
+    shadow/filter path and leaves horizontal and vertical green/grey lines
+    in the card's top strip and along its right edge (static capture
+    `out/static-a.png`; the bridge's IOSurface for the PNG itself is uniform
+    in `mondrian-pic-480x1067-1920-0.bgra`). Hiding the page shadow view in
+    `bridge_switcher_walk` removes every one of them (`out/noshadow2.png`,
+    `out/final-post.png`); `/private/var/vm/mondrian-card-shadow` restores
+    it for an A/B. The user confirmed the glitch is gone after this boot;
+    the UI is still laggy, which remains open.
 
     **Idle logging and hook overhead removed (measured 2026-12-18).** The
     living ring was filling at 2.1-3.4 KB/s while the screen was still, and

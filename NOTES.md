@@ -147,10 +147,19 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   (measured 2026-12-18): `bridge_fix_snapshot_image()` puts the bridge's
   cached app PNG (`bridge_app_image_for()`) on the card's
   `SBSwitcherSnapshotImageView` when the server's
-  `XBApplicationSnapshotImage` differs or is blank, reveals the snapshot
-  subtree, and hides the live portal only once that picture is present; the
-  held mid-swipe capture shows the real Settings content while the card
-  moves (`out/swipe-mid-fixed4.png`), and the settled switcher stays clean.
+  `XBApplicationSnapshotImage` differs or is blank. The snapshot container
+  starts at alpha 0 and the live portal draws black here, so a visible
+  switcher window with `alpha > 0.01` before presentation now runs mode 4 in
+  `bridge_switcher_live_fix` (reveal the snapshot subtree, do not hide the
+  portal); modes 1/2 hide the portal after the picture is ready and mode 0
+  restores it. The held capture (`out/final-hold.png`) shows Settings on the
+  moving card, and the settled card is clean (`out/final-post.png`). The
+  stripes left around the card edges were the page shadow:
+  `SBAppSwitcherPageShadowView -> SBFView` draws horizontal/vertical bands
+  through CA's shadow/filter path (`out/static-a.png`); the bridge now hides
+  that view (opt-out `/private/var/vm/mondrian-card-shadow`), leaving no
+  bands (`out/noshadow2.png`). The user confirmed the glitch is gone with
+  Settings; a smaller glitch remained with Photos; lag remains open.
   The 2026-12-18 drag run (`mondrianfb_dbuf=1 mjank=1 mondrianfb_fps=1`) read
   fps/present 103-115, panel 98-114/120, `copy avg 2.4 ms`, `gpuwait
   0-0.2 ms`, balanced `def 57 oth 57` and `flip 114`, with no swap gap over
@@ -585,14 +594,16 @@ an old cached entry returns control status 8 (NOT_FOUND) in a loop. A
 `kAssociate` set therefore starts a fresh hardware scan first and joins from
 its results.
 
-**`SWLIVE` is gated on the switcher being presented, and restores the live
-view.** `SBMainSwitcherWindow` is visible during the app-open transition too;
-hiding the `SBHitTestExtendedView` live portal while it is visible leaves the
-just-opened app black forever. `bridge_switcher_live_fix` now requires
-`SBMainSwitcherControllerCoordinator.sharedInstance.isAnySwitcherVisible` and
-restores the live portal view (`hidden NO`) when the switcher is not presented,
-so Settings and other apps render while the switcher card still shows its
-snapshot.
+**`SWLIVE` hides the live portal only on the presented switcher and reveals
+the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open
+transition too; hiding the `SBHitTestExtendedView` live portal there leaves
+the just-opened app black. The window is often non-hidden at alpha 1 behind an
+app, so pre-presentation (mode 4) only reveals the snapshot view of the
+switcher pages and leaves the portal alone; `isAnySwitcherVisible` (modes 1/2)
+hides the portal once the snapshot picture is ready, and mode 0 restores it
+(`hidden NO`). The card shadow view (`SBAppSwitcherPageShadowView`) is hidden
+in the page walk because CA shadow rendering stripes the card edges on this
+port.
 
 **Wi-Fi link traffic floods the console ring.** With the link up, every RX
 attention without `msdu_done` and invalid REO `buf_id` print a warning per
