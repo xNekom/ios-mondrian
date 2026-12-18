@@ -666,8 +666,14 @@ brightness 41 and `fps 31/50`. Daily still keeps `keepawake=1` until the
 20-cycle soak; idle/wake hooks are gated off without `mondrianautolock=` or
 debug markers. Closing to home is now fluid and glitch-free (user check);
 opening is still slow and glitchy, with mid-zoom captures showing ghosted
-status bars, a black band and a smeared Settings view; replica-paint only
-darkens the backdrop with the wrong gradient (marker removed).
+status bars, a black band and a smeared Settings view. The magenta launch
+surface's chain is `UIImageView -> PBUISnapshotReplicaView ->
+PBUIEffectTrackingReplicaView -> _SBWallpaperSecureWindow`, i.e. the launch
+zoom's wallpaper backdrop: the hook now hides that replica view instead of
+painting it white (`MONDRIAN LAUNCH: hid PBUISnapshotReplicaView`; marker
+`mondrian-replica-show` restores the white fallback), keeping the home screen
+behind the zoom (`out/lr-open-1.png`). `mondrian-replica-paint` painted the
+wrong gradient and was removed.
 
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open

@@ -4241,5 +4241,13 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     logs `PBUISnapshotReplicaView painted` and `PBUIPosterFloatingView painted`
     but turns the backdrop dark-blue ghosting because the hook gradient does
     not match the system Pride wallpaper; the marker was removed and is not
-    the fix. The launch surface's superview chain is logged as
-    `MONDRIAN LAUNCH: sup` to name the launch snapshot view next.
+    the fix. The superview chain of the magenta surface is `UIImageView ->
+    PBUISnapshotReplicaView -> PBUIEffectTrackingReplicaView -> ... ->
+    _SBWallpaperSecureWindow`: it is the launch zoom's wallpaper backdrop,
+    not the app snapshot. Hiding that replica view as soon as `setContents`
+    sees the magenta surface (default; `/private/var/vm/mondrian-replica-show`
+    restores the white fallback) logs `MONDRIAN LAUNCH: hid
+    PBUISnapshotReplicaView` and the mid-zoom capture `out/lr-open-1.png`
+    keeps the home screen behind the zoom without the white/magenta layer;
+    the launch frame budget with one full-screen layer removed is still to be
+    re-measured.
