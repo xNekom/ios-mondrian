@@ -3968,7 +3968,15 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     open/close on mode 12 measured backboardd's animation frames at **24-25
     submits/frame** (15-16 picture-read, 7-8 texture-written, 1 fetch),
     3.3-3.6 ms inside submits and 5.5-5.6 ms in GL calls, with 0 crashes
-    and 0 fence gates; the user's visual check is pending. The same build
+    and 0 fence gates. The user reported on 2026-12-18 that the flicker and
+    bands still persisted with this dylib in mode 12 (the pushed
+    `/private/var/vm/mondrian-gl.dylib` read back byte-identical to the
+    rebuilt library), so the sampler-cache and clear fixes did not remove
+    them. Runtime was switched to **mode 0** (the old coalesced rule with
+    all-unit texture checks and the fetch flush) for a same-boot A/B and
+    confirmed in the ring (`flush mode 0`); if the glitches remain in mode 0
+    the flush rules are ruled out and the snapshot/live-portal handoff in
+    SpringBoard is the next target. The same build
     re-tested mode 4 (no picture-read submit): home/close frames fell to
     **5-7 submits/frame** (0 picture-read, 4 texture-written, 1 fetch) with
     2.1-2.9 ms inside submits, but a static Control Center capture in mode 4
