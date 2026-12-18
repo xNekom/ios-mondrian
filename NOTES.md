@@ -734,11 +734,15 @@ gl-rate fps at 53 C level 0 against 81-112 for home swipes; running
 the reading to 30-40 fps (the row requests compete with the injected drag).
 SpringBoard's bridge timer scanned the ~375-entry Preferences directory on
 the main queue every second; the scan now runs on the prewarm queue. The
-wake poller calls framebuffer selector 101 at 5 Hz while the screen is on
-(20 Hz only with the panel off), cutting its ring lines from 192 to 50 in a
-10 s idle sample; selector 101 still logs every call because the kernel's
-one-shot selector guard only covers selectors below 64. The user's in-hand
-check of opening and carousel is still pending. A respring
+wake poller does not call framebuffer selector 101 while the screen is on:
+0 lines in a 10 s idle sample, from 192 before the poll cut and 50 at 5 Hz.
+The backlight sync sets a resync flag when the panel goes off and the poll
+drops to 50 ms then; measured lock/wake: power key gives `panel blank
+(power key)` and brightness 0, a tap gives `panel wake (touch)`, `panel on
+(dcs)`, `input woke screen` and brightness 41. Selector 101 still logs
+every call because the kernel's one-shot selector guard only covers
+selectors below 64, so panel-off idle still logs about 19 lines a second.
+The user's in-hand check of opening and carousel is still pending. A respring
 that left the panel black (SpringBoard and backlight alive, no frames) showed
 backboardd's MESA log `flush_submit_list: submit failed: -5 (Bad file
 descriptor)` on every buffer: the GPU context was wedged, and a full reboot

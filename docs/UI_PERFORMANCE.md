@@ -4396,8 +4396,15 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     runs on the prewarm serial queue. The wake poller called framebuffer
     selector 101 every 50 ms (20 Hz) with the screen on and logged a kernel
     line per call (the one-shot selector guard only covers selectors below
-    64), 192 lines in a 10 s idle sample. It now polls at 5 Hz while the
-    panel is on and drops back to 50 ms when the panel is off, 50 lines in
-    10 s idle. A fastboot reboot while charging reads 68-74 C before settling
+    64), 192 lines in a 10 s idle sample. It was cut to 5 Hz (50 lines in
+    10 s idle) and now does not call selector 101 at all while the panel is
+    on: 0 lines in a 10 s idle sample, with a resync flag taking a fresh
+    baseline when the backlight goes off. A power-key blank and tap wake
+    still work (`panel blank (power key)`, brightness 0; `panel wake (touch)`,
+    `panel on (dcs)`, `input woke screen`, brightness 41). Panel-off polling
+    stays at 20 Hz and still logs per call, about 19 lines a second; the
+    on-screen idle ring is now dominated by Wi-Fi/80211 txcompl and type
+    get/set lines (~15/s) with 27 CPUFREQ row changes in 10 s. A fastboot
+    reboot while charging reads 68-74 C before settling
     to 40-45 C idle, and the thermal level 1 cap starts at 76 C with release
     below 69 C; testing immediately after boot can therefore run capped.
