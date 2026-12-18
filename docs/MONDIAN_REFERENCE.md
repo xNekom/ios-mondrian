@@ -102,9 +102,13 @@ The PON also owns the reset reasons (`pmic_pon_log`) and the power-off path.
 - Thermal: 60+ zones (`pa`, `cpuss-*`, `gpuss-*`, `cpu-*`, `aoss-*`), values
   in millidegrees.
 - RTC: `rtc-pm8xxx` on the PMK8350 (`rtc@6100`), `/dev/rtc0`. The PMIC RTC
-  belongs to processor 4, so APPS can read but not set it; the port takes the
-  date from `mondriantime=<seconds>` in the boot arguments instead (stamped by
-  `tools/wsl/image.sh`, refreshed by `tools/wsl/cycle.sh`).
+  belongs to processor 4, so APPS can read (it ticks) but not set it;
+  `mondriantime=<seconds>` in the boot arguments stamps a fallback date
+  (`tools/wsl/image.sh`), and since `0676` the SpringBoard hook reads the raw
+  RTC through `kern.mondrian_rtc`, stores `wall - rtc` in
+  `/private/var/mobile/Library/Preferences/mondrian-clock-offset` and sets
+  `rtc + offset` through `kern.mondrian_clock` at boot, so a clock corrected
+  by NTP or `rtc set` survives reboots.
 
 ## Where the raw data is
 

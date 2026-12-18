@@ -87,9 +87,21 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   first four bytes: `ELF` for the firmware, the Mach-O magic for a binary)
   before rebooting, or the boot silently loses a 23 MB upload.
 - **Clock and zone.** The PMK8350 RTC (SPMI PPID `0x61`) belongs to another
-  processor (owner 4), so a write is refused: `mondriantime=<seconds>` seeds the
-  date and `rtc set SECONDS` moves the clock (`0315`); the hook repoints
-  `/var/db/timezone/localtime` and resets `NSTimeZone`.
+  processor (owner 4), so a write is refused, but it ticks (measured:
+  1380590 then 1380595 five seconds later). `0315` seeds the date from
+  `mondriantime=<seconds>` and `rtc set SECONDS` moves the running clock;
+  the hook repoints `/var/db/timezone/localtime` and resets `NSTimeZone`.
+  `0676` exposes the raw counter as `kern.mondrian_rtc` and a validated wall
+  clock setter as `kern.mondrian_clock`. The SpringBoard hook requires two
+  RTC reads one second apart to agree within 2 s (the first read after boot
+  can be stale by thousands of seconds: 1376672 then 1381029), keeps
+  `offset = wall - rtc` in `/private/var/mobile/Library/Preferences/`
+  `mondrian-clock-offset`, updates it when NTP or `rtc set` changes the
+  clock, and applies `rtc + offset` at boot before the fixed `mondriantime`
+  build stamp stands. Measured after a 19:42 boot: kernel logged
+  `MONDRIAN CLOCK: 1797619368 from the command line`, hook logged
+  `MONDRIAN CLOCK: set 1797619724 from rtc 1381171 + offset 1796238553`
+  (host time 1797619752 seconds) and the offset file survived the reboot.
 - **iOS userland.** `0089` handles root-auth ENOTTY; launchd reaches 150
   processes and `0112` injects the UI dylib per daemon. `0090` adds WRITE(10);
   `DKIOCISWRITABLE` must agree or HFS disables writes. Settings, Messages and
