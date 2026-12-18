@@ -4169,3 +4169,13 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     afterwards) did not change the drag stalls: the cost is the full-screen
     layer composite, not the blur materials, and the remaining lever is
     fewer CA passes/layers per transition, not more `eagl` flush tuning.
+    Hiding the live portal in mode 4 as soon as the snapshot is ready (the
+    same condition as modes 1/2, instead of waiting for presentation) cuts
+    the gesture: a held switcher open then reads 69-119 frames/s with gaps
+    of 10-25 ms after one 93-300 ms transition spike, and a quick swipe-up
+    to home reads 96-118 frames/s, where the portal-visible build stayed at
+    6-18 frames/s during the drag. The held capture (`out/hide-hold1.png`)
+    shows the Settings card over the blurred home screen and the Photos
+    card beside it, and the return to home restores the portal (`mode 4 ->
+    0`, `SWLIVE restored live portal view`) with 0 fence gate and 0
+    `CRASH backboardd`.

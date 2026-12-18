@@ -631,8 +631,13 @@ interactive minimize drag runs 6-18 frames/s (75-292 ms gaps, copy max
 125-135 ms) and the released animation 100-137 frames/s, reproduced over
 three warm cycles. At 77 C level 1 capped the minimizing run stayed at
 65-70 ms gaps throughout, so thermal headroom still matters. Reduce
-Transparency did not move these stalls (knob reverted). The remaining lever
-is fewer full-screen CA layers/passes per transition. 0666 fixes the
+Transparency did not move these stalls (knob reverted). Hiding the live
+portal in mode 4 as soon as the snapshot is ready (same condition as modes
+1/2) took the held switcher open from 6-18 to 69-119 frames/s (10-25 ms
+gaps after one 93-300 ms transition spike) and the quick swipe-up to home
+to 96-118 frames/s, with the card picture and the return to home intact;
+what remains is that transition-start spike and the launch composite.
+0666 fixes the
 IOPMrootDomain idle sentinel but with `keepawake=0 autolock=30` the phone
 still did not lock in a short test.
 
