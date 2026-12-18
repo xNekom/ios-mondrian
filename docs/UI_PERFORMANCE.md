@@ -3693,9 +3693,10 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     report thread back on the 10 ms poll default because the IRQ gate of
     `0641` missed rapid swipes with the finger lifted between them; the
     gate stays behind `mondriantouchpoll=0`. `0645`/`0648` double buffer
-    and `0646` timing switching stay in the kernel; the double buffer is
-    off by default (`mondrianfb_dbuf=0` in `tools/boards.py`) until it is
-    proven on the glass. On the 15:17 image the user reports no glitches,
+    and `0646` timing switching stay in the kernel; the double buffer became
+    the default in `tools/boards.py` (`mondrianfb_dbuf=1`) on 2026-12-18 after
+    the switcher fix and drag run below, with `=0` kept as the single-buffer
+    fallback. On the 15:17 image the user reports no glitches,
     touch better but improvable, and the drag still not fluid.
 
 15. **The flush submit is CPU cache writeback, not GPU work (measured
