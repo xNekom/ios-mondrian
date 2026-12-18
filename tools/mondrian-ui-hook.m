@@ -11878,6 +11878,58 @@ mondrian_surface_is_magenta(IOSurfaceRef surface)
 	return magenta;
 }
 
+/*
+ * The launch zoom's wallpaper backdrop is a PBUISnapshotReplicaView in
+ * _SBWallpaperSecureWindow whose surface arrives solid magenta on this port.
+ * Painting it white left a white flash behind every app-open zoom; hiding
+ * the replica view for that launch leaves the home screen/poster visible
+ * instead (measured 2026-12-18: `mondrian-hide-replica` made the mid-zoom
+ * capture clean and removing the full-screen layer is the same direction as
+ * the launch-frame budget). A marker `mondrian-replica-show` keeps the old
+ * white fallback for an A/B.
+ */
+static int
+mondrian_hide_replica_for_launch(id view)
+{
+	id node = view;
+	int depth;
+
+	if (mondrian_file_on("/private/var/vm/mondrian-replica-show")) {
+		return 0;
+	}
+	for (depth = 0; node != nil && depth < 12; depth++) {
+		const char *cn = object_getClassName(node);
+
+		if (cn != NULL && (strstr(cn, "SnapshotReplica") != NULL ||
+		    strstr(cn, "PosterFloating") != NULL)) {
+			static unsigned said;
+			char line[200];
+
+			if ([node respondsToSelector:
+			    sel_registerName("isHidden")] &&
+			    !((BOOL (*)(id, SEL))objc_msgSend)(node,
+			    sel_registerName("isHidden")) &&
+			    [node respondsToSelector:
+			    sel_registerName("setHidden:")]) {
+				((void (*)(id, SEL, BOOL))objc_msgSend)(node,
+				    sel_registerName("setHidden:"), YES);
+				if (said++ < 4) {
+					snprintf(line, sizeof(line),
+					    "MONDRIAN LAUNCH: hid %s\n", cn);
+					say(line);
+				}
+			}
+			return 1;
+		}
+		if (![node respondsToSelector:sel_registerName("superview")]) {
+			break;
+		}
+		node = ((id (*)(id, SEL))objc_msgSend)(node,
+		    sel_registerName("superview"));
+	}
+	return 0;
+}
+
 static void
 mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 {
@@ -11926,8 +11978,14 @@ mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 			id delegate = mondrian_send(self, "delegate");
 			const char *owner = delegate != nil ?
 			    object_getClassName(delegate) : "?";
-			CGColorRef background = CGColorCreateGenericRGB(1, 1, 1, 1);
+			CGColorRef background;
 
+			if (delegate != nil &&
+			    mondrian_hide_replica_for_launch(delegate)) {
+				mondrian_set_contents(self, _cmd, nil);
+				return;
+			}
+			background = CGColorCreateGenericRGB(1, 1, 1, 1);
 			if (said < 8) {
 				char line[192];
 
@@ -11962,8 +12020,14 @@ mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 		id delegate = mondrian_send(self, "delegate");
 		const char *owner = delegate != nil ?
 		    object_getClassName(delegate) : "?";
-		CGColorRef background = CGColorCreateGenericRGB(1, 1, 1, 1);
+		CGColorRef background;
 
+		if (delegate != nil &&
+		    mondrian_hide_replica_for_launch(delegate)) {
+			mondrian_set_contents(self, _cmd, nil);
+			return;
+		}
+		background = CGColorCreateGenericRGB(1, 1, 1, 1);
 		if (said < 8) {
 			char line[192];
 
