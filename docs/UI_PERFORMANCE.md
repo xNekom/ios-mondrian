@@ -3953,7 +3953,14 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     open/close on mode 12 measured backboardd's animation frames at **24-25
     submits/frame** (15-16 picture-read, 7-8 texture-written, 1 fetch),
     3.3-3.6 ms inside submits and 5.5-5.6 ms in GL calls, with 0 crashes
-    and 0 fence gates; the user's visual check is pending.
+    and 0 fence gates; the user's visual check is pending. The same build
+    re-tested mode 4 (no picture-read submit): home/close frames fell to
+    **5-7 submits/frame** (0 picture-read, 4 texture-written, 1 fetch) with
+    2.1-2.9 ms inside submits, but a static Control Center capture in mode 4
+    showed the next-song glyph as a striped green block and a flat green band
+    across the bottom, while mode 12 was clean in the same session. Mode 4
+    stays rejected; mode 12 was restored and confirmed active in the ring
+    (`flush mode 12`).
 
     **Idle logging and hook overhead removed (measured 2026-12-18).** The
     living ring was filling at 2.1-3.4 KB/s while the screen was still, and
