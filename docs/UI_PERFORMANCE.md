@@ -4080,7 +4080,15 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     while frames arrived and the A510 at row 1-3; the 112-cycle ceiling
     remains eagl's ~5 ms GL frame (18 submits) plus the ~2.3 ms panel copy,
     so 120 Hz on the home screen still needs fewer submits or a cheaper
-    frame. These diagnostic runs also drove
+    frame. A runtime **mode 14** experiment skipped the picture-read submit
+    only on the 1440x3200 display canvas (the `prdebug` marker showed 90 of
+    96 submissions there): home swipes fell from 12 submits and 2.7 ms GL to
+    4-7 submits and 1.2-2.4 ms, but Settings then rendered a blank white
+    window and stayed blank until a respring even after returning to mode
+    13; the rule and instrumentation were reverted and the phone is back on
+    mode 13. The display-canvas picture-read submits are needed for app
+    content, so a narrower rule would have to name the programs that can
+    safely skip them. These diagnostic runs also drove
     the SoC to 76-84 C and 0635 capped the clocks (level 1-3) within seconds
     of continuous synthetic swipes, so short bursts at 42 C idle are required
     to measure the governor without the thermal cap.

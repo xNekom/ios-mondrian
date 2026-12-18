@@ -610,7 +610,10 @@ fast attack there pinned it at row 13 (1804 MHz) while idle. At 40.4 C idle,
 two continuous 1.8 s home swipes read `present` 104-111 and `fps` 105-111
 with d1/d2 at 2342-2995 MHz while frames arrived; the remaining limit is
 eagl's ~5 ms GL frame (18 submits) plus the ~2.3 ms panel copy, not the
-clocks. Diagnostic loops of
+clocks. Skipping the picture-read submit on the 1440x3200 display canvas
+(mode 14 experiment) cut home swipes to 4-7 submits and 1.2-2.4 ms GL, but
+Settings rendered blank white until a respring: those submits are required
+for app content, and the experiment was reverted. Diagnostic loops of
 continuous swipes raise the SoC to 76-84 C and trigger the 0635 stepped caps
 (level 1-3), so measure short bursts from ~42 C idle. The runtime flush mode
 is 13 (the compiled default).
