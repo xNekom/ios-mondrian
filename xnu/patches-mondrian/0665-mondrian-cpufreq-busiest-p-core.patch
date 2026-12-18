@@ -1,0 +1,213 @@
+xnu 0665: raise the performance clusters for their busiest core at once
+
+The EPSS governor averaged idle time over all cores of a domain and ran at
+20 Hz with a 1/4-weight EMA. The three A710s are one domain, so a single
+render thread at 100% on one core was only a third of the cluster's busy
+fraction; the average rule held domain 1 near rows 6-10 (1.3-1.65 GHz) while
+it was the frame's critical path, and the X2 domain 1651-1996 MHz (measured
+2026-12-18 during swipes and scrolls). Follow the busiest core of the two
+performance domains (1 = A710, 2 = X2), set their smoothed busy value
+straight to a rising load and hold them at the top while a finger is down
+or a frame was submitted or presented within the last 200 ms (the
+keepalive) so the render thread cannot split across P cores and slip back
+to a half clock; the A510 domain keeps the cluster average and smoothing so
+background work there does not pin that cluster high. Run the governor at
+100 Hz with a time-based one-row-per-50-ms decay so a new load is seen
+within 10 ms while the idle decay stays ~2 s, and keep the thermal ceiling
+ahead of every row write.
+
+diff --git a/bsd/dev/mondrian_cpufreq.c b/bsd/dev/mondrian_cpufreq.c
+index bcc63e4..4a73a92 100644
+--- a/bsd/dev/mondrian_cpufreq.c
++++ b/bsd/dev/mondrian_cpufreq.c
+@@ -13,12 +13,16 @@
+  * keep three domains at 1804/2496/2995 MHz. cpufreqrow=N pins row N instead
+  * (0 is the slowest), which is the one-boot experiment.
+  *
+- * The governor runs every 50 ms on the boot CPU. Each domain's row follows the
+- * busy fraction of its cores, rounded to the nearest row: any new load raises
+- * it at once, and decay is one row per tick, so the phone drops to the bottom
+- * row about two seconds after it goes quiet. Busy time comes from the idle
+- * hook XNU already calls around WFI (processor_idle in ml_processor_info_t),
+- * which needs no scheduler accounting and no floating point.
++ * The governor runs every 10 ms on the boot CPU. The two performance domains
++ * follow their busiest core (the render thread is a single core's worth of
++ * work, which a cluster average understates threefold), rise at once and are
++ * held at the top while a finger is down or a frame was submitted or
++ * presented in the last 200 ms (mondrian_cpufreq_active); the A510 domain
++ * follows the cluster
++ * average. Decay is one row per 50 ms, so the phone drops to the bottom row
++ * about two seconds after it goes quiet. Busy time comes from the idle hook
++ * XNU already calls around WFI (processor_idle in ml_processor_info_t), which
++ * needs no scheduler accounting and no floating point.
+  */
+ #include <sys/param.h>
+ #include <sys/systm.h>
+@@ -46,7 +50,8 @@ int mondrian_cpufreq_start(void);
+ #define MONDRIAN_ALTERNATE_KHZ		300000u
+ 
+ #define MONDRIAN_CPUFREQ_CPUS		8
+-#define MONDRIAN_CPUFREQ_HZ		20	/* ticks a second */
++#define MONDRIAN_CPUFREQ_HZ		100	/* ticks a second */
++extern int mondrian_touch_is_down(void);
+ #define MONDRIAN_CPUFREQ_LOG_NS		1000000000ull
+ 
+ typedef struct {
+@@ -62,6 +67,9 @@ static uint64_t md_idle_enter[MONDRIAN_CPUFREQ_CPUS];
+ static uint64_t md_idle_total[MONDRIAN_CPUFREQ_CPUS];
+ static uint64_t md_idle_seen[MONDRIAN_CPUFREQ_CPUS];
+ static uint64_t md_last;
++static volatile uint64_t md_active_until;
++static uint64_t md_active_span;
++static uint64_t md_decay_at[MONDRIAN_EPSS_DOMAINS];
+ static uint64_t md_log_at[MONDRIAN_EPSS_DOMAINS];
+ static uint32_t md_busy[MONDRIAN_EPSS_DOMAINS];	/* 0..256, smoothed */
+ static int32_t md_ceiling[MONDRIAN_EPSS_DOMAINS] = { -1, -1, -1 };
+@@ -88,6 +96,25 @@ mondrian_cpu_idle(cpu_id_t cpu __unused, boolean_t enter, uint64_t *timeout __un
+ 	}
+ }
+ 
++/*
++ * Called from the GPU submission and presented-frame paths: while work is
++ * being produced the performance clusters stay at their top rows (with a
++ * 200 ms tail); md_tick stops holding them once the frame flow stops.
++ */
++void
++mondrian_cpufreq_active(void)
++{
++	uint64_t now = mach_absolute_time();
++
++	if (now >= md_active_until) {
++		if (md_active_span == 0) {
++			nanoseconds_to_absolutetime(200000000ULL,
++			    &md_active_span);
++		}
++		md_active_until = now + md_active_span;
++	}
++}
++
+ static void
+ md_apply(unsigned int d, uint32_t row, uint64_t now)
+ {
+@@ -137,9 +164,13 @@ md_tick(void)
+ 		return;
+ 	}
+ 	md_last = now;
++	{
++		bool force = mondrian_touch_is_down() ||
++		    now < md_active_until;
++
+ 	for (d = 0; d < MONDRIAN_EPSS_DOMAINS; d++) {
+ 		uint64_t idle = 0, total;
+-		uint32_t ncpu = 0, span, cur, target, busy;
++		uint32_t ncpu = 0, span, cur, target, busy, max_busy = 0;
+ 		unsigned int i;
+ 
+ 		if (md[d].base == 0 || md[d].rows < 2) {
+@@ -147,13 +178,24 @@ md_tick(void)
+ 		}
+ 		for (i = 0; i < topology->num_cpus; i++) {
+ 			uint32_t cpu = topology->cpus[i].cpu_id;
++			uint64_t core_idle;
++			uint32_t core_busy;
+ 
+ 			if (md_cpu_domain(topology->cpus[i].phys_id) != d ||
+ 			    cpu >= MONDRIAN_CPUFREQ_CPUS) {
+ 				continue;
+ 			}
+ 			ncpu++;
+-			idle += md_idle_total[cpu] - md_idle_seen[cpu];
++			core_idle = md_idle_total[cpu] - md_idle_seen[cpu];
++			if (core_idle > window) {
++				core_idle = window;
++			}
++			core_busy = (uint32_t)(((window - core_idle) * 256 +
++			    window / 2) / window);
++			if (core_busy > max_busy) {
++				max_busy = core_busy;
++			}
++			idle += core_idle;
+ 			md_idle_seen[cpu] = md_idle_total[cpu];
+ 		}
+ 		if (ncpu == 0) {
+@@ -164,7 +206,33 @@ md_tick(void)
+ 			idle = total;
+ 		}
+ 		busy = (uint32_t)(((total - idle) * 256 + total / 2) / total);
+-		md_busy[d] = (md_busy[d] * 3 + busy) / 4;
++		/*
++		 * A cluster's clock serves its busiest core. The three A710s
++		 * and the X2 are separate domains, so one render thread at
++		 * 100% on one A710 core is only a third of that cluster's
++		 * average and the average rule held domain 1 near rows 6-10
++		 * (1.3-1.65 GHz) while it was the frame's critical path
++		 * (measured 2026-12-18). The two performance domains follow
++		 * their busiest core, rise at once and are held at the top
++		 * while a finger is down; the A510 domain keeps the cluster
++		 * average and its smoothing so background work there does not
++		 * pin that cluster high.
++		 */
++		if (d != 0) {
++			if (max_busy > busy) {
++				busy = max_busy;
++			}
++			if (force) {
++				busy = 256;
++			}
++			if (busy > md_busy[d]) {
++				md_busy[d] = busy;
++			} else {
++				md_busy[d] = (md_busy[d] * 15 + busy) / 16;
++			}
++		} else {
++			md_busy[d] = (md_busy[d] * 15 + busy) / 16;
++		}
+ 		span = md[d].rows - 1;
+ 		cur = md[d].row;
+ 		target = (md_busy[d] * span + 128) >> 8;
+@@ -187,9 +255,16 @@ md_tick(void)
+ 		if (target > cur) {
+ 			md_apply(d, target, now);	/* new load: at once */
+ 		} else if (target < cur) {
+-			md_apply(d, cur - 1, now);	/* decay: one row a tick */
++			uint64_t decay;
++
++			nanoseconds_to_absolutetime(50000000ULL, &decay);
++			if (now - md_decay_at[d] >= decay) {
++				md_decay_at[d] = now;
++				md_apply(d, cur - 1, now);
++			}
+ 		}
+ 	}
++	}
+ }
+ 
+ static void
+diff --git a/bsd/dev/mondrian_gpu.c b/bsd/dev/mondrian_gpu.c
+index a8d7103..844d911 100644
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -1169,6 +1169,7 @@ static uint32_t mondrian_uc_frame_rate;  /* presented frames a second, last wind
+ static uint32_t mondrian_uc_low_windows; /* consecutive windows at <= 24 frames/s */
+ static uint32_t mondrian_uc_frames;      /* presented frames since boot (note_present) */
+ extern int mondrian_touch_is_down(void);
++extern void mondrian_cpufreq_active(void);
+ static volatile int mondrian_uc_perf_idle;
+ static uint32_t mondrian_uc_wake_logged;
+ static int mondrian_uc_idle_enable = 1;
+@@ -4060,6 +4061,7 @@ mondrian_uc_vote_perf(uint32_t perf)
+ void
+ mondrian_gpu_note_present(void)
+ {
++	mondrian_cpufreq_active();
+ 	mondrian_uc_frames++;
+ }
+ 
+@@ -5109,6 +5111,7 @@ mondrian_gpu_uc_submit(uint64_t ib, uint32_t dwords, uint32_t *fence)
+ 	    (ib & 3ull) != 0) {
+ 		return -1;
+ 	}
++	mondrian_cpufreq_active();
+ 	ring = (uint32_t *)mondrian_cp_ring.va;
+ 	/*
+ 	 * The session's first submission moves the vote, from the idle OPP to

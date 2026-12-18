@@ -1,0 +1,147 @@
+xnu 0664: vote the GPU active OPP on the first submission after the idle vote
+
+The idle vote drops the GPU to index 2 (285 MHz) after half a second at
+<= 24 presented frames a second (0644). Waking it again waited for a finger
+down or two 250 ms presentation windows above 24 frames a second, so the
+first frames of an animation or an app launch after an idle pause ran at
+285 MHz; the mjank logs measured 16-32 ms submit times and 40-100 ms swap
+gaps during that ramp (2026-12-18). Vote the active OPP from the submission
+path as soon as work arrives, before the doorbell, the way the session's
+first submission already does. The idle/active state is now an atomic
+0 active / 1 idle / 2 voting flag so the framebuffer tick and the submission
+path cannot send two HFI votes at once.
+
+diff --git a/bsd/dev/mondrian_gpu.c b/bsd/dev/mondrian_gpu.c
+index f8bae16..a8d7103 100644
+--- a/bsd/dev/mondrian_gpu.c
++++ b/bsd/dev/mondrian_gpu.c
+@@ -1169,7 +1169,8 @@ static uint32_t mondrian_uc_frame_rate;  /* presented frames a second, last wind
+ static uint32_t mondrian_uc_low_windows; /* consecutive windows at <= 24 frames/s */
+ static uint32_t mondrian_uc_frames;      /* presented frames since boot (note_present) */
+ extern int mondrian_touch_is_down(void);
+-static int mondrian_uc_perf_idle;
++static volatile int mondrian_uc_perf_idle;
++static uint32_t mondrian_uc_wake_logged;
+ static int mondrian_uc_idle_enable = 1;
+ 
+ static const struct mondrian_power_level mondrian_power_levels[13] = {
+@@ -4077,15 +4078,20 @@ mondrian_gpu_idle_tick(void)
+ 	}
+ 	now = mach_absolute_time();
+ 	if (mondrian_uc_perf_idle != 0 && mondrian_touch_is_down()) {
+-		if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
+-			mondrian_uc_perf_idle = 0;
+-			mondrian_uc_low_windows = 0;
+-			printf("MONDRIAN GPU: active vote %u (%u MHz) acked (touch)\n",
+-			    mondrian_gpu_perf,
+-			    mondrian_gpu_perf != 0 ?
+-			    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
+-			    1000000u : 0);
+-			mondrian_log_flush_now();
++		if (mondrian_uc_perf_idle == 1 &&
++		    __sync_bool_compare_and_swap(&mondrian_uc_perf_idle, 1, 2)) {
++			if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
++				mondrian_uc_perf_idle = 0;
++				mondrian_uc_low_windows = 0;
++				printf("MONDRIAN GPU: active vote %u (%u MHz) acked (touch)\n",
++				    mondrian_gpu_perf,
++				    mondrian_gpu_perf != 0 ?
++				    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
++				    1000000u : 0);
++				mondrian_log_flush_now();
++			} else {
++				mondrian_uc_perf_idle = 1;
++			}
+ 		}
+ 		return;
+ 	}
+@@ -4120,25 +4126,33 @@ mondrian_gpu_idle_tick(void)
+ 		if (mondrian_uc_low_windows < 2) {
+ 			return;
+ 		}
+-		if (mondrian_uc_vote_perf(mondrian_uc_idle_perf) == 1) {
+-			mondrian_uc_perf_idle = 1;
+-			mondrian_uc_low_windows = 0;
+-			printf("MONDRIAN GPU: idle vote %u (%u MHz) %u frames/s\n",
+-			    mondrian_gpu_perf,
+-			    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
+-			    1000000u, rate);
+-			mondrian_log_flush_now();
++		if (__sync_bool_compare_and_swap(&mondrian_uc_perf_idle, 0, 2)) {
++			if (mondrian_uc_vote_perf(mondrian_uc_idle_perf) == 1) {
++				mondrian_uc_perf_idle = 1;
++				mondrian_uc_low_windows = 0;
++				printf("MONDRIAN GPU: idle vote %u (%u MHz) %u frames/s\n",
++				    mondrian_gpu_perf,
++				    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
++				    1000000u, rate);
++				mondrian_log_flush_now();
++			} else {
++				mondrian_uc_perf_idle = 0;
++			}
+ 		}
+-	} else if (rate > 24 || mondrian_touch_is_down()) {
+-		if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
+-			mondrian_uc_perf_idle = 0;
+-			mondrian_uc_low_windows = 0;
+-			printf("MONDRIAN GPU: active vote %u (%u MHz) acked (%u frames/s)\n",
+-			    mondrian_gpu_perf,
+-			    mondrian_gpu_perf != 0 ?
+-			    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
+-			    1000000u : 0, rate);
+-			mondrian_log_flush_now();
++	} else if (mondrian_uc_perf_idle == 1 && (rate > 24 || mondrian_touch_is_down())) {
++		if (__sync_bool_compare_and_swap(&mondrian_uc_perf_idle, 1, 2)) {
++			if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
++				mondrian_uc_perf_idle = 0;
++				mondrian_uc_low_windows = 0;
++				printf("MONDRIAN GPU: active vote %u (%u MHz) acked (%u frames/s)\n",
++				    mondrian_gpu_perf,
++				    mondrian_gpu_perf != 0 ?
++				    mondrian_power_levels[13 - mondrian_gpu_perf].hz /
++				    1000000u : 0, rate);
++				mondrian_log_flush_now();
++			} else {
++				mondrian_uc_perf_idle = 1;
++			}
+ 		}
+ 	}
+ }
+@@ -5124,9 +5138,36 @@ mondrian_gpu_uc_submit(uint64_t ib, uint32_t dwords, uint32_t *fence)
+ 			mondrian_log_flush_now();
+ 		}
+ 	}
+-	/* The idle/active vote is decided in mondrian_gpu_idle_tick (0644). */
++	/*
++	 * The idle/active vote is decided in mondrian_gpu_idle_tick (0644),
++	 * and a submission wakes the active OPP at once: the idle vote drops
++	 * the GPU to index 2 (285 MHz) after half a second at <= 24 presented
++	 * frames a second, and waiting for the two 250 ms presentation windows
++	 * (or a finger down) kept the first frames of an animation or a launch
++	 * at 285 MHz, where a submit cost 16-32 ms (measured 2026-12-18). Any
++	 * submission is work the GPU must run now, so vote the active OPP here
++	 * before the doorbell the way the session's first submit does.
++	 */
+ 	if (mondrian_uc_idle_enable != 0) {
+ 		mondrian_uc_last_submit = mach_absolute_time();
++		if (mondrian_uc_perf_idle == 1 && mondrian_uc_active_perf != 0 &&
++		    mondrian_uc_gmu != 0 &&
++		    __sync_bool_compare_and_swap(&mondrian_uc_perf_idle, 1, 2)) {
++			if (mondrian_uc_vote_perf(mondrian_uc_active_perf) == 1) {
++				mondrian_uc_perf_idle = 0;
++				mondrian_uc_low_windows = 0;
++				if (mondrian_uc_wake_logged++ < 8) {
++					printf("MONDRIAN GPU: active vote %u (%u MHz)"
++					    " acked (submit)\n", mondrian_gpu_perf,
++					    mondrian_gpu_perf != 0 ?
++					    mondrian_power_levels[13 -
++					    mondrian_gpu_perf].hz / 1000000u : 0);
++					mondrian_log_flush_now();
++				}
++			} else {
++				mondrian_uc_perf_idle = 1;
++			}
++		}
+ 	}
+ 	/* Everything from here reads GPU registers, the diagnostics too. */
+ 	seq = mondrian_uc_fence + 1;
