@@ -2876,6 +2876,7 @@ typedef struct {
 	id snap;
 	id liveRoot;
 	id shadow;
+	id wallpaper;
 	bool sceneInLive;
 } bridge_page_parts;
 
@@ -2912,6 +2913,10 @@ bridge_collect_parts(id view, int depth, bool inLive,
 		if (p->shadow == nil &&
 		    strstr(cn, "SBAppSwitcherPageShadowView") != NULL) {
 			p->shadow = view;
+		}
+		if (p->wallpaper == nil &&
+		    strstr(cn, "SBWallpaperEffectView") != NULL) {
+			p->wallpaper = view;
 		}
 	}
 	if (![view respondsToSelector:sel_registerName("subviews")]) {
@@ -3023,7 +3028,7 @@ bridge_switcher_walk(id view, int depth, int mode)
 	if (cn != NULL && strstr(cn, "SBAppSwitcherPageView") != NULL) {
 		static int dumped;
 		bridge_page_parts parts;
-		id live, snap, liveRoot, shadow;
+		id live, snap, liveRoot, shadow, wallpaper;
 		bool ready = false;
 		bool cache_hit = false;
 
@@ -3033,6 +3038,7 @@ bridge_switcher_walk(id view, int depth, int mode)
 		snap = parts.snap;
 		liveRoot = parts.liveRoot;
 		shadow = parts.shadow;
+		wallpaper = parts.wallpaper;
 		if (!dumped && mode != 0 &&
 		    bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
 			int budget = 120;
@@ -3068,6 +3074,30 @@ bridge_switcher_walk(id view, int depth, int mode)
 					bridge_chain_line(
 					    "SWLIVE hid card shadow view");
 				}
+			}
+		}
+
+		/*
+		 * Each switcher page carries an SBWallpaperEffectView ->
+		 * PBUIFakeBlurView -> PBUISnapshotReplicaView subtree
+		 * (measured 2026-12-18 from the page dump: alpha 0.32, its
+		 * UIImageView carries a blank 1080x2400 image). It is a
+		 * full-screen fake-blur layer per card during the carousel
+		 * drag; the real switcher backdrop already comes from the
+		 * switcher window, so hide this copy unless the A/B marker
+		 * /private/var/vm/mondrian-card-wallpaper asks for it.
+		 */
+		if (wallpaper != nil &&
+		    !((BOOL (*)(id, SEL))objc_msgSend)(wallpaper,
+		    sel_registerName("isHidden")) &&
+		    !bridge_file_on("/private/var/vm/mondrian-card-wallpaper")) {
+			static bool wallpaper_said;
+
+			((void (*)(id, SEL, BOOL))objc_msgSend)(wallpaper,
+			    sel_registerName("setHidden:"), YES);
+			if (!wallpaper_said) {
+				wallpaper_said = true;
+				bridge_chain_line("SWLIVE hid card wallpaper effect");
 			}
 		}
 

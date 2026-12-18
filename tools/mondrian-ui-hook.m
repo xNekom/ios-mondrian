@@ -11888,6 +11888,55 @@ mondrian_surface_is_magenta(IOSurfaceRef surface)
  * the launch-frame budget). A marker `mondrian-replica-show` keeps the old
  * white fallback for an A/B.
  */
+static void
+mondrian_launch_chain_log(id delegate, size_t w, size_t h)
+{
+	id node;
+	int depth;
+	char line[700];
+
+	if (access("/private/var/vm/mondrian-launchsup", F_OK) != 0) {
+		return;
+	}
+	node = delegate;
+	line[0] = '\0';
+	snprintf(line, sizeof(line), "MONDRIAN LAUNCH: chain %zux%zu",
+	    w, h);
+	for (depth = 0; node != nil && depth < 12; depth++) {
+		const char *cn = object_getClassName(node);
+		size_t used = strlen(line);
+		CGPoint ctr = CGPointZero;
+		int item = 0, layout = 0, app = 0, bid = 0;
+
+		if ([node respondsToSelector:
+		    sel_registerName("displayItem")]) {
+			item = 1;
+		}
+		if ([node respondsToSelector:
+		    sel_registerName("appLayout")]) {
+			layout = 1;
+		}
+		if ([node respondsToSelector:
+		    sel_registerName("application")]) {
+			app = 1;
+		}
+		if ([node respondsToSelector:
+		    sel_registerName("bundleIdentifier")]) {
+			bid = 1;
+		}
+		snprintf(line + used, sizeof(line) - used,
+		    " > %s(item%d layout%d app%d bid%d)",
+		    cn != NULL ? cn : "?", item, layout, app, bid);
+		if (![node respondsToSelector:sel_registerName("superview")]) {
+			break;
+		}
+		node = ((id (*)(id, SEL))objc_msgSend)(node,
+		    sel_registerName("superview"));
+		(void)ctr;
+	}
+	say(line);
+}
+
 static int
 mondrian_hide_replica_for_launch(id view)
 {
@@ -11980,6 +12029,11 @@ mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 			    object_getClassName(delegate) : "?";
 			CGColorRef background;
 
+			if (delegate != nil) {
+				mondrian_launch_chain_log(delegate,
+				    CGImageGetWidth((CGImageRef)contents),
+				    CGImageGetHeight((CGImageRef)contents));
+			}
 			if (delegate != nil &&
 			    mondrian_hide_replica_for_launch(delegate)) {
 				mondrian_set_contents(self, _cmd, nil);
@@ -12022,6 +12076,11 @@ mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 		    object_getClassName(delegate) : "?";
 		CGColorRef background;
 
+		if (delegate != nil) {
+			mondrian_launch_chain_log(delegate,
+			    IOSurfaceGetWidth((IOSurfaceRef)contents),
+			    IOSurfaceGetHeight((IOSurfaceRef)contents));
+		}
 		if (delegate != nil &&
 		    mondrian_hide_replica_for_launch(delegate)) {
 			mondrian_set_contents(self, _cmd, nil);
