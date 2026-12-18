@@ -546,6 +546,19 @@ main(int argc, char **argv)
 		printf("MONDRIAN AGG: holding aggregate %u\n", (unsigned)agg);
 		fflush(stdout);
 		/*
+		 * Keep the aggregate and default output alive without starting an
+		 * IOProc on silence. Measured 2026-12-18: the process still spun
+		 * its internal audio threads at ~52% of one core even with this
+		 * pause() path, so the hook now spawns it only when
+		 * /private/var/vm/mondrian-audio-hold exists; the bring-up bridge
+		 * runs only when /private/var/vm/mondrian-sound-bridge exists.
+		 */
+		if (access("/private/var/vm/mondrian-sound-bridge", F_OK) != 0) {
+			for (;;) {
+				(void)pause();
+			}
+		}
+		/*
 		 * Autonomous system-sound probe: with the marker present, report the
 		 * default output the system sees and play one AudioToolbox system
 		 * sound, so the ring shows whether a client other than this one

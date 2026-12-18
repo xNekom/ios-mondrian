@@ -124,6 +124,8 @@ extern kern_return_t bootstrap_look_up(mach_port_t bootstrap_port,
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <signal.h>
 
 /*
  * The daemons' stderr is /dev/null, so the traces go to the system console:
@@ -3478,6 +3480,66 @@ proc_probe_once(void)
 		say(line);
 	}
 	free(buf);
+}
+
+/*
+ * One early-boot restart for the daemons that come up in a polling loop.
+ * Measured 2026-12-18 on the daily image: `vmd` stays at ~96% of one core,
+ * `mediaserverd` at ~50%, `bluetoothd` at ~44% and launchd at ~48% from boot
+ * until they are killed; vmd is launched once (no KeepAlive) and does not
+ * return, while mediaserverd and bluetoothd are respawned by launchd and then
+ * idle under 1% (warmth fell 56.4 C to 40.4 C, cluster 2 still row 12/20).
+ * Kill them once, 60 s after SpringBoard loads this hook and only while the
+ * boot is fresh (under 15 minutes), so a later respring does not cut audio.
+ */
+static void *
+mondrian_reap_spinners(void *unused)
+{
+	static const char *const names[] = {
+		"vmd", "mediaserverd", "bluetoothd"
+	};
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+	struct kinfo_proc *procs;
+	struct timeval boot;
+	size_t size = 0, count, i, w;
+	int bt_mib[2] = { CTL_KERN, KERN_BOOTTIME };
+	struct timeval now;
+
+	(void)unused;
+	(void)sleep(60);
+	size = sizeof(boot);
+	if (sysctl(bt_mib, 2, &boot, &size, NULL, 0) != 0 ||
+	    gettimeofday(&now, NULL) != 0 ||
+	    now.tv_sec - boot.tv_sec > 900) {
+		return NULL;
+	}
+	size = 0;
+	if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || size == 0) {
+		return NULL;
+	}
+	procs = malloc(size);
+	if (procs == NULL) {
+		return NULL;
+	}
+	if (sysctl(mib, 4, procs, &size, NULL, 0) != 0) {
+		free(procs);
+		return NULL;
+	}
+	count = size / sizeof(*procs);
+	for (i = 0; i < count; i++) {
+		for (w = 0; w < sizeof(names) / sizeof(names[0]); w++) {
+			if (strcmp(procs[i].kp_proc.p_comm, names[w]) != 0) {
+				continue;
+			}
+			if (kill(procs[i].kp_proc.p_pid, SIGKILL) == 0) {
+				mondrian_probe_fmt(
+				    "MONDRIAN REAP: killed %s[%d]\n",
+				    names[w], (int)procs[i].kp_proc.p_pid);
+			}
+		}
+	}
+	free(procs);
+	return NULL;
 }
 
 /*
@@ -22846,13 +22908,24 @@ mondrian_install_ui_hooks(void)
 		mondrian_layer_probe_install();
 	}
 	if (getprogname() != NULL && strcmp(getprogname(), "SpringBoard") == 0) {
-		pthread_t opener;
+		pthread_t opener, reap;
 
 		mondrian_safari_dom_pref();
 		if (pthread_create(&opener, NULL, mondrian_open_thread, NULL) == 0) {
 			(void)pthread_detach(opener);
 		}
-		if (boot_arg_set("mondrianaudio=1")) {
+		if (pthread_create(&reap, NULL, mondrian_reap_spinners, NULL) == 0) {
+			(void)pthread_detach(reap);
+		}
+		/*
+		 * The held aggregate exists to give CoreAudio a default output;
+		 * measured 2026-12-18 its HAL threads keep the process at ~53% of
+		 * one core (and the X2 cluster at row 12/20) even when the bridge
+		 * IOProc is off. Keep it off by default and arm it per audio
+		 * experiment with /private/var/vm/mondrian-audio-hold.
+		 */
+		if (boot_arg_set("mondrianaudio=1") &&
+		    access("/private/var/vm/mondrian-audio-hold", F_OK) == 0) {
 			pthread_t client;
 
 			if (pthread_create(&client, NULL, mondrian_audio_client,
