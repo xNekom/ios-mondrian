@@ -662,18 +662,24 @@ and HID keys in `AppleCLCD::fInputEvents` (IOMobileFramebuffer selector 101)
 and a 50 ms SpringBoard poller (only with the autolock token/marker) calls the
 wake entry on a change. Measured: `MONDRIAN WAKE: input woke screen`,
 brightness 41 and `fps 1` then 24/20/10 after a touch; home key gives
-brightness 41 and `fps 31/50`. Daily still keeps `keepawake=1` until the
-20-cycle soak; idle/wake hooks are gated off without `mondrianautolock=` or
-debug markers. Closing to home is now fluid and glitch-free (user check);
-opening is still slow and glitchy, with mid-zoom captures showing ghosted
-status bars, a black band and a smeared Settings view. The magenta launch
-surface's chain is `UIImageView -> PBUISnapshotReplicaView ->
-PBUIEffectTrackingReplicaView -> _SBWallpaperSecureWindow`, i.e. the launch
-zoom's wallpaper backdrop: the hook now hides that replica view instead of
-painting it white (`MONDRIAN LAUNCH: hid PBUISnapshotReplicaView`; marker
-`mondrian-replica-show` restores the white fallback), keeping the home screen
-behind the zoom (`out/lr-open-1.png`). `mondrian-replica-paint` painted the
-wrong gradient and was removed.
+brightness 41 and `fps 31/50`. A 20-cycle soak at `autolock=15`: 19 cycles
+complete lock (brightness 0, lock screen up), wake on input and unlock to
+home; cycle 6 stayed unlocked with repeated Auto proposals, one flake to
+watch. Daily still keeps `keepawake=1` until 20/20; idle/wake hooks are gated
+off without `mondrianautolock=` or debug markers. Closing to home is now
+fluid and glitch-free (user check); opening is still slow and glitchy (user:
+white/black flash plus bands), with mid-zoom captures showing ghosted status
+bars, a black band and a smeared Settings view. Magenta launch surfaces are
+in `PBUISnapshotReplicaView`/`SBWallpaperEffectView`: `UIImageView ->
+PBUISnapshotReplicaView -> PBUIWallpaperView -> PBUIFakeBlurView ->
+SBWallpaperEffectView -> ... -> SBAppSwitcherPageView` (the card wallpaper
+effect) and the wallpaper-window replica. The hook hides those replica views
+(`MONDRIAN LAUNCH: hid PBUISnapshotReplicaView`; marker
+`mondrian-replica-show` restores white fallback), and the layer bridge hides
+the page `SBWallpaperEffectView` (`SWLIVE hid card wallpaper effect`;
+`/private/var/vm/mondrian-card-wallpaper` opt-out): carousel swipes read
+59/42, 33/107 (gap max 17 ms), 68 fps at 44 C against 55-57 before.
+`mondrian-replica-paint` painted the wrong gradient and was removed.
 
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open

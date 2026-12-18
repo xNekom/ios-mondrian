@@ -1252,9 +1252,15 @@ and they stay in the ring after the gesture).
   moves while `screenIsOn` is false. Measured on the diagnostic autolock boot:
   after the 30 s lock a touch logs `MONDRIAN WAKE: input woke screen`,
   brightness 41, `fps 1` then 24/20/10 and the lock screen; a home key wakes
-  to brightness 41 and `fps 31/50`. The daily image still keeps `keepawake=1`
-  until the 20-cycle soak closes phase 2.5; the idle and wake hooks stay gated
-  off without `mondrianautolock=` or the debug markers.
+  to brightness 41 and `fps 31/50`. A 20-cycle soak with `autolock=15` ran at
+  40-45 C level 0: 19 cycles logged `MONDRIAN LOCK: ui 1`, brightness 3 then
+  0, lock screen up, `MONDRIAN WAKE: input woke screen`, brightness 41,
+  `MONDRIAN LOCK: ui 0` and lock screen gone; cycle 6 stayed unlocked (no
+  lock lines) with repeated Auto proposals and the script's touches landing on
+  the UI, so one cycle of the soak still needs a root-cause fix or a longer
+  wait. The daily image still keeps `keepawake=1` until the 20-cycle soak
+  closes phase 2.5; the idle and wake hooks stay gated off without
+  `mondrianautolock=` or the debug markers.
 
 - **An app launch that times out freezes the compositor.** Measured chain, all
   in the ring: SpringBoard's launch thread waits on an `os_unfair_lock` inside
@@ -4248,6 +4254,20 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     sees the magenta surface (default; `/private/var/vm/mondrian-replica-show`
     restores the white fallback) logs `MONDRIAN LAUNCH: hid
     PBUISnapshotReplicaView` and the mid-zoom capture `out/lr-open-1.png`
-    keeps the home screen behind the zoom without the white/magenta layer;
-    the launch frame budget with one full-screen layer removed is still to be
-    re-measured.
+    keeps the home screen behind the zoom without the white/magenta layer.
+    With the replica hidden, the diagnostic launch budget at 44 C
+    (`autolock=15` image, `fps`/`mjank`) reads 46 then 57 frames/s (max gap
+    124 ms then 11 ms) for the first open, 96/53 on the warm relaunch with a
+    152 ms start gap and 20-23 ms GPU submits, and 136 then 6 frames/s on the
+    third; one full-screen layer is gone but the 20-84 ms GPU submit at the
+    start of the zoom remains. The `1080x2400` magenta surfaces come from
+    `SBWallpaperEffectView` inside `SBAppSwitcherPageView` (page subtree:
+    `UIImageView -> PBUISnapshotReplicaView -> PBUIWallpaperView ->
+    PBUIFakeBlurView -> SBWallpaperEffectView`), so the switcher page walk now
+    hides that wallpaper effect too (`SWLIVE hid card wallpaper effect`,
+    opt-out `/private/var/vm/mondrian-card-wallpaper`). At 44 C the same
+    carousel swipes read 59/42 then 33/107 then 68 frames/s (the 107 burst has
+    gap max 17 ms) against 55-57 earlier, with the Photos and Settings cards
+    intact. The user still describes the app-open glitch as a white/black
+    flash plus bands; the launch transition's snapshot view is the next
+    target.
