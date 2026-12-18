@@ -4323,9 +4323,21 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     snapshot filled com.apple.Preferences`), falling back to staying hidden
     if no PNG exists. Measured 2026-12-18 on the daily image: the first
     Settings open hid the black surface and filled the Preferences PNG at
-    +150 ms (0 `fence gate`/`CRASH backboardd`); the second open's 1440x3200
-    surface already sampled `f3f2f8/fdfdfe/fdfdfe/f3f5fc/edeced` at +60 ms
-    through `SBCrossfadeView`, so it needed no hide or fill. Two traps bound
+    +150 ms (0 `fence gate`/`CRASH backboardd`). The warm open's 1440x3200
+    surface through `SBCrossfadeView` sampled `f3f2f8/fdfdfe/fdfdfe/f3f5fc/
+    edeced` at +60..+400 ms, but it is a stale light placeholder, not the
+    app picture, and leaving it visible left a dark dip when SpringBoard
+    crossfaded to the live app. The hook now treats any detached 1440x3200
+    `UIImageView` IOSurface in SpringBoard as the launch placeholder, hides
+    it, verifies at +10..200 ms that its superview chain contains
+    `SBFullscreenZoomView`/`SBCrossfadeView`, fills it from the bridge PNG
+    (logging `hid zoom placeholder snapshot` and `zoom snapshot filled
+    com.apple.Preferences`), and restores it if no PNG exists. `tools/
+    rowtrace.py` samples 20 panel rows per round (~25-35 ms): before the fix
+    a warm open fell from home green to neutral dark frames (row averages
+    #242422/#3c3e38) before the white app; after the fix a cold open rose
+    monotonically (147 -> 242 brightness, 0 dark samples) and a warm open
+    stayed bright (no sample below 187 average). Two traps bound
     what a capture
     proves: `tools/usb-ring.py screen` takes about 5.1 s per 720x1600 frame
     (one row request at a time), so any screenshot taken during a transition
@@ -4376,3 +4388,16 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     parallel with the synthetic swipe drops the same drag to 30-40 fps because
     the row requests compete with the injected touch. The user's in-hand
     check of opening and carousel remains the deciding test.
+
+    **Background work moved off SpringBoard's main thread (measured
+    2026-12-18).** The bridge's 500 ms timer ran `bridge_prewarm_step` every
+    second on the main queue, walking the ~375-entry Preferences directory
+    (stat on each snapshot PNG, opendir/readdir for all entries); the scan now
+    runs on the prewarm serial queue. The wake poller called framebuffer
+    selector 101 every 50 ms (20 Hz) with the screen on and logged a kernel
+    line per call (the one-shot selector guard only covers selectors below
+    64), 192 lines in a 10 s idle sample. It now polls at 5 Hz while the
+    panel is on and drops back to 50 ms when the panel is off, 50 lines in
+    10 s idle. A fastboot reboot while charging reads 68-74 C before settling
+    to 40-45 C idle, and the thermal level 1 cap starts at 76 C with release
+    below 69 C; testing immediately after boot can therefore run capped.

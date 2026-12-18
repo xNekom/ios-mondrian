@@ -690,8 +690,22 @@ clamping it skipped the real Auto descriptor (daily boot never locked until
 the fix). On the daily boot after the fix, Auto clamps 300 -> 120 and the
 panel blanks with `LOCK: ui 1` at 120 s, 42.4 C level 0. Idle/wake hooks are
 gated off without `mondrianautolock=`, `mondriankeepawake=0` or debug markers. Closing to home is fluid and
-glitch-free (user check). Opening had a white/black flash and banded
-mid-zoom frames, and carousel drags felt slower than home swipes. A fresh Preferences process paints Settings flat white on this GLES port:
+glitch-free (user check); carousel drags measured 113-118 gl-rate fps at
+53 C level 0. Opening had a white/black flash and banded mid-zoom frames:
+the launch zoom's detached 1440x3200 `UIImageView` placeholder surface is
+all-black on cold opens and a stale light/blank snapshot on warm opens,
+and the hook only hid the all-black case. It now hides any detached
+1440x3200 full-screen `UIImageView` placeholder in SpringBoard, checks at
++10..200 ms that it is inside `SBFullscreenZoomView`/`SBCrossfadeView`, and
+fills it from the bridge snapshot PNG (restoring it if no PNG exists).
+`tools/rowtrace.py` (20 rows per round, ~25-35 ms per sample) caught the
+old launch dipping to neutral dark frames (row averages #242422/#3c3e38)
+before the white app; with the fill a cold open is monotonic 147 -> 242
+brightness with no dark sample and a warm open logs `hid zoom placeholder
+snapshot` then `zoom snapshot filled com.apple.Preferences`. A fastboot
+reboot while charging reads 68-74 C before settling to 40-45 C idle; the
+level 1 cap starts at 76 C and releases below 69 C, so a phone tested right
+after boot can be capped. A fresh Preferences process paints Settings flat white on this GLES port:
 the root/table layers carry `systemGroupedBackground` 0.95/0.95/0.97 (measured
 from the app's live layer tree) but the panel shows white, while UIKit's
 `drawViewHierarchy` snapshot at 2.25x draws the grey grouped cards; neither
@@ -718,7 +732,13 @@ read page timings with the marker off). Carousel drags measured 113-118
 gl-rate fps at 53 C level 0 against 81-112 for home swipes; running
 `usb-ring.py fps` row sampling in parallel with the synthetic swipe dropped
 the reading to 30-40 fps (the row requests compete with the injected drag).
-The user's in-hand check of opening and carousel is still pending. A respring
+SpringBoard's bridge timer scanned the ~375-entry Preferences directory on
+the main queue every second; the scan now runs on the prewarm queue. The
+wake poller calls framebuffer selector 101 at 5 Hz while the screen is on
+(20 Hz only with the panel off), cutting its ring lines from 192 to 50 in a
+10 s idle sample; selector 101 still logs every call because the kernel's
+one-shot selector guard only covers selectors below 64. The user's in-hand
+check of opening and carousel is still pending. A respring
 that left the panel black (SpringBoard and backlight alive, no frames) showed
 backboardd's MESA log `flush_submit_list: submit failed: -5 (Bad file
 descriptor)` on every buffer: the GPU context was wedged, and a full reboot
@@ -734,15 +754,15 @@ the page `SBWallpaperEffectView` (`SWLIVE hid card wallpaper effect`;
 `/private/var/vm/mondrian-card-wallpaper` opt-out): carousel swipes read
 59/42, 33/107 (gap max 17 ms), 68 fps at 44 C against 55-57 before.
 `mondrian-replica-paint` painted the wrong gradient and was removed. The
-launch zoom's app snapshot (`UIImageView > UIView > SBFullscreenZoomView >
-... > SBDeviceApplicationSceneView`) is a 1440x3200 IOSurface that stays
-all-black through +400 ms; the hook hides it (`MONDRIAN LAUNCH: hid black zoom
-snapshot`, opt-out `/private/var/vm/mondrian-black-zoom-show`), resolves the
-launching bundle from the superview chain and fills the view from the bridge's
+launch zoom's placeholder (`UIImageView > UIView > SBFullscreenZoomView >
+... > SBCrossfadeView > SBDeviceApplicationSceneView`) is a detached
+1440x3200 IOSurface that stays all-black on cold opens and carries a stale
+light f3f2f8/fdfdfe/edeced snapshot on warm opens. The hook hides either
+form (`MONDRIAN LAUNCH: hid black/blank/zoom placeholder snapshot`, opt-out
+`/private/var/vm/mondrian-black-zoom-show`), resolves the launching bundle
+from the superview chain and fills the view from the bridge's
 `mondrian-app-snap-<bid>.png` (`MONDRIAN LAUNCH: zoom snapshot filled
-com.apple.Preferences` on the first daily Settings open), staying hidden if
-there is no PNG. The second daily open already had a real 1440x3200 surface
-(`f3f2f8/...`) through `SBCrossfadeView` at +60 ms and needed neither.
+com.apple.Preferences`), restoring the placeholder if no PNG exists.
 `usb-ring.py screen` takes ~5.1 s per
 frame, so transition screenshots are row-torn composites, not real frames;
 judge animation glitches by hand. Seven unconfirmed boots mark `boot_a`
