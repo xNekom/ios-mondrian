@@ -245,9 +245,54 @@ bytes) and the stock firmware:
     MONDRIAN VENUS: pas shutdown(9) -> rc=0 transport=0 result=0
 
 The 720p Y samples change between frames (`4b 4c 51 51`, `51 4c 51 51`,
-`51 93 ...`), and the session closes cleanly. Larger than 720p (1080p raw =
-3,133,440 bytes per slot) would need another layout change; the present one is
-sized for the frames a VideoToolbox bridge needs first.
+`51 93 ...`), and the session closes cleanly. Larger than 720p needs the
+1080p layout in `0680` (next section).
+
+## 1080p: 1920x1080 and 1080x1920 decode 60/60 (measured 2026-12-18)
+
+`0680` moves the buffer window after the UC region: `0xaca00000..0xb7000000`
+(166 MiB, below the `0xb8000000` splash). DPB and RAW are 8 slots of 4 MiB
+each, COMV 24 MiB per bank, BIN 16 MiB, NON_COMV/LINE 4 MiB, PARTIAL/PERSIST
+2 MiB, and the 2 MiB bitstream window starts the span; the 512 KiB SMMU
+page-table pool still fits the range. A 1920x1080 picture aligns to
+1920x1088 (`raw=3133440`); 1080x1920 aligns to 1152x1920
+(`stride=0x4800780/0x48003c0`, `raw=3317760`), which is why RAW uses a 4 MiB
+slot rather than the 3 MiB a landscape picture alone needs.
+
+`tools/mondrian-venusd.c` also has to stop its frame reader at kernel EOF:
+the read returns 0 bytes when EOS is done, and the old `done == 0 ? 0 : -1`
+left the previous header in place and resent the last frame in a tight loop;
+venusd then sat in its 30 s `reader_done` wait before answering EOS and
+blocked the next session. Returning -1 on a zero-byte read fixes both.
+
+On the diagnostic boot with `mondrianvideo=1`, `vpu20_4v.mbn`, `venus.on`,
+`venusd` and `vtvenus` installed:
+
+    avplay 1920x1080: 60 frames in 6.0 s, 1920x1080 420v, exit 0
+    server: OPEN codec=2 hint=1920x1080
+    server: reusing powered Venus
+    server: subcr res=0x7800438 depth=0x80008 min=6 prof=2 lvl=5 tier=0 color=0x34021202
+    server: picture 1920x1080 dst=1920x1088 stride=0x7800440/0x7800220 raw=3133440
+    server: EOS at 60 AUs / DRAIN ack / frame 0..59 ready
+    server: loop end rc=0 frames=60 acked=1 errors=0
+    mondrian-venusd: client disconnected frames 60
+    avplay 1080x1920: 60 frames in 6.0 s, 1080x1920 420v, exit 0
+    server: subcr res=0x4380780 depth=0x80008 min=6 prof=2 lvl=5 tier=0 color=0x34021202
+    server: picture 1080x1920 dst=1152x1920 stride=0x4800780/0x48003c0 raw=3317760
+    server: loop end rc=0 frames=60 acked=1 errors=0
+
+Safari plays the 1080p HEVC MP4 from the local HTTP page `video1080.html`
+through the hardware path: `out/video1080-before.png` and
+`out/video1080-after.png` show different advancing frames of the loop,
+sessions reach `reusing powered Venus`, `EOS at 60 AUs`, `loop end rc=0
+frames=60 acked=1 errors=0`, and the run ends at 44.7 C level 0 with 0
+`mediaserverd`/`SpringBoard`/`backboardd` crashes and 0 fence gate. Each
+Safari loop seam opens a new decoder session (1 AU preview plus the 59/60-AU
+playback session), and `vtvenus.log` shows `DecodeFrame blocked >500 ms
+(send)` / `resumed after 556-570 ms` once per reopen: the kernel's HFI
+session-close drains (`venus_hfi_drain_log(500)` and
+`venus_hfi_drain(..., 500)`) are the cost of reopening while power stays on.
+The daily image keeps the software decoder path and does not start `venusd`.
 
 ## Userland NV12 frames over /dev/mondrian-video (2026-12-17)
 
@@ -418,7 +463,7 @@ mismatch, 1 `pas auth_and_reset` (initial bring-up only), 0 `pas shutdown`,
 `00:00:01.967` show the frame advancing. Full 720p HEVC hardware playback
 inside Safari is therefore working with `0679`.
 
-Still open: the 1080p layout (a 1080p raw slot is 3,133,440 bytes against the
-current 1.5 MiB slot), a video with audio, and autoplay without a tap. The
-daily image keeps the software decoder path (verified above) and does not
+Still open: a video with audio, autoplay without a tap, and shortening the
+HFI session-close drains so Safari loop seams do not stall ~570 ms per reopen.
+The daily image keeps the software decoder path (verified above) and does not
 start `venusd`.
