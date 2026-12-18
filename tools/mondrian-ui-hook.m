@@ -12497,6 +12497,7 @@ struct mondrian_black_hold {
 	int tries;
 };
 static struct mondrian_black_hold mondrian_black_holds[4];
+static int mondrian_zoom_in_attach;
 
 /*
  * True when every sampled pixel is light and near-neutral: the warm-open
@@ -12656,9 +12657,11 @@ mondrian_black_hold_check(void)
 
 						snprintf(line, sizeof(line),
 						    "MONDRIAN LAUNCH: zoom snapshot"
-						    " filled %s%s\n", bid,
+						    " filled %s%s%s\n", bid,
 						    blank ?
-						    " (blank placeholder)" : "");
+						    " (blank placeholder)" : "",
+						    mondrian_zoom_in_attach ?
+						    " (attach)" : "");
 						say(line);
 						if ([view respondsToSelector:
 						    sel_registerName(
@@ -12721,6 +12724,60 @@ mondrian_black_hold_check(void)
 		} else if (!blank && mondrian_send(view, "superview") == nil) {
 			mondrian_black_hold_drop(i);
 		}
+	}
+}
+
+/*
+ * The placeholder surface is created detached and attached to the zoom
+ * hierarchy a run-loop turn later. Filling it only from the delayed checks
+ * below leaves it hidden (home screen showing through the zoom) while the
+ * main thread is busy. UIImageView's didMoveToWindow fires synchronously
+ * when it attaches, so fill the picture there before the commit.
+ */
+static void (*mondrian_iv_didmove_orig)(id, SEL);
+static int mondrian_zoom_attach_guard;
+
+static void
+mondrian_iv_didmove(id self, SEL _cmd)
+{
+	if (mondrian_iv_didmove_orig != NULL) {
+		mondrian_iv_didmove_orig(self, _cmd);
+	}
+	if (mondrian_zoom_attach_guard || self == nil ||
+	    mondrian_black_hold_find(self) < 0) {
+		return;
+	}
+	mondrian_zoom_attach_guard = 1;
+	mondrian_zoom_in_attach = 1;
+	mondrian_black_hold_check();
+	mondrian_zoom_in_attach = 0;
+	mondrian_zoom_attach_guard = 0;
+}
+
+static void
+mondrian_zoom_attach_install(void)
+{
+	static int done;
+	Class cls;
+	Method m;
+
+	if (done || getprogname() == NULL ||
+	    strcmp(getprogname(), "SpringBoard") != 0) {
+		return;
+	}
+	cls = objc_getClass("UIImageView");
+	if (cls == Nil) {
+		return;
+	}
+	m = class_getInstanceMethod(cls, sel_registerName("didMoveToWindow"));
+	if (m == NULL) {
+		return;
+	}
+	done = 1;
+	mondrian_iv_didmove_orig = (void (*)(id, SEL))method_getImplementation(m);
+	if (!class_addMethod(cls, sel_registerName("didMoveToWindow"),
+	    (IMP)mondrian_iv_didmove, method_getTypeEncoding(m))) {
+		(void)method_setImplementation(m, (IMP)mondrian_iv_didmove);
 	}
 }
 
@@ -25410,6 +25467,7 @@ mondrian_install_ui_hooks(void)
 		return;
 	}
 	mondrian_relabel_arm();
+	mondrian_zoom_attach_install();
 	NSSetUncaughtExceptionHandler(mondrian_uncaught);
 	(void)objc_setExceptionPreprocessor(mondrian_exc_pre);
 	install_number_length_hook();
