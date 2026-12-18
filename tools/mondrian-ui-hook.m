@@ -4310,6 +4310,238 @@ switcher_probe_once(void)
 }
 
 /*
+ * SpringBoard's card clip hold (courtesy of oosexgang/hakios-xnu-kernel,
+ * userland/src/inject_sb.c). When an app is closed right after it opened,
+ * SpringBoard's main thread is still busy with the opening, so the close
+ * layout moves the card's clip view (_SBFActualClippingView) to its final
+ * bounds (about 46% of the card) before the presentation modifiers that
+ * animate the clip are attached; the window server then shows the card
+ * clipped straight across under the Bluetooth row for 2-4 frames, which is
+ * the bands/flicker seen while apps open and close. Hold the old bounds and
+ * position on the layer with a short same-value animation until its first
+ * presentation modifier arrives (0.6 s at most).
+ * /private/var/vm/mondrian-no-clip-hold turns the hold off for an A/B.
+ */
+#define MONDRIAN_CLIP_HOLD_SECONDS 0.6
+static void (*mondrian_uiview_set_bounds)(id, SEL, CGRect);
+static void (*mondrian_uiview_set_center)(id, SEL, CGPoint);
+static void (*mondrian_uiview_set_frame)(id, SEL, CGRect);
+static void (*mondrian_calayer_add_modifier)(id, SEL, id);
+
+static bool
+mondrian_clip_hold_off(void)
+{
+	static int off = -1;
+
+	if (off < 0) {
+		off = access("/private/var/vm/mondrian-no-clip-hold",
+		    F_OK) == 0;
+	}
+	return off;
+}
+
+static long
+mondrian_modifier_count(id layer)
+{
+	id mods = ((id (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("presentationModifiers"));
+
+	return mods != nil ? ((long (*)(id, SEL))objc_msgSend)(mods,
+	    sel_registerName("count")) : 0;
+}
+
+static bool
+mondrian_clip_animated(id layer, const char *keyPath)
+{
+	id key = ((id (*)(id, SEL, const char *))objc_msgSend)(
+	    (id)objc_getClass("NSString"),
+	    sel_registerName("stringWithUTF8String:"), keyPath);
+
+	return ((id (*)(id, SEL, id))objc_msgSend)(layer,
+	    sel_registerName("animationForKey:"), key) != nil;
+}
+
+static void
+mondrian_clip_hold(id layer, const char *keyPath, const void *value,
+    const char *type, size_t size)
+{
+	char holdKey[48];
+
+	(void)size;
+	snprintf(holdKey, sizeof(holdKey), "mondrian.hold.%s", keyPath);
+	if (mondrian_clip_animated(layer, holdKey)) {
+		return;
+	}
+	{
+		id key = ((id (*)(id, SEL, const char *))objc_msgSend)(
+		    (id)objc_getClass("NSString"),
+		    sel_registerName("stringWithUTF8String:"), keyPath);
+		id hk = ((id (*)(id, SEL, const char *))objc_msgSend)(
+		    (id)objc_getClass("NSString"),
+		    sel_registerName("stringWithUTF8String:"), holdKey);
+		id v = ((id (*)(id, SEL, const void *, const char *))
+		    objc_msgSend)((id)objc_getClass("NSValue"),
+		    sel_registerName("valueWithBytes:objCType:"), value, type);
+		id a = ((id (*)(id, SEL, id))objc_msgSend)(
+		    (id)objc_getClass("CABasicAnimation"),
+		    sel_registerName("animationWithKeyPath:"), key);
+
+		((void (*)(id, SEL, id))objc_msgSend)(a,
+		    sel_registerName("setFromValue:"), v);
+		((void (*)(id, SEL, id))objc_msgSend)(a,
+		    sel_registerName("setToValue:"), v);
+		((void (*)(id, SEL, double))objc_msgSend)(a,
+		    sel_registerName("setDuration:"),
+		    MONDRIAN_CLIP_HOLD_SECONDS);
+		((void (*)(id, SEL, id, id))objc_msgSend)(layer,
+		    sel_registerName("addAnimation:forKey:"), a, hk);
+	}
+}
+
+static void
+mondrian_clip_set_bounds(id self, SEL cmd, CGRect b)
+{
+	id layer = ((id (*)(id, SEL))objc_msgSend)(self,
+	    sel_registerName("layer"));
+	CGRect old = ((CGRect (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("bounds"));
+	long nm = mondrian_modifier_count(layer);
+	double dh = (double)b.size.height - (double)old.size.height;
+
+	if (dh < 0) {
+		dh = -dh;
+	}
+	mondrian_uiview_set_bounds(self, cmd, b);
+	if (mondrian_clip_hold_off() || nm != 0 || old.size.height < 100 ||
+	    dh < old.size.height * 0.2 ||
+	    mondrian_clip_animated(layer, "bounds")) {
+		return;
+	}
+	mondrian_clip_hold(layer, "bounds", &old,
+	    "{CGRect={CGPoint=dd}{CGSize=dd}}", sizeof(old));
+}
+
+static void
+mondrian_clip_set_center(id self, SEL cmd, CGPoint c)
+{
+	id layer = ((id (*)(id, SEL))objc_msgSend)(self,
+	    sel_registerName("layer"));
+	CGPoint old = ((CGPoint (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("position"));
+	long nm = mondrian_modifier_count(layer);
+	bool holding = mondrian_clip_animated(layer, "mondrian.hold.bounds");
+
+	mondrian_uiview_set_center(self, cmd, c);
+	if (mondrian_clip_hold_off() || nm != 0 || !holding ||
+	    mondrian_clip_animated(layer, "position")) {
+		return;
+	}
+	mondrian_clip_hold(layer, "position", &old, "{CGPoint=dd}",
+	    sizeof(old));
+}
+
+static void
+mondrian_clip_set_frame(id self, SEL cmd, CGRect f)
+{
+	id layer = ((id (*)(id, SEL))objc_msgSend)(self,
+	    sel_registerName("layer"));
+	CGRect old = ((CGRect (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("bounds"));
+	CGPoint oldp = ((CGPoint (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("position"));
+	long nm = mondrian_modifier_count(layer);
+	double dh = (double)f.size.height - (double)old.size.height;
+
+	if (dh < 0) {
+		dh = -dh;
+	}
+	mondrian_uiview_set_frame(self, cmd, f);
+	if (mondrian_clip_hold_off() || nm != 0 || old.size.height < 100 ||
+	    dh < old.size.height * 0.2 ||
+	    mondrian_clip_animated(layer, "bounds")) {
+		return;
+	}
+	mondrian_clip_hold(layer, "bounds", &old,
+	    "{CGRect={CGPoint=dd}{CGSize=dd}}", sizeof(old));
+	if (!mondrian_clip_animated(layer, "position")) {
+		mondrian_clip_hold(layer, "position", &oldp, "{CGPoint=dd}",
+		    sizeof(oldp));
+	}
+}
+
+static void
+mondrian_clip_add_modifier(id self, SEL cmd, id modifier)
+{
+	int k;
+
+	mondrian_calayer_add_modifier(self, cmd, modifier);
+	for (k = 0; k < 2; k++) {
+		const char *name = k == 0 ? "mondrian.hold.bounds" :
+		    "mondrian.hold.position";
+
+		if (mondrian_clip_animated(self, name)) {
+			id hk = ((id (*)(id, SEL, const char *))objc_msgSend)(
+			    (id)objc_getClass("NSString"),
+			    sel_registerName("stringWithUTF8String:"), name);
+
+			((void (*)(id, SEL, id))objc_msgSend)(self,
+			    sel_registerName("removeAnimationForKey:"), hk);
+		}
+	}
+}
+
+static void
+mondrian_clip_hold_install(void)
+{
+	static int done, tries;
+	Class clip, view, layer;
+	Method b, c, fr, m;
+
+	if (done) {
+		return;
+	}
+	if (tries++ > 60) {
+		done = 1;
+		return;
+	}
+	clip = objc_getClass("_SBFActualClippingView");
+	view = objc_getClass("UIView");
+	layer = objc_getClass("CALayer");
+	if (clip == Nil || view == Nil || layer == Nil) {
+		return;
+	}
+	b = class_getInstanceMethod(view, sel_registerName("setBounds:"));
+	c = class_getInstanceMethod(view, sel_registerName("setCenter:"));
+	fr = class_getInstanceMethod(view, sel_registerName("setFrame:"));
+	m = class_getInstanceMethod(layer,
+	    sel_registerName("addPresentationModifier:"));
+	if (b == NULL || c == NULL || m == NULL) {
+		done = 1;
+		say("MONDRIAN UI: clip hold unavailable (a method is missing)\n");
+		return;
+	}
+	mondrian_uiview_set_bounds = (void (*)(id, SEL, CGRect))
+	    method_getImplementation(b);
+	mondrian_uiview_set_center = (void (*)(id, SEL, CGPoint))
+	    method_getImplementation(c);
+	class_addMethod(clip, sel_registerName("setBounds:"),
+	    (IMP)mondrian_clip_set_bounds, method_getTypeEncoding(b));
+	class_addMethod(clip, sel_registerName("setCenter:"),
+	    (IMP)mondrian_clip_set_center, method_getTypeEncoding(c));
+	if (fr != NULL) {
+		mondrian_uiview_set_frame = (void (*)(id, SEL, CGRect))
+		    method_getImplementation(fr);
+		class_addMethod(clip, sel_registerName("setFrame:"),
+		    (IMP)mondrian_clip_set_frame, method_getTypeEncoding(fr));
+	}
+	mondrian_calayer_add_modifier = (void (*)(id, SEL, id))
+	    method_getImplementation(m);
+	method_setImplementation(m, (IMP)mondrian_clip_add_modifier);
+	done = 1;
+	say("MONDRIAN UI: clip hold installed\n");
+}
+
+/*
  * The heartbeat stops after a minute; a test can be uploaded at any time, so
  * the run file gets a watcher of its own that never stops asking. It costs one
  * open() every two seconds and says nothing unless it has something to run.
@@ -4332,6 +4564,7 @@ run_watcher(void *unused)
 		sleep(2);
 		keyboard_probe_once();
 		if (springboard) {
+			mondrian_clip_hold_install();
 			mondrian_run_once();
 			bluetooth_power_once();
 			bluetooth_open_pane();
