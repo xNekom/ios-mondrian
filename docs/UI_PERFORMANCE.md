@@ -3974,9 +3974,15 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     rebuilt library), so the sampler-cache and clear fixes did not remove
     them. Runtime was switched to **mode 0** (the old coalesced rule with
     all-unit texture checks and the fetch flush) for a same-boot A/B and
-    confirmed in the ring (`flush mode 0`); if the glitches remain in mode 0
-    the flush rules are ruled out and the snapshot/live-portal handoff in
-    SpringBoard is the next target. The same build
+    confirmed in the ring (`flush mode 0`); the user reported the flicker
+    and bands still persisted in mode 0. **Mode 8** (uncoalesced
+    picture-read submit, the pre-coalescing rule with all-unit checks and
+    fetch flush, the only difference left from mode 0) was then selected and
+    confirmed (`flush mode 8`) for the next A/B; if it stays clean the
+    coalescing rule is the culprit, otherwise the snapshot/live-portal
+    handoff and the display double buffer are next. Static captures of the
+    home screen, Settings and Control Center are clean in mode 0, so the
+    artefacts are confined to transitions. The same build
     re-tested mode 4 (no picture-read submit): home/close frames fell to
     **5-7 submits/frame** (0 picture-read, 4 texture-written, 1 fetch) with
     2.1-2.9 ms inside submits, but a static Control Center capture in mode 4
