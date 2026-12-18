@@ -1,0 +1,73 @@
+xnu 0658: map every Wi-Fi premap window outside the shared io_submap
+
+The Wi-Fi premap mapped its 1 MiB APPS SMMU window and the small PARF/PHY/
+DBI/ELBI/iATU/CFG/TLMM windows with ml_io_map(), which draws from the shared
+8 MiB io_submap. With the USB pins already mapped, that left the io_submap
+exhausted and the ml_io_map() in mondrian_usb_repeater_probe() hung: the boot
+stopped right after "premap bar done" with no USB ring (measured 2026-12-18,
+diagnosed with the previous boot's console). Map the permanent Wi-Fi windows
+with ml_io_map_unmappable(..., VM_WIMG_IO) instead, in kernel_map, and leave
+io_submap for the transient mappings it was sized for.
+
+diff --git a/bsd/dev/mondrian_wifi.c b/bsd/dev/mondrian_wifi.c
+--- a/bsd/dev/mondrian_wifi.c
++++ b/bsd/dev/mondrian_wifi.c
+@@ -349,7 +349,14 @@
+ {
+ 
+ 	if (*slot == 0) {
+-		*slot = ml_io_map(pa, size);
++		/*
++		 * The shared 8 MiB io_submap is exhausted once the USB pins and
++		 * the other drivers have mapped; the Wi-Fi premap only fitted
++		 * after the USB repeater probe's ml_io_map hung on it
++		 * (measured 2026-12-18). These windows are permanent, so map them
++		 * outside io_submap like the BAR and the SMMU window.
++		 */
++		*slot = ml_io_map_unmappable(pa, size, VM_WIMG_IO);
+ 	}
+ 	return *slot;
+ }
+@@ -393,8 +400,9 @@
+ 		return 0;
+ 	}
+ 	if (wifi_pin_page[i] == 0) {
+-		wifi_pin_page[i] = ml_io_map(WIFI_TLMM_BASE +
+-		    (vm_offset_t)WIFI_TLMM_PAGE_SIZE * first, PAGE_SIZE);
++		wifi_pin_page[i] = ml_io_map_unmappable(WIFI_TLMM_BASE +
++		    (vm_offset_t)WIFI_TLMM_PAGE_SIZE * first, PAGE_SIZE,
++		    VM_WIMG_IO);
+ 	}
+ 	if (wifi_pin_page[i] == 0) {
+ 		return 0;
+@@ -1238,7 +1246,7 @@
+ 		wifi_log("W6 AHB page cache full for 0x%x", base);
+ 		return 0;
+ 	}
+-	page = ml_io_map(WIFI_BAR_BASE + base, 0x1000);
++	page = ml_io_map_unmappable(WIFI_BAR_BASE + base, 0x1000, VM_WIMG_IO);
+ 	if (page == 0) {
+ 		wifi_log("W6 AHB page map failed 0x%x", base);
+ 		return 0;
+diff --git a/bsd/dev/mondrian_wifi_smmu.c b/bsd/dev/mondrian_wifi_smmu.c
+--- a/bsd/dev/mondrian_wifi_smmu.c
++++ b/bsd/dev/mondrian_wifi_smmu.c
+@@ -29,6 +29,8 @@
+ #if defined(MONDRIAN)
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr,
++    vm_size_t size, unsigned int flags);
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern void mondrian_log_flush_now(void);
+ 
+@@ -127,7 +129,8 @@
+ mondrian_wifi_smmu_premap(void)
+ {
+     if (w2_window == 0) {
+-        w2_window = ml_io_map(W2_SMMU_PA, W2_SMMU_SIZE);
++        w2_window = ml_io_map_unmappable(W2_SMMU_PA, W2_SMMU_SIZE,
++            VM_WIMG_IO);
+     }
+ }
+ 
