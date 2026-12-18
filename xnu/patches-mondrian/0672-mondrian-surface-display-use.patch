@@ -1,0 +1,332 @@
+xnu 0672: hold display uses and answer SwapWait for queued copy-mode swaps
+
+The copy-mode present is deferred to the display tick: swap() queues the
+record and returns to CoreAnimation at once, while the tick copies each layer
+from its IOSurface up to two periods later. CoreAnimation only keeps the
+default surface (id 1) and its own (id 2): IOSurfaceIsInUse reads a u64 at
++0x18 of the shared state page that stayed zero, and SwapWait (selector 6)
+returned success at once, so the next frame could draw into the surface the
+tick was still copying. The panel then gets bands of a half-drawn picture
+during a fast transition (the app-opening zoom); the same fault is described
+in Martinvlba/hakios-xnu-kernel MiniIOMobileFramebuffer.cpp ("IN USE FROM
+HERE ... the panel then got it half redrawn, tile by tile") and
+andyleenz/pixel3-ios 0158/0159.
+
+Implement the use counter in MondrianSurface and hold every enabled layer
+surface from the queue until present() has copied it (also releasing on a
+queue drop). Answer SwapWait pending (0xe00002d5) while the polled swap is
+still queued and complete once its record is copied (or dropped), blocking
+at most 50 ms for non-polling callers. CoreAnimation then takes another flip
+buffer while a surface is busy, and the copied frame is complete.
+diff --git a/iokit/Kernel/arm/MondrianSurface.h b/iokit/Kernel/arm/MondrianSurface.h
+--- a/iokit/Kernel/arm/MondrianSurface.h
++++ b/iokit/Kernel/arm/MondrianSurface.h
+@@ -55,6 +55,14 @@
+ uint32_t mondrian_surface_seed_value(MondrianSurface *surface);
+ 
+ /*
++ * 0672: the display's use of a surface while a queued swap still has to be
++ * copied from it. iOS 16's IOSurfaceIsInUse reads a u64 at +0x18 of the shared
++ * state page, so CoreAnimation sees the surface in use and draws its next
++ * frame into another one instead of overwriting the frame being copied.
++ */
++void mondrian_surface_display_use(MondrianSurface *surface, int delta);
++
++/*
+  * Publish physical memory (the panel framebuffer) as a surface. Returns a
+  * retained surface that stays in the id table until released by the caller
+  * and every user.
+diff --git a/iokit/Kernel/arm/MondrianSurface.cpp b/iokit/Kernel/arm/MondrianSurface.cpp
+--- a/iokit/Kernel/arm/MondrianSurface.cpp
++++ b/iokit/Kernel/arm/MondrianSurface.cpp
+@@ -38,6 +38,7 @@
+ #include <libkern/c++/OSDictionary.h>
+ #include <libkern/c++/OSNumber.h>
+ #include <libkern/c++/OSUnserialize.h>
++#include <libkern/OSAtomic.h>
+ #include <sys/proc.h>
+ #include <string.h>
+ #include <mach/arm/thread_status.h>
+@@ -152,6 +153,22 @@
+ 	return *(volatile uint32_t *)mondrian_surface_seed(surface);
+ }
+ 
++/* 0672: IOSurfaceIsInUse (iOS 16) reads a u64 use count at +0x18 of the state page. */
++#define MONDRIAN_SURFACE_STATE_USE         0x18
++
++void
++mondrian_surface_display_use(MondrianSurface *surface, int delta)
++{
++	volatile SInt64 *use;
++
++	if (surface == NULL || surface->state == NULL || delta == 0) {
++		return;
++	}
++	use = (volatile SInt64 *)((uint8_t *)surface->state->getBytesNoCopy() +
++	    MONDRIAN_SURFACE_STATE_USE);
++	(void)OSAddAtomic64((SInt64)delta, use);
++}
++
+ /*
+  * Give the surface an id and a table slot; the table holds one retain and a
+  * user count (creators, client mappings, kernel holders). Lock held.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -1049,8 +1049,15 @@
+ 	uint32_t      fQueueTick[MONDRIAN_FB_QUEUE];
+ 	/* the fence stamped into each queued record, when it was queued */
+ 	uint32_t      fQueueFence[MONDRIAN_FB_QUEUE];
++	/*
++	 * 0672: the layer surfaces each queued record still has to copy, retained
++	 * with a display use (IOSurfaceIsInUse) until the tick has copied them.
++	 */
++	MondrianSurface *fQueueHeld[MONDRIAN_FB_QUEUE][MONDRIAN_FB_LAYERS];
+ 	uint32_t      fSwapSeq;
+ 	uint32_t      fPresentedSeq;
++	uint32_t      fSwapDoneID;      /* 0672: highest swap id copied to the panel */
++	void swapDone(uint32_t id);
+ 	/* When in the second the empty ticks fell, and how late the swaps were. */
+ 	uint32_t      fEmptyAt[16];
+ 	uint32_t      fEmptyN;
+@@ -1689,6 +1696,7 @@
+ 	fWatchdogDeadline = 0;
+ 	fSwapSeq = 0;
+ 	fPresentedSeq = 0;
++	fSwapDoneID = 0;
+ 	fEmptyN = 0;
+ 	fLateN = 0;
+ 	fSecondStart = 0;
+@@ -1696,6 +1704,9 @@
+ 		fQueueSeq[i] = 0;
+ 		fQueueTick[i] = 0;
+ 		fQueueFence[i] = 0;
++		for (unsigned l = 0; l < MONDRIAN_FB_LAYERS; l++) {
++			fQueueHeld[i][l] = NULL;
++		}
+ 	}
+ 	fSwapWait = NULL;
+ 	for (unsigned i = 0; i < MONDRIAN_INTF_N; i++) {
+@@ -2163,10 +2174,15 @@
+ 	 */
+ 	if (fb->fDeferPresent) {
+ 		uint8_t rec[MONDRIAN_FB_SWAP_REC_SIZE];
++		MondrianSurface *held[MONDRIAN_FB_LAYERS];
+ 		bool have;
+ 		uint32_t seq = 0;
+ 		uint32_t got = fb->fSwapCount - fb->fTickSwaps;
+ 
++		for (unsigned l = 0; l < MONDRIAN_FB_LAYERS; l++) {
++			held[l] = NULL;
++		}
++
+ 		/*
+ 		 * A tick that finds nothing cannot present, and a tick that finds two
+ 		 * can only present the newer: the panel then holds one frame for two
+@@ -2205,18 +2221,36 @@
+ 		if (have) {
+ 			memcpy(rec, fb->fQueue[fb->fQueueHead], sizeof(rec));
+ 			seq = fb->fQueueSeq[fb->fQueueHead];
++			for (unsigned l = 0; l < MONDRIAN_FB_LAYERS; l++) {
++				held[l] = fb->fQueueHeld[fb->fQueueHead][l];
++				fb->fQueueHeld[fb->fQueueHead][l] = NULL;
++			}
+ 			fb->fQueueHead = (fb->fQueueHead + 1) % MONDRIAN_FB_QUEUE;
+ 			fb->fQueueCount--;
+ 		}
+ 		IOLockUnlock(fb->fLock);
+ 		if (have) {
+ 			fb->present(rec);
++			/* 0672: the copy is done, so the surfaces can be drawn into again. */
++			for (unsigned l = 0; l < MONDRIAN_FB_LAYERS; l++) {
++				if (held[l] != NULL) {
++					mondrian_surface_display_use(held[l], -1);
++					held[l]->release();
++					held[l] = NULL;
++				}
++			}
+ 			/*
+ 			 * The record is on the panel, so the surface it drew can be
+ 			 * drawn into again. Advance the count and wake in the same
+ 			 * lock its waiter holds: a swap that arrives now cannot see
+ 			 * the record unconsumed and sleep past this tick.
+ 			 */
++			{
++				uint32_t doneID;
++
++				memcpy(&doneID, rec + 0x50, 4);
++				fb->swapDone(doneID);
++			}
+ 			IOLockLock(fb->fSwapWait);
+ 			fb->fPresentedSeq = seq;
+ 			IOLockWakeup(fb->fSwapWait, &fb->fPresentedSeq, false);
+@@ -2931,6 +2965,26 @@
+  * phase constant, and takes the copy off the renderer's critical path: what
+  * swap() keeps is the frame, and `mondrianfb_defer=0` restores the old path.
+  */
++/*
++ * 0672: CoreAnimation polls SwapWait (selector 6, flags bit 31) before
++ * reusing a swap's buffer and takes another buffer while it answers
++ * 0xe00002d5. A swap here is complete once the tick has copied its record
++ * into the panel buffer, so the source surface is free again.
++ */
++void
++AppleCLCD::swapDone(uint32_t id)
++{
++	if (id == 0 || fSwapWait == NULL) {
++		return;
++	}
++	IOLockLock(fSwapWait);
++	if ((int32_t)(id - fSwapDoneID) > 0) {
++		fSwapDoneID = id;
++	}
++	IOLockWakeup(fSwapWait, &fSwapDoneID, false);
++	IOLockUnlock(fSwapWait);
++}
++
+ void
+ AppleCLCD::swap(const uint8_t *rec)
+ {
+@@ -3018,6 +3072,7 @@
+ 	fLastSwapTicks = began;
+ 	if (!fDeferPresent) {
+ 		present(rec);
++		swapDone(get32(rec, 0x50));
+ 		return;
+ 	}
+ 	/*
+@@ -3030,9 +3085,35 @@
+ 	 */
+ 	if (mondrian_fb_scan >= 5) {
+ 		present(rec);
++		swapDone(get32(rec, 0x50));
+ 		return;
+ 	}
+ 	/*
++	 * 0672: hold the source surfaces of this queued record with a display
++	 * use until the tick has copied it. Without this CoreAnimation has only
++	 * the default surface and its own (ids 1 and 2), and its next frame draws
++	 * into the surface the tick is still copying: the panel then gets bands
++	 * of a half-drawn picture at the start of a gesture or an app opening.
++	 * IOSurfaceIsInUse reads the count at +0x18 of the state page, so the
++	 * compositor sees the surface busy and takes a third one.
++	 */
++	MondrianSurface *held[MONDRIAN_FB_LAYERS];
++	uint32_t heldMask = get32(rec, 0x104);
++
++	for (uint32_t l = 0; l < MONDRIAN_FB_LAYERS; l++) {
++		uint32_t id = get32(rec, 0x54 + 4 * l);
++
++		held[l] = NULL;
++		if ((heldMask & (1u << l)) != 0 && id != 0) {
++			MondrianSurface *s = mondrian_surface_copy(id);
++
++			if (s != NULL) {
++				mondrian_surface_display_use(s, 1);
++				held[l] = s;
++			}
++		}
++	}
++	/*
+ 	 * Queue the frame for the tick, oldest first. A period holds one frame, so
+ 	 * the second record of a burst cannot go on the panel at the tick it
+ 	 * arrives; the old code kept one record and therefore dropped the older of
+@@ -3041,12 +3122,24 @@
+ 	 * slot lets the burst spread over two ticks instead, and the empty tick is
+ 	 * filled by the frame the burst left over.
+ 	 */
++	uint32_t droppedID = 0;
++
+ 	IOLockLock(fLock);
+ 	if (fQueueCount == MONDRIAN_FB_QUEUE) {
+ 		/*
+ 		 * The renderer is more than two frames ahead of the panel. Drop the
+ 		 * oldest, not the newest: the panel should show where the finger is.
+ 		 */
++		droppedID = get32(fQueue[fQueueHead], 0x50);
++		for (uint32_t l = 0; l < MONDRIAN_FB_LAYERS; l++) {
++			MondrianSurface *old = fQueueHeld[fQueueHead][l];
++
++			if (old != NULL) {
++				mondrian_surface_display_use(old, -1);
++				old->release();
++				fQueueHeld[fQueueHead][l] = NULL;
++			}
++		}
+ 		fQueueHead = (fQueueHead + 1) % MONDRIAN_FB_QUEUE;
+ 		fQueueCount--;
+ 		fQueueDrop++;
+@@ -3058,8 +3151,15 @@
+ 	fQueueSeq[tail] = seq;
+ 	fQueueTick[tail] = (uint32_t)fVsyncCount;
+ 	fQueueFence[tail] = mondrian_gpu_fence_now();
++	for (uint32_t l = 0; l < MONDRIAN_FB_LAYERS; l++) {
++		fQueueHeld[tail][l] = held[l];
++	}
+ 	fQueueCount++;
+ 	IOLockUnlock(fLock);
++	if (droppedID != 0) {
++		/* 0672: the dropped frame will never be copied; let its swap complete. */
++		swapDone(droppedID);
++	}
+ 	/*
+ 	 * With direct scanout the surface is still the display's when swap()
+ 	 * returns, so CoreAnimation must not render into it again until a tick
+@@ -4031,7 +4131,56 @@
+ 		    args->scalarInputCount > 1 ? (uint32_t)args->scalarInput[1] : 8,
+ 		    args->scalarInputCount > 2 ? (uint32_t)args->scalarInput[2] : 0x51);
+ 		break;
+-	case kMondrianFBSwapWait:
++	case kMondrianFBSwapWait: {
++		uint32_t id = args->scalarInputCount > 0 ?
++		    (uint32_t)args->scalarInput[0] : 0;
++		uint32_t flags = args->scalarInputCount > 1 ?
++		    (uint32_t)args->scalarInput[1] : 0;
++		uint64_t deadline = 0;
++		static uint32_t wait_calls, wait_busy;
++
++		if (id == 0) {
++			ret = kIOReturnSuccess;
++			break;
++		}
++		if ((flags & 0x80000000u) == 0) {
++			nanoseconds_to_absolutetime(50000000ULL, &deadline);
++			deadline += mach_absolute_time();
++		}
++		for (;;) {
++			IOLockLock(fFB->fSwapWait);
++			if ((int32_t)(id - fFB->fSwapDoneID) <= 0) {
++				IOLockUnlock(fFB->fSwapWait);
++				ret = kIOReturnSuccess;
++				break;
++			}
++			if ((flags & 0x80000000u) != 0) {
++				wait_calls++;
++				wait_busy++;
++				if (wait_calls <= 8) {
++					IOLog("MONDRIAN FB: SwapWait id %u flags 0x%x done %u -> busy\n",
++					    id, flags, fFB->fSwapDoneID);
++				}
++				IOLockUnlock(fFB->fSwapWait);
++				ret = (IOReturn)0xe00002d5;
++				break;
++			}
++			wait_calls++;
++			if (wait_calls <= 8) {
++				IOLog("MONDRIAN FB: SwapWait id %u flags 0x%x done %u -> wait\n",
++				    id, flags, fFB->fSwapDoneID);
++			}
++			if (IOLockSleepDeadline(fFB->fSwapWait,
++			    &fFB->fSwapDoneID, deadline, THREAD_UNINT) ==
++			    THREAD_TIMED_OUT) {
++				IOLockUnlock(fFB->fSwapWait);
++				ret = kIOReturnSuccess;
++				break;
++			}
++			IOLockUnlock(fFB->fSwapWait);
++		}
++		break;
++	}
+ 	default:
+ 		break;
+ 	}
