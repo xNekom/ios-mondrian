@@ -41,7 +41,20 @@ status (1 charging, 2 discharging) and USB property 0 = online.
 `AppleRaw*` and legacy dictionary), logs only on change, and stops the VADC
 sample from overwriting it; the boot log shows external/charging moving
 `1/0 -> 1/1 -> 0/0 -> 1/1` as the firmware settles. The VADC read below stays
-as the pre-ADSP fallback. Charger control (property SET) is not implemented.
+as the pre-ADSP fallback. Charger control: `0670` adds the USB command `battctl get PROP` and
+`battctl set PROP VALUE`, which queues one 0x30/0x31 BAT_PROPERTY request on
+the same ADSP service (one in flight, 2 s timeout) and returns the reply and
+result. Measured GETs (1-4 ms each): 0 status (4 full, 1 charging,
+2 discharging), 1 health, 2 present, 3 charge type, 4 capacity 10000, 5 SOH
+94, 6 OCV 4423000, 7 voltage 4413000, 8 max voltage 4415000, 9 current
+379000 uA, 10 and 12 both 2000000, 11 12400000, 13 temperature 3620
+(36.2 C), 14 technology 3, 15 charge counter 4746, 16 cycles 22, 17 design
+5160000, 18 full 4746000, 19 model `M11A`, 20 0, 21 0xffff, 22 100000,
+23 10000000, 24 5000000, 25/26 0; 27-40 answer result 514. The 24-26 block
+is the likely charge-control map (mainline SM8350 has CHG_CTRL_EN 24,
+START 25, END 26), but 24 does not read as a boolean and the mainline
+charge-limit SET goes through opcode 0x48 (`enable/target_soc/delta_soc`),
+not tested yet; the 0x31 path is in place.
 
 What the AP can read over SPMI, through PMK8350's VADC (peripheral `0x31`,
 register base `0x3100`, mapping `0x0c42d000`; arbiter v7 layout in
