@@ -1,0 +1,102 @@
+xnu 0667: expose the input event count and wake the screen on input
+
+The panel driver already sees every touch-down and key through
+mondrian_fb_touch_activity()/mondrian_hid_key(), but SpringBoard's UI does
+not receive those HID events while the idle timer has stopped its display
+link, and the backlight stays at brightness 0. Add a monotonic event count
+in AppleCLCD (incremented on touch-down and on every HID key) and expose it
+as IOMobileFramebuffer selector 101. A SpringBoard waker thread polls it and
+calls -[SBBacklightController turnOnScreenFullyWithBacklightSource:] when the
+screen is off, which restores brightness and restarts CoreAnimation (measured
+2026-12-18). The synthetic ring input and the real touch/button paths all
+increment the same counter.
+
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -163,6 +163,14 @@
+ 	kMondrianFBGetCurrentAbsoluteTime  = 77,
+ 	kMondrianFBGetBlock                = 79,
+ 	/*
++	 * A monotonic count of input events seen by the panel/HID driver
++	 * (touch-down, any key). A userspace waker polls it through the same
++	 * user client so it can call the SpringBoard wake entry point when the
++	 * screen is locked off: the HID events reach the kernel but not
++	 * SpringBoard's UI while the display link is stopped.
++	 */
++	kMondrianFBGetInputCount           = 101,
++	/*
+ 	 * A level in 0..4095 (the panel's 12-bit DBV), the optional format
+ 	 * byte and the DCS command; 0x51 is "write display brightness".
+ 	 * The write leaves on the next vsync, so a slider costs one packet
+@@ -981,6 +989,7 @@
+ 	uint64_t      fHoldBlankUntil;
+ 	uint64_t      fWakeArmedTicks;    /* input asked for the next frame */
+ 	uint64_t      fActivityTicks;     /* no blank before this after input */
++	uint64_t      fInputEvents;       /* monotonic input count (selector 101) */
+ 	bool          fPanelOnPending;    /* the tick sends DCS display on */
+ 	bool          fMode120;           /* the tick sends the 120 Hz timing */
+ 	/*
+@@ -1661,6 +1670,7 @@
+ 	fHoldBlankUntil = 0;
+ 	fWakeArmedTicks = 0;
+ 	fActivityTicks = 0;
++	fInputEvents = 0;
+ 	fPanelOnPending = false;
+ 	fTest = false;
+ 	fTestShown = false;
+@@ -3944,6 +3954,10 @@
+ 		out[0] = mach_absolute_time();
+ 		outCount = 1;
+ 		break;
++	case kMondrianFBGetInputCount:
++		out[0] = fFB->fInputEvents;
++		outCount = 1;
++		break;
+ 	case kMondrianFBSetVSyncNotifications:
+ 		/*
+ 		 * setVSyncNotifications(functionAddress, userData): 0 disables.
+@@ -4146,6 +4160,16 @@
+  * restarts so the screen never goes black under the finger.
+  */
+ extern "C" void
++mondrian_fb_note_input(void)
++{
++	AppleCLCD *fb = gMondrianFB;
++
++	if (fb != NULL) {
++		fb->fInputEvents++;
++	}
++}
++
++extern "C" void
+ mondrian_fb_touch_activity(void)
+ {
+ 	AppleCLCD *fb = gMondrianFB;
+@@ -4154,6 +4178,7 @@
+ 	if (fb == NULL) {
+ 		return;
+ 	}
++	fb->fInputEvents++;
+ 	now = mach_absolute_time();
+ 	nanoseconds_to_absolutetime(MONDRIAN_FB_INPUT_GRACE_NS, &grace);
+ 	if (fb->fBlanked) {
+diff --git a/iokit/Kernel/arm/hid/MondrianHID.cpp b/iokit/Kernel/arm/hid/MondrianHID.cpp
+--- a/iokit/Kernel/arm/hid/MondrianHID.cpp
++++ b/iokit/Kernel/arm/hid/MondrianHID.cpp
+@@ -1014,6 +1014,7 @@
+ 
+ extern "C" void mondrian_fb_power_press(bool down);
+ extern "C" void mondrian_fb_touch_activity(void);
++extern "C" void mondrian_fb_note_input(void);
+ 
+ /* key: 0 power, 1 volume up, 2 volume down, 3 home, 4/5 display brightness */
+ extern "C" void
+@@ -1031,6 +1032,7 @@
+ 	 * press belongs to backboardd's long-press gestures, which manage
+ 	 * the panel themselves. The host's synthetic key takes this too.
+ 	 */
++	mondrian_fb_note_input();
+ 	if (key == 0) {
+ 		mondrian_fb_power_press(down != 0);
+ 	}

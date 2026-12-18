@@ -9536,6 +9536,259 @@ mondrian_idle_setdesc(id self, SEL cmd, id descriptor, id reason)
 	}
 }
 
+static int mondrian_bl_connect(void);
+static io_connect_t mondrian_bl_conn;
+
+static void
+mondrian_wake_main(void *unused)
+{
+	Class bc_cls = objc_getClass("SBBacklightController");
+	id bc;
+	BOOL on = YES;
+
+	(void)unused;
+	if (bc_cls == Nil ||
+	    ![(id)bc_cls respondsToSelector:sel_registerName("sharedInstance")]) {
+		return;
+	}
+	bc = ((id (*)(id, SEL))objc_msgSend)((id)bc_cls,
+	    sel_registerName("sharedInstance"));
+	if (bc == nil) {
+		return;
+	}
+	if ([bc respondsToSelector:sel_registerName("screenIsOn")]) {
+		on = ((BOOL (*)(id, SEL))objc_msgSend)(bc,
+		    sel_registerName("screenIsOn"));
+	}
+	if (!on && [bc respondsToSelector:
+	    sel_registerName("turnOnScreenFullyWithBacklightSource:")]) {
+		((void (*)(id, SEL, long))objc_msgSend)(bc,
+		    sel_registerName("turnOnScreenFullyWithBacklightSource:"),
+		    1L);
+		say("MONDRIAN WAKE: input woke screen\n");
+	}
+}
+
+static void *
+mondrian_wake_poll(void *unused)
+{
+	uint64_t last = 0;
+
+	(void)unused;
+	for (;;) {
+		uint64_t out = 0;
+		uint32_t count = 1;
+
+		if (mondrian_bl_connect() &&
+		    IOConnectCallScalarMethod(mondrian_bl_conn, 101, NULL, 0,
+		    &out, &count) == KERN_SUCCESS && count == 1) {
+			if (last == 0) {
+				last = out;
+			} else if (out != last) {
+				last = out;
+				dispatch_async_f(dispatch_get_main_queue(), NULL,
+				    mondrian_wake_main);
+			}
+		}
+		usleep(50000);
+	}
+	return NULL;
+}
+
+static void
+mondrian_wake_action(void)
+{
+	char buf[48];
+	int fd;
+	int n;
+	Class bc_cls;
+	Class mgr_cls;
+	id bc;
+	id mgr;
+	char line[240];
+	static char last[48];
+	static int last_n;
+
+	if (getprogname() == NULL ||
+	    strcmp(getprogname(), "SpringBoard") != 0 ||
+	    access("/private/var/vm/mondrian-wake", F_OK) != 0) {
+		last_n = 0;
+		return;
+	}
+	fd = open("/private/var/vm/mondrian-wake", O_RDONLY);
+	if (fd < 0) {
+		return;
+	}
+	memset(buf, 0, sizeof(buf));
+	n = (int)read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	unlink("/private/var/vm/mondrian-wake");
+	if (n <= 0) {
+		return;
+	}
+	if (n == last_n && memcmp(buf, last, (size_t)n) == 0) {
+		return;
+	}
+	memcpy(last, buf, (size_t)n);
+	last_n = n;
+	bc_cls = objc_getClass("SBBacklightController");
+	mgr_cls = objc_getClass("SBLockScreenManager");
+	bc = nil;
+	mgr = nil;
+	if (bc_cls != Nil &&
+	    [(id)bc_cls respondsToSelector:sel_registerName("sharedInstance")]) {
+		bc = ((id (*)(id, SEL))objc_msgSend)((id)bc_cls,
+		    sel_registerName("sharedInstance"));
+	}
+	if (mgr_cls != Nil &&
+	    [(id)mgr_cls respondsToSelector:sel_registerName("sharedInstance")]) {
+		mgr = ((id (*)(id, SEL))objc_msgSend)((id)mgr_cls,
+		    sel_registerName("sharedInstance"));
+	}
+	snprintf(line, sizeof(line),
+	    "MONDRIAN WAKE: action '%c' bc=%p mgr=%p screenOn=%d state=%ld\n",
+	    buf[0], bc, mgr,
+	    bc != nil && [bc respondsToSelector:sel_registerName("screenIsOn")] ?
+	    (int)((BOOL (*)(id, SEL))objc_msgSend)(bc,
+	    sel_registerName("screenIsOn")) : -1,
+	    bc != nil && [bc respondsToSelector:sel_registerName("backlightState")] ?
+	    (long)((long (*)(id, SEL))objc_msgSend)(bc,
+	    sel_registerName("backlightState")) : -1L);
+	say(line);
+	if (buf[0] == 'q') {
+		long s;
+
+		for (s = 0; s < 14; s++) {
+			if (bc != nil && [bc respondsToSelector:
+			    sel_registerName("shouldTurnOnScreenForBacklightSource:")]) {
+				BOOL ok = ((BOOL (*)(id, SEL, long))objc_msgSend)(
+				    bc, sel_registerName(
+				    "shouldTurnOnScreenForBacklightSource:"), s);
+
+				snprintf(line, sizeof(line),
+				    "MONDRIAN WAKE: source %ld should=%d\n",
+				    s, (int)ok);
+				say(line);
+			}
+		}
+	}
+	if (buf[0] == 't' && bc != nil) {
+		long src = 1;
+		char *p = buf + 1;
+
+		while (*p == ' ') {
+			p++;
+		}
+		if (*p >= '0' && *p <= '9') {
+			src = strtol(p, NULL, 0);
+		}
+		if ([bc respondsToSelector:
+		    sel_registerName("turnOnScreenFullyWithBacklightSource:")]) {
+			((void (*)(id, SEL, long))objc_msgSend)(bc,
+			    sel_registerName(
+			    "turnOnScreenFullyWithBacklightSource:"), src);
+			snprintf(line, sizeof(line),
+			    "MONDRIAN WAKE: turnOnScreenFully source=%ld sent\n",
+			    src);
+			say(line);
+		}
+	}
+	if (buf[0] == 'w' && mgr != nil) {
+		if ([mgr respondsToSelector:
+		    sel_registerName("_wakeScreenForTapToWake")]) {
+			((void (*)(id, SEL))objc_msgSend)(mgr,
+			    sel_registerName("_wakeScreenForTapToWake"));
+			say("MONDRIAN WAKE: _wakeScreenForTapToWake sent\n");
+		}
+	}
+	if (buf[0] == 'u' && mgr != nil &&
+	    [mgr respondsToSelector:
+	    sel_registerName("requestUserAttentionScreenWakeFromSource:reason:")]) {
+		((void (*)(id, SEL, long, id))objc_msgSend)(mgr,
+		    sel_registerName(
+		    "requestUserAttentionScreenWakeFromSource:reason:"),
+		    1L, nil);
+		say("MONDRIAN WAKE: requestUserAttention sent\n");
+	}
+}
+
+static void
+mondrian_wake_symbols(void)
+{
+	static int done;
+	static const char *const names[] = {
+		"SBBacklightController", "SBUserAgent",
+		"SBDisplayBrightnessController", "SBLockScreenManager",
+	};
+	unsigned c;
+
+	if (done || !mondrian_file_on("/private/var/vm/mondrian-wakesym")) {
+		return;
+	}
+	done = 1;
+	say("MONDRIAN WAKE: symbol scan begin\n");
+	for (c = 0; c < sizeof(names) / sizeof(names[0]); c++) {
+		Class cls = objc_getClass(names[c]);
+		Method *methods;
+		unsigned n, i;
+
+		if (cls == Nil) {
+			continue;
+		}
+		methods = class_copyMethodList(cls, &n);
+		for (i = 0; i < n; i++) {
+			const char *sel = sel_getName(method_getName(methods[i]));
+			const char *types = method_getTypeEncoding(methods[i]);
+			char line[260];
+
+			if (strcmp(names[c], "SBLockScreenManager") == 0 &&
+			    strstr(sel, "lock") == NULL &&
+			    strstr(sel, "Lock") == NULL &&
+			    strstr(sel, "idle") == NULL &&
+			    strstr(sel, "Idle") == NULL &&
+			    strstr(sel, "screen") == NULL &&
+			    strstr(sel, "Screen") == NULL &&
+			    strstr(sel, "wake") == NULL &&
+			    strstr(sel, "Wake") == NULL &&
+			    strstr(sel, "undim") == NULL &&
+			    strstr(sel, "Undim") == NULL) {
+				continue;
+			}
+			snprintf(line, sizeof(line),
+			    "MONDRIAN WAKE: -[%s %s] %s\n", names[c], sel,
+			    types != NULL ? types : "?");
+			say(line);
+		}
+		if (methods != NULL) {
+			free(methods);
+		}
+		{
+			Method *cms;
+			unsigned cn = 0;
+			unsigned j;
+
+			cms = class_copyMethodList(object_getClass((id)cls), &cn);
+			for (j = 0; j < cn; j++) {
+				const char *sel = sel_getName(method_getName(cms[j]));
+				if (strstr(sel, "shared") != NULL ||
+				    strstr(sel, "Shared") != NULL ||
+				    strstr(sel, "backlight") != NULL ||
+				    strstr(sel, "Backlight") != NULL) {
+					char line[240];
+
+					snprintf(line, sizeof(line),
+					    "MONDRIAN WAKE: +[%s %s]\n", names[c], sel);
+					say(line);
+				}
+			}
+			if (cms != NULL) {
+				free(cms);
+			}
+		}
+	}
+	say("MONDRIAN WAKE: symbol scan end\n");
+}
+
 static void
 mondrian_idle_symbols(void)
 {
@@ -9686,6 +9939,17 @@ mondrian_idle_hooks(void)
 	}
 	mondrian_idle_hooks_done = 1;
 	say("MONDRIAN IDLE: SBIdleTimerGlobalCoordinator hooks installed\n");
+	{
+		static int wake_started;
+		pthread_t th;
+
+		if (!wake_started &&
+		    pthread_create(&th, NULL, mondrian_wake_poll, NULL) == 0) {
+			pthread_detach(th);
+			wake_started = 1;
+			say("MONDRIAN WAKE: input poller started\n");
+		}
+	}
 }
 
 /*
@@ -11711,6 +11975,40 @@ mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 			    IOSurfaceGetHeight((IOSurfaceRef)contents));
 			say(line);
 		}
+		if (delegate != nil &&
+		    [delegate respondsToSelector:sel_registerName("superview")]) {
+			static unsigned sup_said;
+			id node = delegate;
+			int depth;
+
+			if (sup_said++ >= 6) {
+				goto sup_done;
+			}
+
+			for (depth = 0; node != nil && depth < 12; depth++) {
+				char line[260];
+				CGRect fr = CGRectZero;
+
+				if ([node respondsToSelector:
+				    sel_registerName("frame")]) {
+					fr = ((CGRect (*)(id, SEL))objc_msgSend)(
+					    node, sel_registerName("frame"));
+				}
+				snprintf(line, sizeof(line),
+				    "MONDRIAN LAUNCH: sup %d %s %.0fx%.0f\n",
+				    depth, object_getClassName(node),
+				    (double)fr.size.width,
+				    (double)fr.size.height);
+				say(line);
+				if (![node respondsToSelector:
+				    sel_registerName("superview")]) {
+					break;
+				}
+				node = ((id (*)(id, SEL))objc_msgSend)(node,
+				    sel_registerName("superview"));
+			}
+		}
+sup_done:
 		mondrian_set_contents(self, _cmd, nil);
 		if (background != NULL) {
 			((void (*)(id, SEL, CGColorRef))objc_msgSend)(self,
@@ -13226,6 +13524,8 @@ mondrian_lock_step(void *context)
 	(void)context;
 	mondrian_lock_step_pending = 0;
 	mondrian_step_calls++;
+	mondrian_wake_symbols();
+	mondrian_wake_action();
 	if (mondrian_step_calls % 15 == 1 && mondrian_idle_hooks_done) {
 		char il[160];
 
