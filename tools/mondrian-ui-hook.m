@@ -9495,8 +9495,31 @@ mondrian_idle_setdesc(id self, SEL cmd, id descriptor, id reason)
 	}
 	if (descriptor != nil) {
 		int seconds = mondrian_autolock_seconds();
+		int auto_mode = 0;
 
+		/*
+		 * Only clamp and deduplicate Auto descriptors. The cover-sheet
+		 * gesture that unlocks the phone sets an Inherit descriptor with
+		 * total 300 s too; clamping that one used to mark auto_active and
+		 * skip the real Auto descriptor, so the daily boot never armed a
+		 * lock timer (measured 2026-12-18: clamped Inherit 300 -> 120 then
+		 * `skipped duplicate auto descriptor`, no lock after 130 s).
+		 */
 		if (seconds > 0 && [descriptor respondsToSelector:
+		    sel_registerName("description")]) {
+			id desc = ((id (*)(id, SEL))objc_msgSend)(descriptor,
+			    sel_registerName("description"));
+
+			if (desc != nil && [desc isKindOfClass:[NSString class]]) {
+				const char *txt = [(NSString *)desc UTF8String];
+
+				if (txt != NULL &&
+				    strstr(txt, "mode: Auto") != NULL) {
+					auto_mode = 1;
+				}
+			}
+		}
+		if (seconds > 0 && auto_mode && [descriptor respondsToSelector:
 		    sel_registerName("totalInterval")]) {
 			double total = ((double (*)(id, SEL))objc_msgSend)(
 			    descriptor, sel_registerName("totalInterval"));
