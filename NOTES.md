@@ -653,9 +653,21 @@ idle timer every second, the `LayoutMonitorDidUpdateDisplayLayout` re-sets the
 is ignored), and the hook for `mondrianautolock=N` clamps it to N, skips
 duplicate Auto descriptors and drops telephony resets. With `keepawake=0
 autolock=30` the ring reaches brightness 0, `SBDashBoardScreenOff` and `LOCK:
-ui 1` at 30 s, but wake still leaves `fps 0` after `panel wake (touch)`/`panel
-on (dcs)` (home key does not wake; power key toggles `panel blank (power
-key)`). The wake path of phase 2.5 is still open; daily keeps `keepawake=1`.
+ui 1` at 30 s. Wake works through `-[SBBacklightController
+turnOnScreenFullyWithBacklightSource:]` (or `-[SBLockScreenManager
+_wakeScreenForTapToWake]`): brightness 41 returns, `screenOn` goes 0 -> 1 and
+`fps` 0 -> 10-31/50 with the lock screen drawn. HID touches do not reach
+UIApplication while the display link is stopped, so `0667` counts touch-down
+and HID keys in `AppleCLCD::fInputEvents` (IOMobileFramebuffer selector 101)
+and a 50 ms SpringBoard poller (only with the autolock token/marker) calls the
+wake entry on a change. Measured: `MONDRIAN WAKE: input woke screen`,
+brightness 41 and `fps 1` then 24/20/10 after a touch; home key gives
+brightness 41 and `fps 31/50`. Daily still keeps `keepawake=1` until the
+20-cycle soak; idle/wake hooks are gated off without `mondrianautolock=` or
+debug markers. Closing to home is now fluid and glitch-free (user check);
+opening is still slow and glitchy, with mid-zoom captures showing ghosted
+status bars, a black band and a smeared Settings view; replica-paint only
+darkens the backdrop with the wrong gradient (marker removed).
 
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open

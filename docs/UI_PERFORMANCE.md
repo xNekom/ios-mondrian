@@ -1239,13 +1239,22 @@ and they stay in the ring after the gesture).
   autolock=30` and no `mondrianunlock=1`: after unlock and 40 s with no input
   the ring reads `CoreBrightness sets brightness 3 of 255`, then `brightness
   0`, `SBDashBoardScreenOff`, `MONDRIAN LOCK: ui 1` and `lock screen up`. The
-  wake half is still open: home key (HID `0x40`) leaves `fps 0`, power key logs
-  `panel blank (power key)`, and a swipe logs `panel wake (touch)` / `panel on
-  (dcs)` but `fps` stays 0 with no brightness restore and the lock screen stays
-  static. CoreAnimation is still stopped after a SpringBoard screen-off, so
-  phase 2.5 step 2 (wake path) remains and the daily image stays
-  `keepawake=1`; the idle hooks are gated off without the autolock token or
-  debug marker.
+  wake path is `-[SBBacklightController
+  turnOnScreenFullyWithBacklightSource:]` (likewise
+  `-[SBLockScreenManager _wakeScreenForTapToWake]`): from `screenOn=0 state=4`
+  either takes `CoreBrightness sets brightness 41 of 255` back, raises `fps`
+  from 0 to 10-31/50, leaves `screenOn=1 state=1` with the lock screen drawn,
+  and a following swipe unlocks. HID input does not reach SpringBoard's
+  UIApplication while the display link is stopped, so `0667` adds
+  `AppleCLCD::fInputEvents` (touch-down and every HID key) as
+  IOMobileFramebuffer selector 101, and a 50 ms SpringBoard poller (started
+  only with the autolock token or marker) calls the wake entry when the count
+  moves while `screenIsOn` is false. Measured on the diagnostic autolock boot:
+  after the 30 s lock a touch logs `MONDRIAN WAKE: input woke screen`,
+  brightness 41, `fps 1` then 24/20/10 and the lock screen; a home key wakes
+  to brightness 41 and `fps 31/50`. The daily image still keeps `keepawake=1`
+  until the 20-cycle soak closes phase 2.5; the idle and wake hooks stay gated
+  off without `mondrianautolock=` or the debug markers.
 
 - **An app launch that times out freezes the compositor.** Measured chain, all
   in the ring: SpringBoard's launch thread waits on an `os_unfair_lock` inside
@@ -4223,4 +4232,14 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     rubber-band swipes read 73-74 fps, but on the same boot a real swipe that
     moved to the centred Settings card still read 55 fps, so variable blur is
     ruled out as the carousel cause and the remaining cost is the CA/GPU
-    composite outside `eagl`'s submits.
+    composite outside `eagl`'s submits. The user's next check separates the
+    two transitions: closing to home is fluid and glitch-free, while opening
+    an app is still slow and glitchy. Burst captures of a Settings open
+    (`out/l-open-1.png`, `out/rp-open-1.png`) show a mid-zoom frame with a
+    doubled/ghosted status bar, a black band and a smeared Settings view
+    before the clean settled frame. Arming `/private/var/vm/mondrian-replica-paint`
+    logs `PBUISnapshotReplicaView painted` and `PBUIPosterFloatingView painted`
+    but turns the backdrop dark-blue ghosting because the hook gradient does
+    not match the system Pride wallpaper; the marker was removed and is not
+    the fix. The launch surface's superview chain is logged as
+    `MONDRIAN LAUNCH: sup` to name the launch snapshot view next.
