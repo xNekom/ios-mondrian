@@ -351,3 +351,40 @@ Venus and opens the HFI session. On the 0674 diagnostic boot the ring shows
 a 12 s `avplay` run reads `t=1.0 item=0.12 frames=4 new=4 1280x720 420v`,
 `t=3.0 item=2.00 frames=60` and `60 frames in 12.0 s` (exit 0), so the first
 frame now arrives within the first second instead of after 5.8 s.
+
+## Video in apps and Venus session reuse (measured 2026-12-18)
+
+On the daily image (no `mondrianvideo=1`, no `venusd`, no `venus.on` or
+`ExampleIPB.videodecoder` installed), a local HTTP page served from the USB
+host at `http://192.168.7.1:8000/video.html` opens in Safari through
+`/private/var/vm/mondrian-open`. The page carries
+`<video src="/venus-play-720p.mp4" autoplay muted loop playsinline controls>`,
+the 1280x720 HEVC MP4 also used by `avplay` (60 frames, 2 s). Safari autoplays
+it with the software decoder: `out/video-safari.png` shows the colour-bar
+frame at `00:00:01.033`, mediaserverd creates 1280x720 `v024`
+(`fmt 0x34323076`, stride 2652) surfaces, and the 18 s run ends with 0
+`CRASH mediaserverd`, 0 `fence gate` and 44.3 C level 0. This path needs no
+kernel video node; it is the working daily behaviour.
+
+With `mondrianvideo=1`, `vpu20_4v.mbn`, `venus.on`, `mondrian-venusd` (started
+through `/private/var/vm/mondrian-run`) and `out/vtvenus.dylib` installed as
+`/System/Library/VideoDecoders/ExampleIPB.videodecoder`, the same page makes
+VideoToolbox connect to venusd and Venus decode frame 0
+(`server: OPEN codec=2 hint=1280x720`, `frame 0 ready`). Safari/AVFoundation
+then sends `EOS at 1 AUs` and closes the session, leaving the first frame on
+screen, and the next decoder session in the same boot resets the phone:
+`venus_smmu_teardown()` cleared only S2CR and left the SMR valid bit set
+(this SMMU has idr0 bit 8 clear), so the second `venus_smmu_pick_slots()`
+logged `SMR slot 9 already matches Venus SID`; cleanup then called
+PIL_SHUTDOWN with `venus_pas_accepted` still set from the first session and
+the phone stopped at `pas shutdown enter`.
+
+`0678` clears SMR after S2CR in the teardown and resets `venus_pas_accepted`
+after a successful shutdown. With it the second session passes SMMU setup
+(`smmu cb=73 slot=9`) and reaches `pas auth_and_reset enter`, where the phone
+resets again: the donor port records that `auth_and_reset` unpowered resets
+the phone and `venusd` defaults its idle timeout to 0 so a warm session never
+does a full PAS shutdown. Hardware decode in apps therefore needs the Venus
+worker to keep power/SMMU/firmware up across userland sessions instead of
+shutting PAS down after each `venus_server_session()`; until then in-app
+video uses the software decoder and only one Venus session per boot is safe.

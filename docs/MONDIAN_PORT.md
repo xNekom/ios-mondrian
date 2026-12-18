@@ -334,7 +334,7 @@ measurement date.
 | Battery / charging | works (read) | `0669` serves `PMIC_RTR_ADSP_APPS` with 4x1 KiB intents: 28-byte enable answered, properties 4/7/9/13/16/17/18/status/USB answer in 1-7 ms; real 100%, 4444 mV, current ±mA, 38.9 C, 22 cycles, design 5160/full 4746 mAh; VADC stays as fallback | `docs/MONDIAN_POWER.md` | charger control (property SET), user plug/unplug check |
 | Thermal | works | `0635` four steps 76/80/84/88 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; first step raised from 72 C after the 2026-12-17 A/B; idle 62.3-63.0 C level 0 on the 14:45 image (60 Hz trickle timing + 285 MHz GPU + double buffer; was ~70 C) | `docs/MONDIAN_POWER.md` | drag-under-load temperature; sensor calibration |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
-| Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), Bank 0/Bank 1, streaming: 128x128 1/1 and 60/60 (`data=24576`), 320x240 6/6 (`data=147456`), 1280x720 3/3 (`data=1413120`, bigger slots + 512 KiB SMMU table), `/dev/mondrian-video` probe capture and streaming decode service (720p 3/3 via `tools/mondrian-video-stream.c`, 2026-12-17); `0673` display alignment dictionaries and plane row stride remove `-11819` (`avplay` 60/60 frames with the software fallback); `venusd` listens on `/private/var/tmp/venusd.sock`, the plugin connects and Venus delivers 60/60 frames `1280x720 420v` to `avplay` (`60 frames in 12.0 s`, exit 0; `0674` moves the window map/zero to worker start, first frames by `t=1.0`) | `docs/MONDIAN_VIDEO.md` | Video playback in apps |
+| Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), Bank 0/Bank 1, streaming: 128x128 1/1 and 60/60 (`data=24576`), 320x240 6/6 (`data=147456`), 1280x720 3/3 (`data=1413120`, bigger slots + 512 KiB SMMU table), `/dev/mondrian-video` probe capture and streaming decode service (720p 3/3 via `tools/mondrian-video-stream.c`, 2026-12-17); `0673` display alignment dictionaries and plane row stride remove `-11819` (`avplay` 60/60 frames with the software fallback); `venusd` listens on `/private/var/tmp/venusd.sock`, the plugin connects and Venus delivers 60/60 frames `1280x720 420v` to `avplay` (`60 frames in 12.0 s`, exit 0; `0674` moves the window map/zero to worker start, first frames by `t=1.0`); Safari plays the 720p HEVC MP4 in HTML5 `<video>` on the daily image through the software decoder (no extra node, 0 crashes, 44.3 C after 18 s), while the diagnostic `mondrianvideo=1` path decodes one frame then resets on a second session (`0678` clears the SMR/PAS state; persistent Venus power across sessions is still needed) | `docs/MONDIAN_VIDEO.md` | persistent Venus power for multiple in-app sessions, 1080p window |
 | Camera | blocked | CCI reads 0/0; `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and the bus stays 0/0 | `NOTES.md`; `docs/ANDROID_CAPTURE.md` | user meter reading at the camera connector |
 | Modem / mobile data | unknown | not started; `modem` FAT not stock since 2026-12-01 | `NOTES.md`; `docs/REFERENCE_PORTS.md` | separate project; user approval to restore FAT |
 | Stability | partial | `mediaserverd` 2, `driverkitd` 3 crashes per boot; `bluetoothd` SIGABRT fixed by `0677` | `NOTES.md` | fixed by the rows above |
@@ -390,10 +390,12 @@ measurement date.
    SLPI/SSC sensors are not started.
 7. **F6 — video and camera.** Kernel HEVC streaming decode is measured
    to 720p 3/3 through `/dev/mondrian-video`
-   (`tools/mondrian-video-stream.c`, 2026-12-17); the userspace
-   VideoToolbox bridge is still unverified (`mondrian-venusd` loads
-   `ExampleIPB.videodecoder` but `avplay` fails `-11819` before
-   connecting). Camera: `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and
+   (`tools/mondrian-video-stream.c`, 2026-12-17); `avplay` decodes 720p HEVC
+   through `venusd`/`ExampleIPB.videodecoder` (60/60 frames), and Safari plays
+   the 720p HEVC MP4 through the software decoder on the daily image. Open:
+   hardware in-app video needs persistent Venus power across sessions (a full
+   PAS shutdown between sessions resets the phone at `auth_and_reset`; `0678`
+   clears the SMR/PAS teardown state) and a 1080p window. Camera: `0637` votes `pm8350c_bob`/`ldoc9`/`ldob2` and
    the CCI bus still reads 0/0; the next step is the user's meter
    reading at the camera connector.
 8. **F7 — modem and close-out.** Not started: MPSS/IPA/QRTR from redfin
