@@ -470,17 +470,18 @@ The ring then says `firmware ...` only when the blob is found.
   the 16:11 kernel during a real drag (`mondrianfb_verbose=1`): `fresh` 119-120
   blocks/s, `bad 0`, published-event gaps 8323-8348 us with a maximum of one
   tick.
-- **GENI SE FIFO SPI: the command starts but never completes (measured
-  2026-12-18, diagnostic `mondriantouchgeni=1` boot).** The SE registers are
-  healthy (`wrapper hw 0x30080000`, `fw 0x102` protocol SPI, `hw0 0x20102864`
-  = 32-bit FIFO width, 16-entry TX/RX depth, `hw1 0x20104800`; after init
-  `GENI_GENERAL_CFG 0x48`, `M_CMD_CTRL 0`, `M_IRQ_EN 0x33c0007f`). After
-  programming 8-bit packing (4 words/FIFO), word length 4, 2.4 MHz SCLK
-  divider, SPI mode 0, output control and muxing GPIO16-19 to QUP4, writing
-  `M_CMD0 = 0x08000000` (TX opcode 1) leaves `GENI_STATUS 0x41` (M command
-  active) with `M_IRQ_STATUS 0`, `TX_FIFO_STATUS 0` and `M_CMD_ERR 0` for the
-  whole 40 ms timeout; the transfer never reaches DONE. The failed takeover
-  stayed out of the daily series (bit-bang remains the default) and points at
-  the serial clock/source or wrapper common-clock setup before the SE can
-  shift; the next probe should read `GENI_CLK_CTRL_RO`/`SE_IRQ_EN` and try a
-  CS_ASSERT/TX/RX/CS_DEASSERT sequence with a slower divider.
+- **GENI SE FIFO SPI is closed: the FIFO interface is disabled by firmware
+  (measured 2026-12-18, diagnostic `mondriantouchgeni=1` boot).** The SE
+  registers are healthy (`wrapper hw 0x30080000`, `fw 0x102` protocol SPI,
+  `hw0 0x20102864` = 32-bit FIFO width, 16-entry TX/RX depth,
+  `hw1 0x20104800`; after init `GENI_GENERAL_CFG 0x48`, `M_CMD_CTRL 0`,
+  `M_IRQ_EN 0x33c0007f`), and `GENI_IF_DISABLE_RO` reads **`0x1`**
+  (`FIFO_IF_DISABLE`), confirming `0126`. With 8-bit packing (4 words/FIFO),
+  word length 4, SPI mode 0, GPIO16-19 on QUP4 and either `GENI_CLK_SEL` 0 or
+  the XO DFS level 2 (`0128`), `M_CMD0 = 0x08000000` (TX opcode 1) leaves
+  `GENI_STATUS 0x41` (M command active), `M_IRQ_STATUS 0`, `TX_FIFO_STATUS 0`
+  and `M_CMD_ERR 0` until the 40 ms timeout: FIFO writes are ignored. The
+  failed takeover stayed out of the daily series (bit-bang remains the
+  default); reaching the controller's 480 Hz needs the GPI/GSI DMA engine (a
+  driver of its own) or the SE DMA path that wedged the interconnect in
+  `0129`, not more FIFO configuration.
