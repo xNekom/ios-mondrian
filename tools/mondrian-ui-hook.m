@@ -5845,11 +5845,25 @@ mondrian_clock_sync(void *unused)
 
 	(void)unused;
 	for (;;) {
-		uint64_t rtc = 0;
-		size_t sz = sizeof(rtc);
+		uint64_t rtc = 0, r1 = 0, r2 = 0;
+		size_t sz = sizeof(r1);
 
-		if (sysctlbyname("kern.mondrian_rtc", &rtc, &sz, NULL, 0) == 0 &&
-		    rtc != 0 && rtc < 0xffffffffULL) {
+		/*
+		 * The first RTC read after boot can be stale/corrupt by
+		 * thousands of seconds (measured: 1376672 then 1381029 a
+		 * second later). Require two reads one second apart to agree
+		 * within two seconds before trusting the counter.
+		 */
+		if (sysctlbyname("kern.mondrian_rtc", &r1, &sz, NULL, 0) == 0 &&
+		    r1 != 0 && r1 < 0xffffffffULL) {
+			sleep(1);
+			sz = sizeof(r2);
+			if (sysctlbyname("kern.mondrian_rtc", &r2, &sz, NULL,
+			    0) == 0 && r2 >= r1 && r2 - r1 <= 2) {
+				rtc = r2;
+			}
+		}
+		if (rtc != 0) {
 			struct timeval tv;
 			int64_t now;
 
@@ -5874,9 +5888,13 @@ mondrian_clock_sync(void *unused)
 					if (sysctlbyname("kern.mondrian_clock", NULL,
 					    NULL, &val, sizeof(val)) == 0) {
 						if (said++ < 8) {
-							say("MONDRIAN CLOCK: set %llu"
+							char line[192];
+
+							snprintf(line, sizeof(line),
+							    "MONDRIAN CLOCK: set %llu"
 							    " from rtc %llu + offset %lld\n",
 							    val, rtc, off);
+							say(line);
 						}
 						gettimeofday(&tv, NULL);
 						now = (int64_t)tv.tv_sec;
@@ -5893,9 +5911,13 @@ mondrian_clock_sync(void *unused)
 				if (!have_off || diff > 2) {
 					mondrian_clock_write_offset(cur);
 					if (said++ < 8) {
-						say("MONDRIAN CLOCK: saved offset"
+						char line[192];
+
+						snprintf(line, sizeof(line),
+						    "MONDRIAN CLOCK: saved offset"
 						    " %lld (wall %lld rtc %llu)\n",
 						    cur, now, rtc);
+						say(line);
 					}
 					off = cur;
 					have_off = 1;
