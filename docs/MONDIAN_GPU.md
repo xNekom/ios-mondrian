@@ -948,7 +948,12 @@ built for an immediate-mode GPU without tile memory.
   `cxbusy 0x30000000`, `fence 0x2/0xff01`) and every wake attempt returns
   `wake failed ack 0 fence 0x2 gxclk 0x0 status 0xff01 oob 0x0/0x1 en 0x1`,
   so the rail votes are not the blocker; the wake/IFPC handshake itself is
-  still open. The probe patch stays off the daily series.
+  still open. A second probe (`feat/ifpc-probe2`, `0676`) also dropped the
+  a6xx-only `GMU_PWR_COL_INTER_FRAME_CTRL/HYST` writes so the GMU kept its
+  gen7 defaults (`ifpc ctrl 0x9c40402/0xa2710`); `gpukeep 0` still ends at
+  `fence 0x2/0xff01`, `wake failed ack 0`. Neither the rail unvote nor the
+  a6xx collapse registers cause the stall; the probe patches stay off the
+  daily series.
 - **The IFPC bracket is not what the draw needed.** `0203` leaves kgsl's
   `0x101`/`0x100`/IB1LIST bracket off by default (`mondrian_uc_nomark = 1`), so
   the boot that first drew ran without it; `gpunomark=0` turns it back on for
