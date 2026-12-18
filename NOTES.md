@@ -662,11 +662,26 @@ and HID keys in `AppleCLCD::fInputEvents` (IOMobileFramebuffer selector 101)
 and a 50 ms SpringBoard poller (only with the autolock token/marker) calls the
 wake entry on a change. Measured: `MONDRIAN WAKE: input woke screen`,
 brightness 41 and `fps 1` then 24/20/10 after a touch; home key gives
-brightness 41 and `fps 31/50`. A 20-cycle soak at `autolock=15`: 19 cycles
-complete lock (brightness 0, lock screen up), wake on input and unlock to
-home; cycle 6 stayed unlocked with repeated Auto proposals, one flake to
-watch. Daily still keeps `keepawake=1` until 20/20; idle/wake hooks are gated
-off without `mondrianautolock=` or debug markers. Closing to home is now
+brightness 41 and `fps 31/50`. A 20-cycle soak at `autolock=15` completed
+20/20 (whole-ring counts: 40 lock ui 1/0 and lock-screen up/gone lines, 20
+brightness 0, 21 brightness 41 with the boot wake; 38/40 wake copies after
+the ring wrap): each cycle locked, woke on tap, unlocked and returned home.
+Per-marker line windows misattribute cycles because the two console copies
+interleave; count across the whole ring. That soak's ring had no panel
+blank/wake lines: the panel stayed at 120 Hz on black at brightness 0. `0668`
+adds IOMobileFramebuffer selector 102 (0 = blank with DCS 0x28 via the
+power-key request path, 1 = cancel hold and send 0x29); the hook follows
+`SBBacklightController screenIsOn` every 200 ms on the main thread and sends
+it on transitions, and the input waker sends 1 before turning the screen on.
+Hook idle/wake hooks now also arm for `mondriankeepawake=0` without a token,
+clamping Auto to 120 s; `tools/wsl/daily-image.sh` sets `keepawake=0`, so
+daily auto-locks. Measured on 0668: lock logs brightness 0, `panel blank
+(power key)` and `dma len 0 size 4 ... done 1` (0x28); tap logs `panel wake
+(touch)`, `panel on (dcs)` with the 0x29 write, `input woke screen` and
+brightness 41. Second 20-cycle soak (plus 3 locks from the launch test): 23
+locks/wakes, 23 panel blanks and 23 DCS ons (21 touch, 2 key), 0 fence/crash,
+43.9 C level 0 settled. Idle/wake hooks are gated off without
+`mondrianautolock=`, `mondriankeepawake=0` or debug markers. Closing to home is now
 fluid and glitch-free (user check); opening is still slow and glitchy (user:
 white/black flash plus bands), with mid-zoom captures showing ghosted status
 bars, a black band and a smeared Settings view. Magenta launch surfaces are
@@ -679,7 +694,16 @@ effect) and the wallpaper-window replica. The hook hides those replica views
 the page `SBWallpaperEffectView` (`SWLIVE hid card wallpaper effect`;
 `/private/var/vm/mondrian-card-wallpaper` opt-out): carousel swipes read
 59/42, 33/107 (gap max 17 ms), 68 fps at 44 C against 55-57 before.
-`mondrian-replica-paint` painted the wrong gradient and was removed.
+`mondrian-replica-paint` painted the wrong gradient and was removed. The
+launch zoom's app snapshot (`UIImageView > UIView > SBFullscreenZoomView >
+... > SBDeviceApplicationSceneView`) is a 1440x3200 IOSurface that stays
+all-black through +400 ms; the hook hides it (`MONDRIAN LAUNCH: hid black zoom
+snapshot`, opt-out `/private/var/vm/mondrian-black-zoom-show`) until its
+surface has content (none in 800 ms). `usb-ring.py screen` takes ~5.1 s per
+frame, so transition screenshots are row-torn composites, not real frames;
+judge animation glitches by hand. Seven unconfirmed boots mark `boot_a`
+unbootable and fall back to Android `boot_b`; `fastboot set_active a` resets
+the retry count to 7.
 
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open

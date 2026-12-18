@@ -1253,14 +1253,38 @@ and they stay in the ring after the gesture).
   after the 30 s lock a touch logs `MONDRIAN WAKE: input woke screen`,
   brightness 41, `fps 1` then 24/20/10 and the lock screen; a home key wakes
   to brightness 41 and `fps 31/50`. A 20-cycle soak with `autolock=15` ran at
-  40-45 C level 0: 19 cycles logged `MONDRIAN LOCK: ui 1`, brightness 3 then
-  0, lock screen up, `MONDRIAN WAKE: input woke screen`, brightness 41,
-  `MONDRIAN LOCK: ui 0` and lock screen gone; cycle 6 stayed unlocked (no
-  lock lines) with repeated Auto proposals and the script's touches landing on
-  the UI, so one cycle of the soak still needs a root-cause fix or a longer
-  wait. The daily image still keeps `keepawake=1` until the 20-cycle soak
-  closes phase 2.5; the idle and wake hooks stay gated off without
-  `mondrianautolock=` or the debug markers.
+  40-45 C level 0 and completed 20/20: the ring carries 40 `MONDRIAN LOCK:
+  ui 1`, 40 `MONDRIAN LOCK: ui 0`, 40 `lock screen up`, 40 `lock screen
+  gone` (each hook line is written twice), 20 `CoreBrightness sets brightness
+  0 of 255`, and 21 `CoreBrightness sets brightness 41 of 255` (20 wakes plus
+  the boot wake); 38 of the 40 `MONDRIAN WAKE: input woke screen` copies
+  survive the ring wrap, so every cycle locked, woke on tap, unlocked and
+  returned home. Parse the whole ring: the two console copies interleave and
+  the per-cycle line windows misattribute events (cycle 6 looked unlocked
+  until the whole-file counts showed its complete sequence).
+
+- **The auto-lock now powers the panel off with DCS 0x28/0x29 (measured
+  2026-12-18).** That soak's ring had zero `panel blank/wake` lines: SpringBoard
+  turned the backlight to 0 and stopped CoreAnimation while the panel kept
+  scanning a black frame at 120 Hz. `0668` adds IOMobileFramebuffer selector
+  102: input 0 asks the tick to blank through the power-key request path
+  (DCS 0x28, frame kept in panel RAM), input 1 cancels the hold and arms DCS
+  0x29. A 200 ms main-thread check of `SBBacklightController screenIsOn` sends
+  the selector on each transition, and the input waker sends 1 before
+  `turnOnScreenFullyWithBacklightSource:`. Hook idle/wake hooks now also arm
+  for `mondriankeepawake=0` without a token, clamping the Auto descriptor to
+  120 s; `tools/wsl/daily-image.sh` swaps `keepawake=1` for `0` and drops the
+  `autolock` token, so the daily boot auto-locks. Measured on the 0668
+  diagnostic image: one cycle logs brightness 3 then 0, `MONDRIAN FB: panel
+  blank (power key)`, `dma len 0 size 4 ... done 1` (0x28), lock `ui 1`; a tap
+  logs `panel wake (touch)`/`panel on (dcs)` with `dma len 0 size 4 ... done 1`
+  (0x29), `MONDRIAN WAKE: input woke screen`, brightness 41 and lock `ui 0`.
+  A second 20-cycle soak at `autolock=15` completed 20/20 plus three locks
+  during the launch test: 23 `LOCK: ui 1`, 23 `LOCK: ui 0`, 23 `panel blank
+  (power key)`, 23 `panel on (dcs)` (21 touch wakes, 2 key wakes),
+  46 short DCS writes and 0 `fence gate`/`CRASH backboardd`; the ring settled
+  at 43.9 C level 0 after the cycles. The idle/wake hooks stay gated off
+  without `mondrianautolock=`, `mondriankeepawake=0` or the debug markers.
 
 - **An app launch that times out freezes the compositor.** Measured chain, all
   in the ring: SpringBoard's launch thread waits on an `os_unfair_lock` inside
@@ -4271,3 +4295,29 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     intact. The user still describes the app-open glitch as a white/black
     flash plus bands; the launch transition's snapshot view is the next
     target.
+
+    **The launch zoom snapshot is an all-black 1440x3200 surface (measured
+    2026-12-18).** Arming `/private/var/vm/mondrian-launchdump` logs every
+    full-screen `setContents` with a five-row surface sample and the view
+    chain at +150 ms. A Settings open from home sets a `UIImageView`'s layer
+    to a 1440x3200 IOSurface that samples `000000` at set, +60, +140, +250
+    and +400 ms, and its chain is `UIImageView > UIView > SBFullscreenZoomView
+    > _SBOrientationTransformedContentView >
+    _SBDeviceApplicationSceneViewPlaceholderContentView > ... >
+    SBDeviceApplicationSceneView`: the app snapshot placeholder of the launch
+    zoom, never painted on this port. The hook now hides that view when its
+    full-screen IOSurface samples all black (`MONDRIAN LAUNCH: hid black zoom
+    snapshot`; opt-out `/private/var/vm/mondrian-black-zoom-show`) and keeps
+    polling it for 800 ms to show it again if content ever arrives; a black
+    band that was in the first mid-zoom capture is gone afterwards and the
+    next capture is the settled Settings screen. Two traps bound what a capture
+    proves: `tools/usb-ring.py screen` takes about 5.1 s per 720x1600 frame
+    (one row request at a time), so any screenshot taken during a transition
+    is a composite of rows from different moments and its streaks/ghost edges
+    are not one real frame; and the boot A/B budget marks `boot_a` unbootable
+    after seven unconfirmed boots, which silently boots Android's `boot_b`
+    until `fastboot set_active a` resets `slot-retry-count:a` to 7. With the
+    hide in place on the 0668 image, three Settings opens hid the black zoom
+    snapshot twice with 0 `fence gate` and 0 `CRASH backboardd`; the first
+    open's launch windows read 66-119 fps with copy avg 2.2-5.3 ms, and the
+    warm opens 50-120 fps with gaps still reaching 0.5-1.9 s on one window.
