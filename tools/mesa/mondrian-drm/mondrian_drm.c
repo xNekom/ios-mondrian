@@ -179,14 +179,24 @@ drmGetCap(int fd, uint64_t capability, uint64_t *value)
 
 
 /* The kernel's ring picks up /dev/console; this is how a mapping gets a name
- * in a boot log when something later writes past its end. */
+ * in a boot log when something later writes past its end. Opt-in: every map
+ * used to open and write /dev/console, which in the idle window was the
+ * largest ring writer (~20 lines a second in backboardd) and a per-map
+ * syscall cost. Create /private/var/vm/mondrian-drmlog to turn it back on. */
 static void
 drm_say(const char *format, ...)
 {
+	static int enabled = -1;
 	char line[192];
 	va_list list;
 	int fd, length;
 
+	if (enabled < 0) {
+		enabled = access("/private/var/vm/mondrian-drmlog", F_OK) == 0;
+	}
+	if (!enabled) {
+		return;
+	}
 	va_start(list, format);
 	length = vsnprintf(line, sizeof(line), format, list);
 	va_end(list);
