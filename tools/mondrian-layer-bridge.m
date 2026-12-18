@@ -64,6 +64,9 @@ static bool bridge_log_started;
 
 static void bridge_snapshot_hooks(void);
 static void bridge_fbs_hooks(void);
+static void bridge_switcher_live_fix(void);
+static void bridge_switcher_view_hooks(void);
+static void bridge_schedule_switcher_walk(void);
 static void bridge_chain_line(const char *what);
 static void bridge_chain_dump(const char *tag, CGImageRef image);
 static void bridge_capture_check(void);
@@ -1365,25 +1368,94 @@ bridge_remember_app_image(const char *bid, CGImageRef cg, time_t mtime)
 	bridge_app_snaps[i].mtime = mtime;
 }
 
+/*
+ * Load an app's own PNG on demand. The switcher normally asks the snapshot
+ * cache first, which calls bridge_snap_from_app() and remembers the picture;
+ * during a rapid open/minimize the page can enter the window before that
+ * request completes, and then the cache still holds the previous launch's
+ * or no picture while the app has already written the new PNG on resign
+ * active. Loading the file here (re-checked by mtime) keeps the immediate
+ * switcher hook from showing a stale or black card for those frames.
+ */
+static CGImageRef
+bridge_load_app_image(const char *bid)
+{
+	Class ui = objc_getClass("UIImage");
+	Class str = objc_getClass("NSString");
+	char path_bytes[240];
+	struct stat st;
+	time_t mtime;
+	unsigned i;
+	id path, image;
+	CGImageRef cg, filled;
+
+	if (bid == NULL || bid[0] == '\0' || ui == Nil || str == Nil) {
+		return NULL;
+	}
+	snprintf(path_bytes, sizeof(path_bytes),
+	    "/private/var/mobile/Library/Preferences/"
+	    "mondrian-app-snap-%s.png", bid);
+	if (stat(path_bytes, &st) != 0) {
+		return NULL;
+	}
+	mtime = st.st_mtime;
+	for (i = 0; i < BRIDGE_SNAP_SLOTS; i++) {
+		if (bridge_app_snaps[i].image != NULL &&
+		    strcmp(bridge_app_snaps[i].bid, bid) == 0 &&
+		    bridge_app_snaps[i].mtime == mtime) {
+			return bridge_app_snaps[i].image;
+		}
+	}
+	path = ((id (*)(id, SEL, const char *))objc_msgSend)(
+	    ((id (*)(id, SEL))objc_msgSend)((id)str,
+	    sel_registerName("alloc")),
+	    sel_registerName("initWithUTF8String:"), path_bytes);
+	if (path == nil) {
+		return NULL;
+	}
+	image = ((id (*)(id, SEL, id))objc_msgSend)((id)ui,
+	    sel_registerName("imageWithContentsOfFile:"), path);
+	if (image == nil || ![image respondsToSelector:
+	    sel_registerName("CGImage")]) {
+		return NULL;
+	}
+	cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(image,
+	    sel_registerName("CGImage"));
+	if (cg == NULL) {
+		return NULL;
+	}
+	filled = bridge_scaled_copy(cg, CGImageGetWidth(cg),
+	    CGImageGetHeight(cg));
+	if (filled == NULL) {
+		filled = CGImageRetain(cg);
+	}
+	bridge_remember_app_image(bid, filled, mtime);
+	CGImageRelease(filled);
+	for (i = 0; i < BRIDGE_SNAP_SLOTS; i++) {
+		if (bridge_app_snaps[i].image != NULL &&
+		    strcmp(bridge_app_snaps[i].bid, bid) == 0) {
+			bridge_schedule_switcher_walk();
+			return bridge_app_snaps[i].image;
+		}
+	}
+	return NULL;
+}
+
 static CGImageRef
 bridge_app_image_for(const char *bid)
 {
-	unsigned i;
-
 	if (bid != NULL) {
-		for (i = 0; i < BRIDGE_SNAP_SLOTS; i++) {
-			if (bridge_app_snaps[i].image != NULL &&
-			    strcmp(bridge_app_snaps[i].bid, bid) == 0) {
-				return bridge_app_snaps[i].image;
-			}
-		}
 		/*
 		 * A named app with no app snapshot keeps its own server image.
 		 * Falling back to the last app picture put Photos' snapshot on
 		 * Safari's card (measured 2026-12-16: only Photos had a PNG, so
-		 * the first card patched drew Photos).
+		 * the first card patched drew Photos). The on-disk PNG is
+		 * checked by mtime here, so a rapid minimize reloads the picture
+		 * the app just wrote for its resign-active state instead of a
+		 * previous launch's copy, and it never waits for the snapshot
+		 * request to patch the cache first.
 		 */
-		return NULL;
+		return bridge_load_app_image(bid);
 	}
 	/*
 	 * No bundle id at all: the queue was exhausted or the view chain
@@ -2951,20 +3023,26 @@ bridge_switcher_walk(id view, int depth, int mode)
 	}
 }
 
+static volatile int bridge_switcher_force;
+
 static void
 bridge_switcher_live_fix(void)
 {
 	Class app_cls, coord_cls;
 	id app, wins;
 	id coordinator = nil;
-	int presented, mode;
+	int presented, mode, force;
 	unsigned n, i;
 	static int last_presented = -1;
 	static unsigned open_ticks;
 
 	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") != 0) {
+		bridge_switcher_force = 0;
 		return;
 	}
+	bridge_switcher_view_hooks();
+	force = bridge_switcher_force;
+	bridge_switcher_force = 0;
 	/* The switcher window is visible during an app-open transition too;
 	 * hiding its live portal view then leaves the just-opened app black.
 	 * Only the coordinator knows that the switcher is actually presented. */
@@ -2994,6 +3072,7 @@ bridge_switcher_live_fix(void)
 	{
 		bool any_win_visible = false;
 		CGFloat win_alpha = 0;
+		id tx = nil;
 
 		for (i = 0; i < n; i++) {
 			id w = [(NSArray *)wins objectAtIndex:i];
@@ -3029,17 +3108,27 @@ bridge_switcher_live_fix(void)
 		static int last_mode = -1;
 		static bool gesture_closing;
 
+		if ([coordinator respondsToSelector:
+		    sel_registerName("activeGestureTransaction")]) {
+			tx = ((id (*)(id, SEL))objc_msgSend)(coordinator,
+			    sel_registerName("activeGestureTransaction"));
+		}
 		mode = presented ? 1 : 0;
 		if (!presented) {
 			gesture_closing = false;
-			if (last_presented == 0 && any_win_visible) {
+			/*
+			 * Pre-presentation reveal is for the swipe up from an
+			 * open app (a live gesture transaction). The switcher
+			 * window is non-hidden at alpha 1 even behind a running
+			 * app, so revealing its snapshot on every app launch
+			 * added a second full-screen layer to the launch zoom
+			 * and could show the previous card over the opening app.
+			 */
+			if ((last_presented == 0 || last_presented == -1) &&
+			    any_win_visible && tx != nil) {
 				mode = 4;
 			}
-		} else if ([coordinator respondsToSelector:
-		    sel_registerName("activeGestureTransaction")]) {
-			id tx = ((id (*)(id, SEL))objc_msgSend)(coordinator,
-			    sel_registerName("activeGestureTransaction"));
-
+		} else {
 			if (tx != nil) {
 				/* A gesture that began before the switcher was
 				 * visible is the swipe up from an open app
@@ -3056,20 +3145,18 @@ bridge_switcher_live_fix(void)
 			} else {
 				gesture_closing = false;
 			}
-		} else {
-			gesture_closing = false;
 		}
 		if (mode != last_mode) {
 			struct timeval tv;
-			char ml[160];
+			char ml[200];
 
 			gettimeofday(&tv, NULL);
 			snprintf(ml, sizeof(ml),
-			    "SWLIVE mode %d -> %d t=%lld.%03lld winA=%.2f",
+			    "SWLIVE mode %d -> %d t=%lld.%03lld winA=%.2f tx=%d",
 			    last_mode, mode,
 			    (long long)tv.tv_sec,
 			    (long long)tv.tv_usec / 1000,
-			    (double)win_alpha);
+			    (double)win_alpha, tx != nil ? 1 : 0);
 			last_mode = mode;
 			if (bridge_file_on(
 			    "/private/var/vm/mondrian-swlive-dump")) {
@@ -3092,7 +3179,7 @@ bridge_switcher_live_fix(void)
 				if (was == 1) {
 					bridge_chain_line("SWLIVE presented 0");
 				}
-				if (was == -1) {
+				if (was == -1 && !force) {
 					return;
 				}
 			} else if (!any_win_visible) {
@@ -3111,9 +3198,11 @@ bridge_switcher_live_fix(void)
 			 * drag; after that the tree walk is far too heavy to run
 			 * during the drag, so only check every four seconds. A
 			 * shorter grace left newly-entered pages on their black
-			 * live portal view for seconds during a drag.
+			 * live portal view for seconds during a drag. A hook from
+			 * the switcher page/snapshot view sets `force` to run at
+			 * once instead of waiting for the next timer tick.
 			 */
-			if (open_ticks > 6 && (open_ticks % 8) != 0) {
+			if (!force && open_ticks > 6 && (open_ticks % 8) != 0) {
 				return;
 			}
 		}
@@ -3363,6 +3452,7 @@ bridge_snap_from_app(id request)
 				    objc_msgSend)(made,
 				    sel_registerName("initWithCGImage:scale:orientation:"),
 				    bridge_app_snaps[i].image, 1.0, 0);
+				bridge_schedule_switcher_walk();
 				return made;
 			}
 		}
@@ -3410,6 +3500,7 @@ bridge_snap_from_app(id request)
 		bridge_patch_fail("no snapshot image", path_bytes);
 		return nil;
 	}
+	bridge_schedule_switcher_walk();
 	{
 		char line[240];
 
@@ -4276,6 +4367,110 @@ bridge_snapshot_probe(void)
 static void bridge_fbs_hooks(void);
 
 /*
+ * Immediate switcher handoff for fast transitions: a page or reusable
+ * snapshot view entering a window requests the same walk the timer runs,
+ * without waiting up to 500 ms for the next tick (measured 2026-12-18:
+ * rapid open/minimize could show the previous or black card for a few
+ * frames before the timer reached it). The hook only schedules the walk on
+ * the main queue, where bring-up already runs; the timer refunds `force`
+ * to keep the sparse cadence afterwards.
+ */
+static void (*bridge_reusable_did_move_orig)(id, SEL);
+static void (*bridge_page_did_move_orig)(id, SEL);
+
+static void
+bridge_schedule_switcher_walk(void)
+{
+	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") != 0) {
+		return;
+	}
+	bridge_switcher_force = 1;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (bridge_switcher_force != 0) {
+			bridge_switcher_live_fix();
+		}
+	});
+}
+
+static void
+bridge_reusable_did_move(id self, SEL cmd)
+{
+	if (bridge_reusable_did_move_orig != NULL) {
+		bridge_reusable_did_move_orig(self, cmd);
+	}
+	bridge_schedule_switcher_walk();
+}
+
+static void
+bridge_page_did_move(id self, SEL cmd)
+{
+	if (bridge_page_did_move_orig != NULL) {
+		bridge_page_did_move_orig(self, cmd);
+	}
+	bridge_schedule_switcher_walk();
+}
+
+static void
+bridge_switcher_view_hooks(void)
+{
+	static bool reusable_hooked, page_hooked;
+
+	if (getprogname() == NULL ||
+	    strcmp(getprogname(), "SpringBoard") != 0 ||
+	    (reusable_hooked && page_hooked)) {
+		return;
+	}
+	if (!reusable_hooked) {
+		Class reusable = objc_getClass("SBAppSwitcherReusableSnapshotView");
+		SEL sel = sel_registerName("didMoveToWindow");
+		Method m = reusable != Nil ?
+		    class_getInstanceMethod(reusable, sel) : NULL;
+
+		if (m != NULL) {
+			IMP orig = method_getImplementation(m);
+
+			if (class_addMethod(reusable, sel,
+			    (IMP)bridge_reusable_did_move,
+			    method_getTypeEncoding(m))) {
+				bridge_reusable_did_move_orig =
+				    (void (*)(id, SEL))orig;
+			} else {
+				bridge_reusable_did_move_orig =
+				    (void (*)(id, SEL))
+				    method_setImplementation(m,
+				    (IMP)bridge_reusable_did_move);
+			}
+			reusable_hooked = true;
+			bridge_chain_line("SWLIVE immediate snapshot hook");
+		}
+	}
+	if (!page_hooked) {
+		Class page = objc_getClass("SBAppSwitcherPageView");
+		SEL sel = sel_registerName("didMoveToWindow");
+		Method m = page != Nil ?
+		    class_getInstanceMethod(page, sel) : NULL;
+
+		if (m != NULL) {
+			IMP orig = method_getImplementation(m);
+
+			if (class_addMethod(page, sel,
+			    (IMP)bridge_page_did_move,
+			    method_getTypeEncoding(m))) {
+				bridge_page_did_move_orig =
+				    (void (*)(id, SEL))orig;
+			} else {
+				bridge_page_did_move_orig =
+				    (void (*)(id, SEL))
+				    method_setImplementation(m,
+				    (IMP)bridge_page_did_move);
+			}
+			page_hooked = true;
+			bridge_chain_line("SWLIVE immediate page hook");
+		}
+	}
+}
+
+/*
  * The hook is installed from setContents, not from the class listing: the
  * cache class is not loaded when the dylib installs (measured 2026-11-22), so
  * the first attempt would silently find nothing.
@@ -4310,6 +4505,7 @@ bridge_snapshot_hooks(void)
 			return;
 		}
 		hooked = true;
+		bridge_switcher_view_hooks();
 		method = class_getInstanceMethod(cache,
 		    sel_registerName("_snapshotImage:finishedLoadingForRequest:"));
 		if (method != NULL) {
