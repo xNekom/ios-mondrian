@@ -54,8 +54,18 @@ practical way to give apps their sounds is to hook
 `AudioServicesPlaySystemSound` in the processes that emit them and play a sound
 file through the aggregate, the same shape as the haptics bridge.
 
+**The held aggregate is off by default (measured 2026-12-18).** Even with the
+silent bridge IOProc disabled (`/private/var/vm/mondrian-sound-bridge` absent),
+`mondrian-audio-aggregate` kept its process at ~53% of one core and the X2
+cluster at row 12/20; killing it dropped the temperature from 59.9 to 56.0 C in
+13 s. The hook now spawns the hold client only when
+`/private/var/vm/mondrian-audio-hold` exists, and the client's default `hold`
+path sleeps in `pause()` instead of starting the bridge; create the marker
+before boot for an audio experiment.
+
 **The bridge's player half works; `peak 0` was a DSP-only metric (measured
-2026-12-12).** `mondrian-audio-aggregate hold` keeps its IOProc running and
+2026-12-12).** With `/private/var/vm/mondrian-sound-bridge` present,
+`mondrian-audio-aggregate hold` keeps its IOProc running and
 renders whatever WAV path appears in `/private/var/vm/mondrian-sound-req`, which
 is the write the hook makes per system sound. With `mondrianaudioprobe=2` first
 on the command line (`tools/wsl/audio-image.sh`, 602 bytes, drops
@@ -366,7 +376,9 @@ device (`agg=108`), set `'dOut'` and `'sOut'`, started its IOProc
 (`ioproc -> 0`, `start -> 0`) and the kernel logged `audio node: PCM 256
 frames`; both amplifiers read `SYSST 0x0311` and the tone was heard. The client
 is not in a stock root, so the boot's `mondrianaudio=1` hook prefers the
-aggregate when present and spawns it in `hold` mode 25 s into every SpringBoard;
+aggregate when present and spawns it in `hold` mode 25 s into every SpringBoard
+only when `/private/var/vm/mondrian-audio-hold` exists (measured 2026-12-18:
+without the marker the aggregate is not spawned; see the idle-cost note above);
 `tools/wsl/install-audio-clients.sh` builds both clients, installs them at
 `/private/var/vm` and verifies the Mach-O magic with `rf`. Measured: the hook
 spawned it (`holding aggregate 108`), a tap on a Spotlight key produced

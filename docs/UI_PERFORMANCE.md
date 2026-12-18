@@ -2870,6 +2870,28 @@ inside its `os_log` wrapper (`watchdogd+0xa620`), not the `brk` at `0xb620`, so
 they are a second failure of the same daemon and not this lookup. A crash at
 `+0xb620` means the `options` node or its `boot-args` property is missing again.
 
+**The four heavy daemons spin only on the early-boot copy (measured
+2026-12-18).** `ps -A -o pid,pcpu,time,comm` and `/bin/ps -M` found `vmd` at
+96.5% (two threads, 27.4% and 69.3%), `mediaserverd` at 50.1%, `bluetoothd`
+at 40-44% and `launchd` at 48%; none of them is a hooked image, and `ps -M`
+showed the hot work on one or two threads while the rest slept. Killing `vmd`
+(no KeepAlive, never returns) lowered the temperature from 56.4 to 47.1 C,
+`launchd` from 48 to 24% and `bluetoothd` from 40 to 12%; killing `bluetoothd`
+and `mediaserverd` let launchd respawn them and the new copies idled (TIME
+0.35 s and 0.70 s over minutes), with the temperature at 43.2 then 40.4 C.
+Neither the hook nor a missing sleep syscall is the cause: `select(0, ...,
+{1 s})` sleeps a full second in `tools/seltest`, a `dispatch_main()` timer
+binary idles at 0%, and the hot stacks are ordinary `CFRunLoop`/`posix_spawn`
+work. The hook's one-shot `mondrian_reap_spinners` thread (60 s after
+SpringBoard loads, only while uptime is under 900 s) sends SIGKILL to those
+three daemons. On the next daily boot the ring logged `MONDRIAN REAP: killed
+vmd[229]`, `bluetoothd[86]`, `mediaserverd[29]`; the respawned `bluetoothd[295]`
+and `mediaserverd[296]` idled, `thermal` read **37.3 C level 0** in steady
+state and HTTPS still answered `status 200 bytes 577`. The held audio aggregate
+is also not spawned by default now; it needs
+`/private/var/vm/mondrian-audio-hold` and sleeps in `pause()` otherwise
+(`docs/MONDIAN_AUDIO.md`).
+
 ### 3. The frame path is marginal
 
 Even with a quiet system, the median frame is 11.0 ms and a scroll's extra
