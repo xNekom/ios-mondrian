@@ -457,7 +457,9 @@ Current blockers, in order:
    enable is answered and the real capacity, voltage, current, temperature,
    cycle count and design/full capacity arrive in 1-7 ms (measured SM8475 map:
    4/7/9/13/16/17/18, status 0, USB 0); the VADC stays as the pre-ADSP
-   fallback and charger control is still open (`docs/MONDIAN_POWER.md`).
+   fallback. `0671`'s opcode 0x48 charge-limit request (`battctl limit`) timed
+   out after 2 s on the device while property GETs still worked, so charging
+   control remains open (`docs/MONDIAN_POWER.md`).
 9. **Video decodes in the kernel, not yet in userspace.** `0420` passes
    `RESUME`/`DRAIN` after the dual-SID SMMU setup and returns a filled NV12
    frame (`docs/MONDIAN_VIDEO.md`). The VideoToolbox bridge and larger streams

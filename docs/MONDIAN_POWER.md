@@ -55,9 +55,13 @@ is the likely charge-control map (mainline SM8350 has CHG_CTRL_EN 24,
 START 25, END 26), but 24 does not read as a boolean and the mainline
 charge-limit SET goes through opcode 0x48 (`enable/target_soc/delta_soc`).
 `0671` adds `battctl limit ENABLE TARGET DELTA` on the same mailbox to send
-that 0x48 body and return its reply word; it compiles into the kernel build
-but has not been exercised on the phone yet (0x31 GET/SET remain the tested
-path; do not assume the charger accepts a limit before a device check).
+that 0x48 body and return its reply word. On the 0671 kernel (banner
+15:48:17) `battctl limit 0 100 5` and `battctl limit 1 80 5` both returned
+`rc=-1` after the 2 s timeout (`pmic ctl limit timeout`) while property GETs
+still answered in 1-4 ms, so this firmware/app does not answer opcode 0x48 in
+the 24-byte layout sent; 0x48's payload size/layout or opcode still needs
+verification against qcom_battmgr. 0x31 GET/SET remain the only tested
+control path; no charging limit has been applied on the phone.
 
 What the AP can read over SPMI, through PMK8350's VADC (peripheral `0x31`,
 register base `0x3100`, mapping `0x0c42d000`; arbiter v7 layout in
