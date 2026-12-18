@@ -12,9 +12,36 @@ drives: the thermal sensors and the haptics driver.
 **There is no SPMI fuel gauge on this board.** `pm8350b@3` carries only the
 temp alarm, PBS, pinctrl, BCL, haptics and AMOLED blocks; the charger is
 `qcom,battery_charger`, a child of `pmic_glink` on the ADSP's
-`PMIC_RTR_ADSP_APPS` rpmsg. The ADSP runs on this port and PMIC GLINK reaches
-BATTMGR (notifications arrive; requests get no reply yet), so the percentage
-is still the VADC voltage estimate (`docs/MONDIAN_REFERENCE.md`).
+`PMIC_RTR_ADSP_APPS` rpmsg. `0669` now serves that channel as a BATTMGR
+client, so the real fuel-gauge values replace the VADC estimate once the
+ADSP is up (`docs/MONDIAN_REFERENCE.md`).
+
+### BATTMGR over PMIC_RTR_ADSP_APPS (measured 2026-12-18)
+
+The ADSP opens `PMIC_RTR_ADSP_APPS` itself, so `0669` registers a second
+channel on the ADSP GLINK transport with four 1 KiB receive intents and waits
+for the remote OPEN (`open_now = 0`, which records the channel id on OPEN and
+does not need the old OPEN_ACK probe patches). The ADSP glink worker stays
+alive after the audio probe so it keeps polling: the render loop calls the
+PMIC service after every `qcom_glink_poll`. The 28-byte enable request (owner
+32778, type 2 NOTIFY, opcode 4) is answered in a 16-byte message; then one
+24-byte property request (`BAT_PROPERTY_GET` `0x30`, or USB `0x32`) is in
+flight with a 2 s timeout, and opcode 7 notifications (`0x30`/`0x80`/`0x81`/
+`0x83`) trigger an immediate refresh. Replies arrive in 1-7 ms.
+
+Measured SM8475 vendor map (Linux's sm8350 map is shifted by one at the upper
+properties): 4 = capacity in 0.01 % (`10000` = 100 %), 7 = voltage in uV
+(`4444000` = 4.444 V), 9 = signed current in uA (positive charging: `-420`
+mA on status 2, `+300` mA on status 1), 13 = temperature in 0.01 C (`3890` =
+38.9 C), 16 = cycle count (`22`), 17 = design capacity in uAh (`5160000` =
+5160 mAh), 18 = full-charge capacity in uAh (`4746000` = 4746 mAh), 0 =
+status (1 charging, 2 discharging) and USB property 0 = online.
+`MondrianPowerSource::updatePmic` publishes these into the same
+`IOPMPowerSource` (mAh capacity, mV, mA, centi-C temperature, cycle count,
+`AppleRaw*` and legacy dictionary), logs only on change, and stops the VADC
+sample from overwriting it; the boot log shows external/charging moving
+`1/0 -> 1/1 -> 0/0 -> 1/1` as the firmware settles. The VADC read below stays
+as the pre-ADSP fallback. Charger control (property SET) is not implemented.
 
 What the AP can read over SPMI, through PMK8350's VADC (peripheral `0x31`,
 register base `0x3100`, mapping `0x0c42d000`; arbiter v7 layout in
@@ -37,7 +64,8 @@ table is those anchors plus the device tree's 3.35 V shutdown point
 read the same pack as 1 % on iOS. With the new one the same pack reads **20 %**
 at 3.724 V, which is where Android's 18 % at 3.701 V puts it.
 
-What the port publishes (`MondrianPowerSource`, sampled once every 2 s by the
+Before the ADSP brings PMIC GLINK up (and if it is absent), what the port
+publishes (`MondrianPowerSource`, sampled once every 2 s by the
 SPMI thread): `BatteryInstalled`, `CurrentCapacity`/`MaxCapacity` **in mAh**,
 `ExternalConnected` and `IsCharging` from `usb_in_v_div_16` (a cable is the
 only charger fact the AP has; there is no charge-status register to read), and

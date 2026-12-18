@@ -453,9 +453,11 @@ Current blockers, in order:
 8. **No suspend, sensors or charging yet.** The GPU stays powered for the whole
    boot; there is no sleep driver, so Wi-Fi sleep retention cannot be tested.
    ALS, IMU, proximity and compass sit behind SLPI/SSC; the SLPI has not been
-   started. Battery level is a VADC voltage estimate; charging and fuel-gauge
-   data need PMIC GLINK, where BATTMGR notifications arrive but requests get no
-   reply (`docs/MONDIAN_POWER.md`).
+   started. `0669` serves PMIC_RTR_ADSP_APPS as a BATTMGR client: the 28-byte
+   enable is answered and the real capacity, voltage, current, temperature,
+   cycle count and design/full capacity arrive in 1-7 ms (measured SM8475 map:
+   4/7/9/13/16/17/18, status 0, USB 0); the VADC stays as the pre-ADSP
+   fallback and charger control is still open (`docs/MONDIAN_POWER.md`).
 9. **Video decodes in the kernel, not yet in userspace.** `0420` passes
    `RESUME`/`DRAIN` after the dual-SID SMMU setup and returns a filled NV12
    frame (`docs/MONDIAN_VIDEO.md`). The VideoToolbox bridge and larger streams

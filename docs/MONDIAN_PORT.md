@@ -331,7 +331,7 @@ measurement date.
 | Wi-Fi | works / partial | `0636` Apple80211 surface + ADT `wlan` node: wifid starts, Settings lists networks and joins WPA2-PSK (PMK hex64, msg3 MIC ok, `connect_done` 0), configd DORA `192.168.1.198` + gateway ARP, toggle off/on re-joins (password re-entered; keychain restore open) (2026-12-17); `0632` group rekey read-verified; RX `msdu_done`/invalid `buf_id` warnings flood the ring, no ICMP/TCP round trip | `docs/MONDIAN_WIRELESS.md` | live rekey, saved-network keychain, RX attention, sleep/wake |
 | Bluetooth | partial | LE scan and PC-initiated pairing; `bluetoothd` SIGABRT twice per boot; no A2DP | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
 | Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
-| Battery / charging | partial | voltage estimate via VADC; PMIC GLINK BATTMGR notifications arrive, requests get no reply | `docs/MONDIAN_POWER.md` | battery manager over GLINK |
+| Battery / charging | works (read) | `0669` serves `PMIC_RTR_ADSP_APPS` with 4x1 KiB intents: 28-byte enable answered, properties 4/7/9/13/16/17/18/status/USB answer in 1-7 ms; real 100%, 4444 mV, current ±mA, 38.9 C, 22 cycles, design 5160/full 4746 mAh; VADC stays as fallback | `docs/MONDIAN_POWER.md` | charger control (property SET), user plug/unplug check |
 | Thermal | works | `0635` four steps 76/80/84/88 C (3/5, 1/2, 2/5, 1/4 rows, two-row floor), one-step release with hysteresis; first step raised from 72 C after the 2026-12-17 A/B; idle 62.3-63.0 C level 0 on the 14:45 image (60 Hz trickle timing + 285 MHz GPU + double buffer; was ~70 C) | `docs/MONDIAN_POWER.md` | drag-under-load temperature; sensor calibration |
 | Sensors | blocked | ALS, IMU, proximity, compass behind SLPI/SSC | `docs/ANDROID_VENDOR_MAP.md` | start SLPI, HID shape from redfin |
 | Video | partial | `0420` dual-SID SMMU (`0x2180`+`0x2187`), Bank 0/Bank 1, streaming: 128x128 1/1 and 60/60 (`data=24576`), 320x240 6/6 (`data=147456`), 1280x720 3/3 (`data=1413120`, bigger slots + 512 KiB SMMU table), `/dev/mondrian-video` probe capture and streaming decode service (720p 3/3 via `tools/mondrian-video-stream.c`, 2026-12-17); `venusd` adapter and `vtvenus` plug-in build but VideoToolbox still fails `-11819` before connecting | `docs/MONDIAN_VIDEO.md` | VideoToolbox session bridge |
@@ -549,10 +549,11 @@ The shim reads the keys over SPMI; `0301` polls PMK8350 PON and PM8350
 GPIO6 in the kernel and publishes both edges through `MondrianHIDButtons`.
 `0304` publishes the pack level as an `IOPMPowerSource`; `0305` sends panel
 brightness as a DCS long write. Charging is out of the AP's hands: the charger
-is PM8350B's SMB5 behind `pmic_glink` on the ADSP. The ADSP runs, and PMIC
-GLINK reaches BATTMGR (notifications arrive, requests get no reply yet); the
-battery level is a VADC voltage estimate (`NOTES.md`,
-`docs/MONDIAN_POWER.md`).
+is PM8350B's SMB5 behind `pmic_glink` on the ADSP. `0669` serves the ADSP's
+`PMIC_RTR_ADSP_APPS` GLINK channel as a BATTMGR client and publishes the real
+capacity, voltage, current, temperature, cycle count and design/full capacity
+through the existing `IOPMPowerSource`; the VADC estimate stays as the
+pre-ADSP fallback (`NOTES.md`, `docs/MONDIAN_POWER.md`).
 
 ### 6. USB
 
