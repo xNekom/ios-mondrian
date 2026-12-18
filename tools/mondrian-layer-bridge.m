@@ -2955,7 +2955,8 @@ bridge_switcher_walk(id view, int depth, int mode)
 			BOOL hidden = ((BOOL (*)(id, SEL))objc_msgSend)(
 			    liveRoot, sel_registerName("isHidden"));
 
-			if ((mode == 1 || mode == 2) && !hidden && ready) {
+			if ((mode == 1 || mode == 2 || mode == 4) && !hidden &&
+			    ready) {
 				((void (*)(id, SEL, BOOL))objc_msgSend)(
 				    liveRoot, sel_registerName("setHidden:"),
 				    YES);
