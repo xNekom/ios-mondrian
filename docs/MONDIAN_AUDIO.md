@@ -33,6 +33,10 @@ and daily boots with VAD live. The hook's one-shot `MONDRIAN REAP: killed
 mediaserverd` (SIGKILL by SpringBoard) still appears once per boot and is not
 this crash. `tools/mondrian-vad-restore.c` accepts
 `/private/var/vm/mondrian-vad-park` to move the plug-in back for recovery.
+`AudioServicesPlaySystemSound(1104)` from `mondrian-audio-play sysonly` still
+completes with no `client: start io` or `PCM` line and no crash, so the
+system-sound renderer still needs the `AudioServicesPlaySystemSound`
+interpose described below.
 
 **System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
 held, `'dOut'` and `'sOut'` on the system object both name it

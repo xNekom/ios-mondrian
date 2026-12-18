@@ -473,7 +473,9 @@ frames (software on the plain diagnostic boot, 60-AU Venus sessions on the
 0:02 with the speaker control, 0 `CRASH mediaserverd`; the daily boot stays at
 41.6 C level 0. Muted video-only autoplay also works:
 `out/ring-1080-safari-before.txt`, saved before any tap, already has seven
-complete 60-frame loops of the 1080p page. Still open: unmuted autoplay without
-a tap (Safari shows the play control on the audio page) and the speaker ear
-check of media audio. The daily image keeps the software decoder path (verified
-above) and does not start `venusd`.
+complete 60-frame loops of the 1080p page. Unmuted autoplay without a tap is
+Safari policy (measured 2026-12-18): `videoauto.html` with `autoplay` and an
+audio track stays at `0:00` with the play control after 15 s and produces no
+`client: start io`, while the same page plays 60/60 frames and starts audio
+after a tap. Still open: the speaker ear check of media audio. The daily image
+keeps the software decoder path (verified above) and does not start `venusd`.
