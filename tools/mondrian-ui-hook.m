@@ -3499,13 +3499,18 @@ proc_probe_once(void)
 static int
 mondrian_kbd_mask(void)
 {
+	static int cached = -1;
 	char args[2048];
 	size_t size = sizeof(args);
 	const char *at, *last = NULL;
 
+	if (cached >= 0) {
+		return cached;
+	}
+	cached = 0;
 	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0 ||
 	    size == 0) {
-		return 0;
+		return cached;
 	}
 	args[sizeof(args) - 1] = 0;
 	at = strstr(args, "mondrian_ui_hook=");
@@ -3514,10 +3519,11 @@ mondrian_kbd_mask(void)
 		at = strstr(at + 1, "mondrian_ui_hook=");
 	}
 	if (last == NULL) {
-		return 0;
+		return cached;
 	}
-	return (int)strtol(last + sizeof("mondrian_ui_hook=") - 1, NULL, 0) &
+	cached = (int)strtol(last + sizeof("mondrian_ui_hook=") - 1, NULL, 0) &
 	    MONDRIAN_UI_HOOK_KBD;
+	return cached;
 }
 
 /*
@@ -3897,14 +3903,25 @@ mondrian_kl_install(void)
 	 * is set once, when it is presented, so it must be installed even when
 	 * every layout slot is already used.
 	 */
-	mondrian_kbf_hook_frame();
 	/*
-	 * Keep scanning until every slot is used: the classes do not all exist at
-	 * the same moment (UIKit's layout and TextUI's keyplane appear with the
-	 * first presentation), and one tick that finds only the first must not end
-	 * the search for the others.
+	 * A daemon without UIKit (or a process that never loads the keyboard
+	 * framework) paid a full objc_getClassList scan every two seconds for
+	 * the rest of its life, which over ~190 live processes was a constant
+	 * idle CPU cost. Wait for one of the keyboard classes to exist before
+	 * scanning, and stop after 30 ticks (a minute) if none is ever hooked:
+	 * an app that shows a keyboard has UIKit loaded at launch.
 	 */
 	if (mondrian_kl_nhooks >= MONDRIAN_KL_MAX) {
+		return;
+	}
+	if (objc_getClass("UIKeyboardLayoutStar") == Nil &&
+	    objc_getClass("TUIKeyboardLayoutStar") == Nil &&
+	    objc_getClass("UIKeyboardLayout") == Nil &&
+	    objc_getClass("TUIKeyboardLayout") == Nil) {
+		return;
+	}
+	mondrian_kbf_hook_frame();
+	if (++ticks > 30) {
 		return;
 	}
 	if (!said) {
@@ -3936,6 +3953,14 @@ mondrian_kl_install(void)
 			mondrian_kl_hook(preferred[p],
 			    objc_getClass(preferred[p]));
 		}
+	}
+	if (mondrian_kl_nhooks >= MONDRIAN_KL_MAX) {
+		return;
+	}
+	if (ticks > 1 && mondrian_kl_installed) {
+		/* The preferred classes above are hooked; the slow class-list
+		 * sweep only runs until one of them exists. */
+		return;
 	}
 	total = objc_getClassList(NULL, 0);
 	if (total <= 0) {
@@ -4230,6 +4255,9 @@ switcher_probe_once(void)
 static void *
 run_watcher(void *unused)
 {
+	int springboard = getprogname() != NULL &&
+	    strcmp(getprogname(), "SpringBoard") == 0;
+
 	(void)unused;
 	for (;;) {
 		/*
@@ -4240,13 +4268,15 @@ run_watcher(void *unused)
 		 */
 		mondrian_kl_install();
 		sleep(2);
-		mondrian_run_once();
-		bluetooth_power_once();
-		bluetooth_open_pane();
 		keyboard_probe_once();
-		proc_probe_once();
-		switcher_probe_once();
-		http_probe_once();
+		if (springboard) {
+			mondrian_run_once();
+			bluetooth_power_once();
+			bluetooth_open_pane();
+			proc_probe_once();
+			switcher_probe_once();
+			http_probe_once();
+		}
 	}
 	return NULL;
 }
@@ -5481,7 +5511,20 @@ start_heartbeat(void)
 	if (boot_arg_set("mondrianprobe=1")) {
 		(void)pthread_create(&thread, NULL, heartbeat, NULL);
 	}
-	(void)pthread_create(&thread, NULL, run_watcher, NULL);
+	/*
+	 * Every hooked daemon used to start this two-second watcher thread.
+	 * Only SpringBoard, Spotlight, kbd and UIKit processes have any of
+	 * the marker or keyboard work it does; the rest stay one thread
+	 * lighter and do not wake the timer 30 times a minute.
+	 */
+	if (getprogname() != NULL &&
+	    (strcmp(getprogname(), "SpringBoard") == 0 ||
+	    strcmp(getprogname(), "Spotlight") == 0 ||
+	    strcmp(getprogname(), "kbd") == 0 ||
+	    objc_getClass("UIKeyboardLayoutStar") != Nil ||
+	    objc_getClass("UIApplication") != Nil)) {
+		(void)pthread_create(&thread, NULL, run_watcher, NULL);
+	}
 	if (boot_arg_set("mondrianprobe=1") ||
 	    mondrian_file_on("/private/var/vm/mondrian-dl")) {
 		start_display_link_probe();
