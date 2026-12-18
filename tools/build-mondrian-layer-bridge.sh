@@ -35,7 +35,7 @@ if command -v xcrun >/dev/null 2>&1 &&
 		-install_name /usr/libexec/mondrian-layer-bridge.dylib \
 		-o "$out" "$root/tools/mondrian-layer-bridge.m" -lobjc \
 		-Wl,-undefined,dynamic_lookup -framework CoreFoundation \
-		-framework CoreGraphics -framework IOSurface
+		-framework CoreGraphics -framework IOSurface -framework ImageIO
 	codesign --force --sign - --timestamp=none "$out"
 	codesign --verify --strict "$out"
 else
@@ -47,7 +47,7 @@ else
 		-install_name /usr/libexec/mondrian-layer-bridge.dylib \
 		-syslibroot "$sdk" -F"$sdk/System/Library/Frameworks" \
 		-framework CoreFoundation -framework CoreGraphics \
-		-framework IOSurface \
+		-framework IOSurface -framework ImageIO \
 		-L"$sdk/usr/lib" -lobjc -undefined dynamic_lookup \
 		-o "$out" "$out.o"
 	rm -f "$out.o"

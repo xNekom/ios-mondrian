@@ -12341,6 +12341,8 @@ mondrian_launch_bundle(id view, char *buf, size_t len)
 static int
 mondrian_zoom_fill(id view, const char *bid)
 {
+	static CGImageRef (*bridge_cgimage)(const char *);
+	static int looked_bridge;
 	Class ui_cls;
 	Class str_cls;
 	char path[240];
@@ -12350,15 +12352,73 @@ mondrian_zoom_fill(id view, const char *bid)
 	if (bid == NULL || bid[0] == '\0') {
 		return 0;
 	}
+	ui_cls = objc_getClass("UIImage");
+	str_cls = objc_getClass("NSString");
+	if (ui_cls == Nil) {
+		return 0;
+	}
+	/*
+	 * Prefer the app bridge's prewarmed picture: it is the same CGImage
+	 * the switcher cards use, so the bridge's big-surface cache serves the
+	 * launch zoom's layer without a second PNG decode and CoreGraphics
+	 * draw on the main thread while the zoom runs.
+	 */
+	if (!looked_bridge) {
+		looked_bridge = 1;
+		bridge_cgimage = (CGImageRef (*)(const char *))
+		    dlsym(RTLD_DEFAULT, "mondrian_bridge_cgimage");
+	}
+	if (bridge_cgimage != NULL) {
+		CGImageRef cg = bridge_cgimage(bid);
+
+		if (cg != NULL) {
+			id made = ((id (*)(id, SEL))objc_msgSend)((id)ui_cls,
+			    sel_registerName("alloc"));
+
+			if (made != nil) {
+				made = ((id (*)(id, SEL, CGImageRef, CGFloat,
+				    long))objc_msgSend)(made,
+				    sel_registerName(
+				    "initWithCGImage:scale:orientation:"), cg,
+				    (CGFloat)1.0, 0L);
+			}
+			if (made != nil) {
+				int ok = 0;
+
+				if ([view respondsToSelector:
+				    sel_registerName("setImage:")]) {
+					((void (*)(id, SEL, id))objc_msgSend)(
+					    view, sel_registerName("setImage:"),
+					    made);
+					ok = 1;
+				} else if ([view respondsToSelector:
+				    sel_registerName("layer")]) {
+					id layer = ((id (*)(id, SEL))objc_msgSend)(
+					    view, sel_registerName("layer"));
+
+					if (layer != nil && [layer respondsToSelector:
+					    sel_registerName("setContents:")]) {
+						((void (*)(id, SEL, id))objc_msgSend)(
+						    layer,
+						    sel_registerName("setContents:"),
+						    cg);
+						ok = 1;
+					}
+				}
+				[made release];
+				if (ok) {
+					return 1;
+				}
+			}
+		}
+	}
 	snprintf(path, sizeof(path),
 	    "/private/var/mobile/Library/Preferences/"
 	    "mondrian-app-snap-%s.png", bid);
 	if (access(path, R_OK) != 0) {
 		return 0;
 	}
-	ui_cls = objc_getClass("UIImage");
-	str_cls = objc_getClass("NSString");
-	if (ui_cls == Nil || str_cls == Nil) {
+	if (str_cls == Nil) {
 		return 0;
 	}
 	path_obj = ((id (*)(id, SEL, const char *))objc_msgSend)(
@@ -12442,7 +12502,8 @@ mondrian_black_hold_check(void)
 		if (view == nil) {
 			continue;
 		}
-		if (mondrian_send(view, "superview") != nil) {
+		if (mondrian_send(view, "superview") != nil &&
+		    !mondrian_file_on("/private/var/vm/mondrian-zoom-fill-off")) {
 			char bid[96];
 
 			if (mondrian_launch_bundle(view, bid, sizeof(bid))) {
@@ -12492,6 +12553,172 @@ mondrian_black_hold_check(void)
 		} else if (mondrian_send(view, "superview") == nil) {
 			mondrian_black_hold_drop(i);
 		}
+	}
+}
+
+/*
+ * Diagnostic: slow every SpringBoard window's Core Animation clock so the
+ * launch zoom can be sampled by the (slow) panel row reader. Armed by
+ * /private/var/vm/mondrian-slowanim.
+ */
+static void
+mondrian_slow_windows(void)
+{
+	Class app_cls = objc_getClass("UIApplication");
+	id app;
+	id wins;
+	unsigned n, i;
+	static unsigned said;
+
+	if (app_cls == Nil) {
+		return;
+	}
+	app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls,
+	    sel_registerName("sharedApplication"));
+	if (app == nil || ![app respondsToSelector:sel_registerName("windows")]) {
+		return;
+	}
+	wins = ((id (*)(id, SEL))objc_msgSend)(app,
+	    sel_registerName("windows"));
+	if (wins == nil || ![wins respondsToSelector:sel_registerName("count")]) {
+		return;
+	}
+	n = (unsigned)[(NSArray *)wins count];
+	for (i = 0; i < n; i++) {
+		id w = [(NSArray *)wins objectAtIndex:i];
+		id layer;
+
+		if (![w respondsToSelector:sel_registerName("layer")]) {
+			continue;
+		}
+		layer = ((id (*)(id, SEL))objc_msgSend)(w,
+		    sel_registerName("layer"));
+		if (layer != nil && [layer respondsToSelector:
+		    sel_registerName("setSpeed:")]) {
+			((void (*)(id, SEL, float))objc_msgSend)(layer,
+			    sel_registerName("setSpeed:"), 0.002f);
+		}
+	}
+	if (said++ < 8) {
+		char line[96];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN SLOW: %u windows speed 0.02\n", n);
+		say(line);
+	}
+}
+
+/*
+ * Diagnostic (under /private/var/vm/mondrian-launchdump): dump the
+ * SBFullscreenZoomView subtree with frame, hidden, alpha, contentMode and the
+ * layer contents type/size, so the visible launch layers are known.
+ */
+static void
+mondrian_zoom_view_line(id v, int depth, unsigned *budget)
+{
+	const char *cn;
+	char line[260];
+	int hid = 0;
+	double alpha = -1.0;
+	CGRect fr = CGRectZero;
+	long mode = -1;
+	id layer = nil;
+	id contents = nil;
+	char cdesc[72] = "none";
+
+	if (v == nil || depth > 3 || *budget == 0) {
+		return;
+	}
+	(*budget)--;
+	cn = object_getClassName(v);
+	if ([v respondsToSelector:sel_registerName("frame")]) {
+		fr = ((CGRect (*)(id, SEL))objc_msgSend)(v,
+		    sel_registerName("frame"));
+	}
+	if ([v respondsToSelector:sel_registerName("isHidden")]) {
+		hid = (int)((BOOL (*)(id, SEL))objc_msgSend)(v,
+		    sel_registerName("isHidden"));
+	}
+	if ([v respondsToSelector:sel_registerName("alpha")]) {
+		alpha = (double)((CGFloat (*)(id, SEL))objc_msgSend)(v,
+		    sel_registerName("alpha"));
+	}
+	if ([v respondsToSelector:sel_registerName("contentMode")]) {
+		mode = (long)((long (*)(id, SEL))objc_msgSend)(v,
+		    sel_registerName("contentMode"));
+	}
+	if ([v respondsToSelector:sel_registerName("layer")]) {
+		layer = ((id (*)(id, SEL))objc_msgSend)(v,
+		    sel_registerName("layer"));
+	}
+	if (layer != nil && [layer respondsToSelector:
+	    sel_registerName("contents")]) {
+		contents = ((id (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("contents"));
+	}
+	if (contents != nil) {
+		CFTypeID tid = CFGetTypeID((CFTypeRef)contents);
+
+		if (tid == CGImageGetTypeID()) {
+			snprintf(cdesc, sizeof(cdesc), "CGImage %zux%zu",
+			    CGImageGetWidth((CGImageRef)contents),
+			    CGImageGetHeight((CGImageRef)contents));
+		} else if (tid == IOSurfaceGetTypeID()) {
+			snprintf(cdesc, sizeof(cdesc), "Surface %zux%zu",
+			    IOSurfaceGetWidth((IOSurfaceRef)contents),
+			    IOSurfaceGetHeight((IOSurfaceRef)contents));
+		} else {
+			snprintf(cdesc, sizeof(cdesc), "other");
+		}
+	}
+	snprintf(line, sizeof(line),
+	    "MONDRIAN ZOOM: %*s%s %.0fx%.0f at %.0f,%.0f hid %d a %.2f "
+	    "mode %ld layer %s contents %s\n", depth * 2, "",
+	    cn != NULL ? cn : "?", (double)fr.size.width,
+	    (double)fr.size.height, (double)fr.origin.x,
+	    (double)fr.origin.y, hid, alpha, mode,
+	    layer != nil ? object_getClassName(layer) : "nil", cdesc);
+	say(line);
+	if ([v respondsToSelector:sel_registerName("subviews")]) {
+		id kids = ((id (*)(id, SEL))objc_msgSend)(v,
+		    sel_registerName("subviews"));
+
+		if (kids != nil && [kids respondsToSelector:
+		    sel_registerName("count")]) {
+			unsigned n = (unsigned)[(NSArray *)kids count];
+			unsigned i;
+
+			for (i = 0; i < n && *budget > 0; i++) {
+				mondrian_zoom_view_line(
+				    [(NSArray *)kids objectAtIndex:i],
+				    depth + 1, budget);
+			}
+		}
+	}
+}
+
+static void
+mondrian_zoom_log(id view)
+{
+	id node = view;
+	int depth;
+	unsigned budget = 32;
+
+	for (depth = 0; node != nil && depth < 12; depth++) {
+		const char *cn = object_getClassName(node);
+
+		if (cn != NULL && strstr(cn, "FullscreenZoom") != NULL) {
+			break;
+		}
+		if (![node respondsToSelector:sel_registerName("superview")]) {
+			node = nil;
+			break;
+		}
+		node = ((id (*)(id, SEL))objc_msgSend)(node,
+		    sel_registerName("superview"));
+	}
+	if (node != nil) {
+		mondrian_zoom_view_line(node, 0, &budget);
 	}
 }
 
@@ -12602,6 +12829,12 @@ mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 						});
 					}
 				}
+				if (access("/private/var/vm/mondrian-slowanim",
+				    F_OK) == 0) {
+					dispatch_async(dispatch_get_main_queue(), ^{
+						mondrian_slow_windows();
+					});
+				}
 				if (delegate != nil && lset < 40) {
 					id held = [(id)delegate retain];
 
@@ -12644,6 +12877,10 @@ mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 						    (double)fr.size.height,
 						    hid, al, lc);
 						say(ll);
+						if (access("/private/var/vm/mondrian-launchdump",
+						    F_OK) == 0) {
+							mondrian_zoom_log(held);
+						}
 						[held release];
 					});
 				}

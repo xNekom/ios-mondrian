@@ -37,9 +37,11 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOSurface/IOSurfaceRef.h>
+#include <ImageIO/ImageIO.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <dlfcn.h>
+#include <dirent.h>
 #include <dispatch/dispatch.h>
 #include <mach-o/dyld.h>
 #include <fcntl.h>
@@ -83,6 +85,8 @@ static void bridge_capture_check(void);
 static void bridge_app_snapshot_watch(void);
 static void bridge_app_snapshot_tick(void);
 static CGImageRef bridge_card_replace(id layer, CGImageRef image);
+static CGImageRef bridge_prewarm_lookup(const char *bid, time_t mtime);
+static void bridge_prewarm_step(void);
 
 /* Prefix for a dump made from a named checkpoint, so a picture converted from
  * the cache can be told from one converted on its way to a layer. */
@@ -109,7 +113,7 @@ static unsigned bridge_app_snap_next;
  * and `mondrian-card-cache-off` brings back the single slot for an A/B in one boot.
  */
 #define BRIDGE_CARD_SLOTS 8
-#define BRIDGE_CARD_BYTES (24u * 1024u * 1024u)
+#define BRIDGE_CARD_BYTES (64u * 1024u * 1024u)
 static struct {
 	CGImageRef src;
 	CGImageRef scaled;
@@ -592,6 +596,84 @@ bridge_remember(CGImageRef image, IOSurfaceRef surface)
 }
 
 /*
+ * Surfaces for the big pictures: switcher cards and launch snapshots are
+ * 9-10 MiB each, above BRIDGE_CACHE_MAX (1 MiB), so every page rebuild used
+ * to allocate a fresh surface and redraw the picture with CoreGraphics on
+ * the main thread. Cache a few by picture pointer (the app PNG's CGImage is
+ * stable while its mtime holds) so reopening a card or building a new zoom
+ * view finds the surface already filled.
+ */
+#define BRIDGE_BIG_CACHE 4
+#define BRIDGE_BIG_MAX (12u * 1024u * 1024u)
+static struct {
+	CGImageRef image;
+	IOSurfaceRef surface;
+	unsigned long used;
+} bridge_big_cache[BRIDGE_BIG_CACHE];
+static unsigned long bridge_big_clock;
+static pthread_mutex_t bridge_big_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static IOSurfaceRef
+bridge_big_cached(CGImageRef image)
+{
+	unsigned i;
+	IOSurfaceRef found = NULL;
+
+	if (image == NULL) {
+		return NULL;
+	}
+	pthread_mutex_lock(&bridge_big_lock);
+	for (i = 0; i < BRIDGE_BIG_CACHE; i++) {
+		if (bridge_big_cache[i].image == image &&
+		    bridge_big_cache[i].surface != NULL) {
+			bridge_big_cache[i].used = ++bridge_big_clock;
+			found = (IOSurfaceRef)CFRetain(
+			    bridge_big_cache[i].surface);
+			break;
+		}
+	}
+	pthread_mutex_unlock(&bridge_big_lock);
+	return found;
+}
+
+static void
+bridge_big_remember(CGImageRef image, IOSurfaceRef surface)
+{
+	unsigned i, slot = 0, oldest = 0;
+
+	if (image == NULL || surface == NULL) {
+		return;
+	}
+	pthread_mutex_lock(&bridge_big_lock);
+	for (i = 0; i < BRIDGE_BIG_CACHE; i++) {
+		if (bridge_big_cache[i].image == image) {
+			slot = i;
+			goto store;
+		}
+		if (bridge_big_cache[i].surface == NULL) {
+			slot = i;
+			goto store;
+		}
+	}
+	for (i = 1; i < BRIDGE_BIG_CACHE; i++) {
+		if (bridge_big_cache[i].used <
+		    bridge_big_cache[oldest].used) {
+			oldest = i;
+		}
+	}
+	slot = oldest;
+store:
+	if (bridge_big_cache[slot].surface != NULL) {
+		CFRelease(bridge_big_cache[slot].surface);
+		CGImageRelease(bridge_big_cache[slot].image);
+	}
+	bridge_big_cache[slot].image = (CGImageRef)CFRetain(image);
+	bridge_big_cache[slot].surface = (IOSurfaceRef)CFRetain(surface);
+	bridge_big_cache[slot].used = ++bridge_big_clock;
+	pthread_mutex_unlock(&bridge_big_lock);
+}
+
+/*
  * UIKit reads a layer's contents back and expects the CGImage it set: measured
  * 2026-11-21, that read cost SpringBoard an assertion in
  * -[_UIImageCGImageContent _initWithCGImageSource:CGImage:scale:] as soon as a
@@ -899,12 +981,27 @@ bridge_get_contents(id self, SEL cmd)
 			bool made = false;
 
 			if (surface == NULL) {
+				surface = bridge_big_cached(image);
+				if (surface != NULL) {
+					bridge_commit_remember(self, image,
+					    surface);
+					CFRelease(surface);
+					surface = bridge_commit_surface(self,
+					    image);
+				}
+			}
+			if (surface == NULL) {
 				CGImageRef used = image;
 				unsigned coverage = 0;
 
 				surface = bridge_surface(image, &used,
 				    &coverage);
 				if (surface != NULL) {
+					if (IOSurfaceGetAllocSize(surface) <=
+					    BRIDGE_BIG_MAX) {
+						bridge_big_remember(image,
+						    surface);
+					}
 					bridge_commit_remember(self, image,
 					    surface);
 					made = true;
@@ -1411,6 +1508,27 @@ bridge_load_app_image(const char *bid)
 		return NULL;
 	}
 	mtime = st.st_mtime;
+	/*
+	 * Prefer the prewarmed picture first: it is the pointer its filled
+	 * IOSurface was cached under, so replacing any main-thread copy from an
+	 * earlier path turns the card's setImage into a big-cache hit.
+	 */
+	{
+		CGImageRef warm = bridge_prewarm_lookup(bid, mtime);
+
+		if (warm != NULL) {
+			bridge_remember_app_image(bid, warm, mtime);
+			CFRelease(warm);
+			for (i = 0; i < BRIDGE_SNAP_SLOTS; i++) {
+				if (bridge_app_snaps[i].image != NULL &&
+				    strcmp(bridge_app_snaps[i].bid, bid) ==
+				    0) {
+					return bridge_app_snaps[i].image;
+				}
+			}
+			return NULL;
+		}
+	}
 	for (i = 0; i < BRIDGE_SNAP_SLOTS; i++) {
 		if (bridge_app_snaps[i].image != NULL &&
 		    strcmp(bridge_app_snaps[i].bid, bid) == 0 &&
@@ -1461,6 +1579,250 @@ bridge_load_app_image(const char *bid)
 		}
 	}
 	return NULL;
+}
+
+/*
+ * The launch zoom in SpringBoard's hook asks for the same picture the cards
+ * use (dlsym, since the hook is a separate dylib): returning the cached
+ * CGImage keeps one pointer per PNG, which is what the big-surface cache is
+ * keyed by.
+ */
+__attribute__((visibility("default"))) CGImageRef
+mondrian_bridge_cgimage(const char *bid)
+{
+	return bridge_load_app_image(bid);
+}
+
+/*
+ * Build the card/zoom surface in the background. The switcher's first card
+ * page used to spend 14.3 ms on the main thread inside the drag-up gesture
+ * (beat: `SWLIVE page collect=33 fix=14325 us`, 2026-12-18): the PNG load,
+ * the CoreGraphics normalization and the 1080x2400 IOSurface draw. A
+ * background worker watches the app snapshot directory (the files are
+ * written on resign-active or by the app's tick) and leaves the normalized
+ * CGImage and its filled surface in the prewarm and big-surface caches, so
+ * the page fix becomes a cache hit. SpringBoard only.
+ */
+#define BRIDGE_PREWARM_SLOTS 16
+struct bridge_prewarm_slot {
+	char bid[96];
+	time_t mtime;
+	int state;			/* 1 queued/working, 2 ready */
+	CGImageRef filled;
+};
+static struct bridge_prewarm_slot bridge_prewarm[BRIDGE_PREWARM_SLOTS];
+static unsigned bridge_prewarm_next;
+static pthread_mutex_t bridge_prewarm_lock = PTHREAD_MUTEX_INITIALIZER;
+static dispatch_queue_t bridge_prewarm_queue;
+
+static CGImageRef
+bridge_prewarm_lookup(const char *bid, time_t mtime)
+{
+	unsigned i;
+	CGImageRef found = NULL;
+
+	if (bid == NULL || bid[0] == '\0') {
+		return NULL;
+	}
+	pthread_mutex_lock(&bridge_prewarm_lock);
+	for (i = 0; i < BRIDGE_PREWARM_SLOTS; i++) {
+		if (bridge_prewarm[i].state == 2 &&
+		    bridge_prewarm[i].mtime == mtime &&
+		    bridge_prewarm[i].filled != NULL &&
+		    strcmp(bridge_prewarm[i].bid, bid) == 0) {
+			found = (CGImageRef)CFRetain(bridge_prewarm[i].filled);
+			break;
+		}
+	}
+	pthread_mutex_unlock(&bridge_prewarm_lock);
+	return found;
+}
+
+static void
+bridge_prewarm_drop(const char *bid, time_t mtime)
+{
+	unsigned i;
+
+	pthread_mutex_lock(&bridge_prewarm_lock);
+	for (i = 0; i < BRIDGE_PREWARM_SLOTS; i++) {
+		if (bridge_prewarm[i].state == 1 &&
+		    bridge_prewarm[i].mtime == mtime &&
+		    strcmp(bridge_prewarm[i].bid, bid) == 0) {
+			bridge_prewarm[i].state = 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&bridge_prewarm_lock);
+}
+
+static void
+bridge_prewarm_work(const char *bid, const char *path, time_t mtime)
+{
+	CFURLRef url;
+	CGDataProviderRef provider;
+	CGImageRef loaded, filled, used;
+	IOSurfaceRef surface;
+	unsigned coverage = 0, i;
+
+	url = CFURLCreateFromFileSystemRepresentation(NULL,
+	    (const UInt8 *)path, (CFIndex)strlen(path), false);
+	provider = url != NULL ? CGDataProviderCreateWithURL(url) : NULL;
+	if (url != NULL) {
+		CFRelease(url);
+	}
+	loaded = provider != NULL ? CGImageCreateWithPNGDataProvider(provider,
+	    NULL, true, kCGRenderingIntentDefault) : NULL;
+	if (provider != NULL) {
+		CGDataProviderRelease(provider);
+	}
+	if (loaded == NULL) {
+		bridge_prewarm_drop(bid, mtime);
+		return;
+	}
+	filled = bridge_scaled_copy(loaded, CGImageGetWidth(loaded),
+	    CGImageGetHeight(loaded));
+	CGImageRelease(loaded);
+	if (filled == NULL) {
+		bridge_prewarm_drop(bid, mtime);
+		return;
+	}
+	used = filled;
+	surface = bridge_surface(filled, &used, &coverage);
+	if (surface == NULL || coverage == 0) {
+		if (surface != NULL) {
+			CFRelease(surface);
+		}
+		bridge_prewarm_drop(bid, mtime);
+		CGImageRelease(filled);
+		return;
+	}
+	bridge_big_remember(filled, surface);
+	pthread_mutex_lock(&bridge_prewarm_lock);
+	for (i = 0; i < BRIDGE_PREWARM_SLOTS; i++) {
+		if (bridge_prewarm[i].state == 1 &&
+		    bridge_prewarm[i].mtime == mtime &&
+		    strcmp(bridge_prewarm[i].bid, bid) == 0) {
+			bridge_prewarm[i].filled =
+			    (CGImageRef)CFRetain(filled);
+			bridge_prewarm[i].state = 2;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&bridge_prewarm_lock);
+	CFRelease(surface);
+	CGImageRelease(filled);
+}
+
+static void
+bridge_prewarm_step(void)
+{
+	static double last;
+	struct timeval tv;
+	struct dirent *de;
+	DIR *dir;
+	double now;
+
+	if (getprogname() == NULL ||
+	    strcmp(getprogname(), "SpringBoard") != 0) {
+		return;
+	}
+	(void)gettimeofday(&tv, NULL);
+	now = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+	if (now - last < 1.0) {
+		return;
+	}
+	last = now;
+	if (bridge_prewarm_queue == NULL) {
+		bridge_prewarm_queue = dispatch_queue_create(
+		    "mondrian.bridge.prewarm", DISPATCH_QUEUE_SERIAL);
+	}
+	if (bridge_prewarm_queue == NULL) {
+		return;
+	}
+	dir = opendir("/private/var/mobile/Library/Preferences");
+	if (dir == NULL) {
+		return;
+	}
+	while ((de = readdir(dir)) != NULL) {
+		const char *name = de->d_name;
+		size_t n = strlen(name), blen;
+		char bid[96], path[240];
+		struct stat st;
+		unsigned i, slot = BRIDGE_PREWARM_SLOTS;
+		bool need = false;
+
+		if (strncmp(name, "mondrian-app-snap-", 18) != 0 ||
+		    n <= 22 || strcmp(name + n - 4, ".png") != 0) {
+			continue;
+		}
+		blen = n - 18 - 4;
+		if (blen == 0 || blen >= sizeof(bid)) {
+			continue;
+		}
+		memcpy(bid, name + 18, blen);
+		bid[blen] = '\0';
+		snprintf(path, sizeof(path),
+		    "/private/var/mobile/Library/Preferences/%s", name);
+		if (stat(path, &st) != 0) {
+			continue;
+		}
+		pthread_mutex_lock(&bridge_prewarm_lock);
+		for (i = 0; i < BRIDGE_PREWARM_SLOTS; i++) {
+			if (bridge_prewarm[i].state != 0 &&
+			    strcmp(bridge_prewarm[i].bid, bid) == 0) {
+				slot = i;
+				break;
+			}
+		}
+		if (slot == BRIDGE_PREWARM_SLOTS) {
+			slot = bridge_prewarm_next++ %
+			    BRIDGE_PREWARM_SLOTS;
+			if (bridge_prewarm[slot].filled != NULL) {
+				CGImageRelease(
+				    bridge_prewarm[slot].filled);
+				bridge_prewarm[slot].filled = NULL;
+			}
+			snprintf(bridge_prewarm[slot].bid,
+			    sizeof(bridge_prewarm[slot].bid), "%s", bid);
+			bridge_prewarm[slot].mtime = st.st_mtime;
+			bridge_prewarm[slot].state = 1;
+			need = true;
+		} else if (bridge_prewarm[slot].mtime != st.st_mtime) {
+			if (bridge_prewarm[slot].filled != NULL) {
+				CGImageRelease(
+				    bridge_prewarm[slot].filled);
+				bridge_prewarm[slot].filled = NULL;
+			}
+			bridge_prewarm[slot].mtime = st.st_mtime;
+			bridge_prewarm[slot].state = 1;
+			need = true;
+		}
+		pthread_mutex_unlock(&bridge_prewarm_lock);
+		if (!need) {
+			continue;
+		}
+		{
+			struct bridge_prewarm_task {
+				char bid[96];
+				char path[240];
+				time_t mtime;
+			} *task = malloc(sizeof(*task));
+
+			if (task == NULL) {
+				bridge_prewarm_drop(bid, st.st_mtime);
+				continue;
+			}
+			snprintf(task->bid, sizeof(task->bid), "%s", bid);
+			snprintf(task->path, sizeof(task->path), "%s", path);
+			task->mtime = st.st_mtime;
+			dispatch_async(bridge_prewarm_queue, ^{
+				bridge_prewarm_work(task->bid, task->path,
+				    task->mtime);
+				free(task);
+			});
+		}
+	}
+	closedir(dir);
 }
 
 static CGImageRef
@@ -1623,6 +1985,16 @@ bridge_card_replace(id layer, CGImageRef image)
 	if (src == NULL) {
 		return NULL;
 	}
+	/*
+	 * `src` is already the normalized, full-size picture (the bridge's PNG
+	 * load resized it to its own dimensions and filled its top). Redrawing
+	 * it through bridge_card_scaled at the same size made a second CGImage
+	 * with another pointer, which missed the prewarmed big-surface cache
+	 * and cost 12.6 ms on the main thread inside the switcher gesture.
+	 */
+	if (CGImageGetWidth(src) == w && CGImageGetHeight(src) == h) {
+		return src;
+	}
 	filled = bridge_card_scaled(src, w, h);
 	if (filled == NULL) {
 		return NULL;
@@ -1666,6 +2038,9 @@ bridge_set_contents(id self, SEL cmd, id contents)
 		}
 		if (w >= 4 && h >= 4) {
 			surface = bridge_cached(image);
+			if (surface == NULL) {
+				surface = bridge_big_cached(image);
+			}
 			if (surface != NULL) {
 				if (watched) {
 					char line[240];
@@ -1709,9 +2084,15 @@ bridge_set_contents(id self, SEL cmd, id contents)
 					    used != image ? " relabelled" : "");
 					bridge_say(line);
 				}
-				if (surface != NULL &&
-				    IOSurfaceGetAllocSize(surface) <= BRIDGE_CACHE_MAX) {
-					bridge_remember(image, surface);
+				if (surface != NULL) {
+					size_t alloc = IOSurfaceGetAllocSize(surface);
+
+					if (alloc <= BRIDGE_CACHE_MAX) {
+						bridge_remember(image, surface);
+					} else if (alloc <= BRIDGE_BIG_MAX) {
+						bridge_big_remember(image,
+						    surface);
+					}
 				}
 			}
 			if (surface != NULL) {
@@ -1982,6 +2363,7 @@ bridge_deep_probe(void)
  */
 extern void UIGraphicsBeginImageContextWithOptions(CGSize size, BOOL opaque,
     CGFloat scale);
+extern CGContextRef UIGraphicsGetCurrentContext(void);
 extern id UIGraphicsGetImageFromCurrentImageContext(void);
 extern void UIGraphicsEndImageContext(void);
 extern id UIImagePNGRepresentation(id image);
@@ -1994,7 +2376,7 @@ extern void UIRectFill(CGRect rect);
  * what is behind the status bar on the glass, so it is painted first.
  */
 static void
-bridge_fill_window_background(id window, CGRect bounds)
+bridge_fill_window_rect(id window, CGRect rect)
 {
 	Class color_cls = objc_getClass("UIColor");
 	id bg, root, view;
@@ -2003,25 +2385,43 @@ bridge_fill_window_background(id window, CGRect bounds)
 	if (window == nil) {
 		return;
 	}
-	bg = ((id (*)(id, SEL))objc_msgSend)(window,
-	    sel_registerName("backgroundColor"));
-	if (bg == nil) {
-		root = ((id (*)(id, SEL))objc_msgSend)(window,
-		    sel_registerName("rootViewController"));
-		if (root != nil) {
-			view = ((id (*)(id, SEL))objc_msgSend)(root,
-			    sel_registerName("view"));
-			if (view != nil) {
-				bg = ((id (*)(id, SEL))objc_msgSend)(view,
-				    sel_registerName("backgroundColor"));
+	/*
+	 * The root view's colour is the app's content background (the window
+	 * often carries a dimmer placeholder grey: measured 198 against the
+	 * Settings root view's 243). Prefer it.
+	 */
+	bg = nil;
+	root = ((id (*)(id, SEL))objc_msgSend)(window,
+	    sel_registerName("rootViewController"));
+	if (root != nil) {
+		view = ((id (*)(id, SEL))objc_msgSend)(root,
+		    sel_registerName("view"));
+		if (view != nil) {
+			bg = ((id (*)(id, SEL))objc_msgSend)(view,
+			    sel_registerName("backgroundColor"));
+			if (bg != nil) {
+				cg = ((CGColorRef (*)(id, SEL))objc_msgSend)(bg,
+				    sel_registerName("CGColor"));
+				if (cg != NULL &&
+				    CGColorGetAlpha(cg) >= 0.05) {
+					bg = ((id (*)(id, SEL))objc_msgSend)(
+					    bg, sel_registerName("retain"));
+				} else {
+					bg = nil;
+				}
 			}
 		}
+	}
+	if (bg == nil) {
+		bg = ((id (*)(id, SEL))objc_msgSend)(window,
+		    sel_registerName("backgroundColor"));
 	}
 	if (bg != nil) {
 		cg = ((CGColorRef (*)(id, SEL))objc_msgSend)(bg,
 		    sel_registerName("CGColor"));
 	}
-	if ((cg == NULL || CGColorGetAlpha(cg) < 0.05) && color_cls != Nil) {
+	if ((bg == nil || cg == NULL || CGColorGetAlpha(cg) < 0.05) &&
+	    color_cls != Nil) {
 		bg = ((id (*)(id, SEL))objc_msgSend)((id)color_cls,
 		    sel_registerName("whiteColor"));
 	}
@@ -2029,7 +2429,52 @@ bridge_fill_window_background(id window, CGRect bounds)
 		return;
 	}
 	((void (*)(id, SEL))objc_msgSend)(bg, sel_registerName("setFill"));
-	UIRectFill(bounds);
+	UIRectFill(rect);
+}
+
+/*
+ * The status bar lives in another window and the hierarchy draw leaves the
+ * first rows of the bitmap as render-server garbage (white/black streaks,
+ * measured on the Settings PNG). Copy the colour of the first clean row
+ * upward so the picture starts with the app's own background. The bitmap
+ * context's channel order does not matter: a whole pixel is copied.
+ */
+static int
+bridge_paint_top_from_bitmap(size_t top_px)
+{
+	CGContextRef ctx = UIGraphicsGetCurrentContext();
+	uint8_t *data;
+	size_t row, w, h, ref, x, y;
+	uint32_t px;
+	uint8_t bytes[4];
+
+	if (ctx == NULL) {
+		return 0;
+	}
+	data = CGBitmapContextGetData(ctx);
+	row = CGBitmapContextGetBytesPerRow(ctx);
+	w = CGBitmapContextGetWidth(ctx);
+	h = CGBitmapContextGetHeight(ctx);
+	if (data == NULL || row < w * 4 || w == 0 || h == 0) {
+		return 0;
+	}
+	if (top_px >= h) {
+		top_px = h / 4;
+	}
+	ref = top_px + 8;
+	if (ref >= h) {
+		ref = h - 1;
+	}
+	memcpy(bytes, data + ref * row + (w / 2) * 4, 4);
+	memcpy(&px, bytes, 4);
+	for (y = 0; y < top_px; y++) {
+		uint8_t *line = data + y * row;
+
+		for (x = 0; x < w; x++) {
+			memcpy(line + x * 4, &px, 4);
+		}
+	}
+	return 1;
 }
 
 static id
@@ -2131,20 +2576,111 @@ bridge_image_is_blank(CGImageRef cg)
 	    (hi[2] - lo[2]) < 24;
 }
 
+struct bridge_png_task {
+	CGImageRef cg;
+	char path[240];
+	char bid[96];
+	int drew;
+	int report;
+	long long draw_us;
+};
+
+/*
+ * PNG encoding and the file write do not need the app's main thread: on the
+ * card-sized 1080x2400 picture they measured 39-73 ms inside WillResignActive
+ * (Settings 38.8 ms, Photos 73.5 ms, 2026-12-18). The hierarchy draw stays on
+ * main (UIKit), the encode goes to a background queue and the file is written
+ * to a temp name and renamed so SpringBoard never reads a half PNG.
+ */
+static void
+bridge_png_write_async(CGImageRef cg, const char *path, const char *bid,
+    int drew, int report, long long draw_us)
+{
+	struct bridge_png_task *task;
+
+	if (cg == NULL || path == NULL) {
+		return;
+	}
+	task = calloc(1, sizeof(*task));
+	if (task == NULL) {
+		return;
+	}
+	task->cg = CGImageRetain(cg);
+	snprintf(task->path, sizeof(task->path), "%s", path);
+	snprintf(task->bid, sizeof(task->bid), "%s", bid);
+	task->drew = drew;
+	task->report = report;
+	task->draw_us = draw_us;
+	{
+		static dispatch_queue_t png_queue;
+		static dispatch_once_t once;
+
+		dispatch_once(&once, ^{
+			png_queue = dispatch_queue_create(
+			    "mondrian.bridge.png", DISPATCH_QUEUE_SERIAL);
+		});
+		if (png_queue == NULL) {
+			CGImageRelease(task->cg);
+			free(task);
+			return;
+		}
+		dispatch_async(png_queue, ^{
+		char tmp[276];
+		CFURLRef url;
+		CGImageDestinationRef dest;
+		bool ok = false;
+		long long t0 = bridge_now_us();
+		long long t1;
+
+		snprintf(tmp, sizeof(tmp), "%s.tmp", task->path);
+		url = CFURLCreateFromFileSystemRepresentation(NULL,
+		    (const UInt8 *)tmp, (CFIndex)strlen(tmp), false);
+		dest = url != NULL ? CGImageDestinationCreateWithURL(url,
+		    CFSTR("public.png"), 1, NULL) : NULL;
+		if (url != NULL) {
+			CFRelease(url);
+		}
+		if (dest != NULL) {
+			CGImageDestinationAddImage(dest, task->cg, NULL);
+			ok = CGImageDestinationFinalize(dest);
+			CFRelease(dest);
+		}
+		if (ok) {
+			ok = rename(tmp, task->path) == 0;
+		}
+		if (!ok) {
+			(void)unlink(tmp);
+		}
+		t1 = bridge_now_us();
+		if (task->report) {
+			char line[260];
+
+			snprintf(line, sizeof(line),
+			    "APPSNAP %s drew %d draw=%lld png=%lld us async%s",
+			    task->bid, task->drew, task->draw_us,
+			    t1 - t0, ok ? "" : " failed");
+			bridge_chain_line(line);
+		}
+		CGImageRelease(task->cg);
+		free(task);
+		});
+	}
+}
+
 static void
 bridge_app_snapshot(int report)
 {
 	id window = bridge_app_window();
-	id image, data;
+	id image;
 	CGRect bounds;
 	CGFloat scale;
-	const void *bytes;
-	unsigned long length;
 	const char *bid = "?";
 	char path[240];
 	char line[260];
 	BOOL drew;
-	int fd;
+	CGImageRef shot = NULL;
+	long long snap_t0 = bridge_now_us();
+	long long snap_draw = 0;
 
 	if (window == nil) {
 		if (report) {
@@ -2182,17 +2718,32 @@ bridge_app_snapshot(int report)
 	 * already 1080x2400 in points, so rendering the full 3x 1440x3200 canvas
 	 * only burned main-thread time and PNG bytes. The snapshot runs on the
 	 * app's main thread as it resigns active, so keep it near the card size.
+	 * This port's windows answer contentScaleFactor 1, which produced a
+	 * 480x1067 picture stretched 3x on every card and in the launch zoom
+	 * (measured: the Settings PNG was 480x1067 with blurry text); ask for
+	 * the card's own 2.25x instead.
 	 */
-	if (scale > 2.25) {
-		scale = 2.25;
-	}
-	UIGraphicsBeginImageContextWithOptions(bounds.size, NO, scale);
-	bridge_fill_window_background(window, bounds);
+	scale = 2.25;
+	UIGraphicsBeginImageContextWithOptions(bounds.size, YES, scale);
+	bridge_fill_window_rect(window, bounds);
 	drew = ((BOOL (*)(id, SEL, CGRect, BOOL))objc_msgSend)(window,
 	    sel_registerName("drawViewHierarchyInRect:afterScreenUpdates:"),
 	    bounds, NO);
+	/*
+	 * The top strip comes out as the render server's garbage (the status
+	 * bar lives in another window and the hierarchy draw leaves the first
+	 * ~12 pt unwritten; measured: rows 0-11 of the 480x1067 Settings PNG
+	 * carried white/black streaks). Paint that strip from the clean row
+	 * just below it so the launch zoom and the card never show a banded
+	 * top.
+	 */
+	if (!bridge_paint_top_from_bitmap((size_t)(16.0 * scale))) {
+		bridge_fill_window_rect(window,
+		    CGRectMake(0, 0, bounds.size.width, 16));
+	}
 	image = UIGraphicsGetImageFromCurrentImageContext();
 	UIGraphicsEndImageContext();
+	snap_draw = bridge_now_us();
 	if (image == nil) {
 		snprintf(line, sizeof(line),
 		    "APPSNAP %s drew %d no image", bid, (int)drew);
@@ -2200,10 +2751,10 @@ bridge_app_snapshot(int report)
 		return;
 	}
 	if ([image respondsToSelector:sel_registerName("CGImage")]) {
-		CGImageRef check = ((CGImageRef (*)(id, SEL))objc_msgSend)(
+		shot = ((CGImageRef (*)(id, SEL))objc_msgSend)(
 		    image, sel_registerName("CGImage"));
 
-		if (check != NULL && bridge_image_is_blank(check)) {
+		if (shot != NULL && bridge_image_is_blank(shot)) {
 			snprintf(line, sizeof(line),
 			    "APPSNAP %s drew %d blank, kept previous", bid,
 			    (int)drew);
@@ -2211,32 +2762,17 @@ bridge_app_snapshot(int report)
 			return;
 		}
 	}
-	data = UIImagePNGRepresentation(image);
-	if (data == nil) {
+	if (shot == NULL) {
 		snprintf(line, sizeof(line),
 		    "APPSNAP %s drew %d no png", bid, (int)drew);
 		bridge_chain_line(line);
 		return;
 	}
-	bytes = ((const void *(*)(id, SEL))objc_msgSend)(data,
-	    sel_registerName("bytes"));
-	length = (unsigned long)((unsigned long (*)(id, SEL))objc_msgSend)(data,
-	    sel_registerName("length"));
 	snprintf(path, sizeof(path),
 	    "/private/var/mobile/Library/Preferences/"
 	    "mondrian-app-snap-%s.png", bid);
-	fd = bytes != NULL ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666) : -1;
-	if (fd >= 0) {
-		(void)write(fd, bytes, length);
-		close(fd);
-	}
-	if (report) {
-		snprintf(line, sizeof(line),
-		    "APPSNAP %s drew %d %.0fx%.0f png %lu", bid, (int)drew,
-		    (double)bounds.size.width, (double)bounds.size.height,
-		    length);
-		bridge_chain_line(line);
-	}
+	bridge_png_write_async(shot, path, bid, (int)drew, report,
+	    snap_draw - snap_t0);
 }
 
 /*
@@ -3617,6 +4153,7 @@ bridge_deep_start(void)
 		bridge_deep_probe();
 		bridge_switch_test();
 		bridge_app_snapshot_tick();
+		bridge_prewarm_step();
 		bridge_switcher_live_fix();
 		bridge_host_type();
 	});
@@ -3711,6 +4248,27 @@ bridge_snap_from_app(id request)
 				    bridge_app_snaps[i].image, 1.0, 0);
 				bridge_schedule_switcher_walk();
 				return made;
+			}
+		}
+		/*
+		 * Share the one picture pointer (prewarmed or cached) instead of
+		 * normalizing the PNG again here: a second CGImage pointer misses
+		 * the big-surface cache and pays the 1080x2400 draw in setImage.
+		 */
+		{
+			CGImageRef shared = bridge_app_image_for(utf8);
+
+			if (shared != NULL) {
+				made = ((id (*)(id, SEL))objc_msgSend)((id)xb,
+				    sel_registerName("alloc"));
+				made = ((id (*)(id, SEL, CGImageRef, CGFloat, int))
+				    objc_msgSend)(made,
+				    sel_registerName("initWithCGImage:scale:orientation:"),
+				    shared, 1.0, 0);
+				bridge_schedule_switcher_walk();
+				if (made != NULL) {
+					return made;
+				}
 			}
 		}
 		path = ((id (*)(id, SEL, const char *))objc_msgSend)(
