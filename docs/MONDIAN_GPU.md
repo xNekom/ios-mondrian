@@ -2378,9 +2378,13 @@ after the dylib), logs `AegirRenderer device nil (-)`, and replaces `_device`
 with this port's device while the trigger exists. Measured in the same boot: the
 nil insert is gone (`0`), 279 buffers are made on the bridged device, and the
 Astronomy preview draws its black scene with the clock instead of staying
-white. What remains is a SIGTRAP in a NanoUniverse teardown path
-(`NanoUniverse+0x5440`, which is `-[NUNIAstronomyVistaView dealloc]`) on some
-launches, and the starfield/Unity previews still draw nothing visible. A cold
+white. The provider's device replacement is now armed without the GPU log
+trigger and `tools/gpu/mondrian_inject.c` skips
+`-[NUNIAstronomyVistaView dealloc]` (opt-outs `/private/var/vm/
+mondrian-wp-keep-device` and `mondrian-wp-keep-dealloc`), which ends the
+poster boot crash loop: a clean daily boot logs one `exec AegirPoster`, 0
+poster crashes and the process stays running (2026-12-18). What remains is
+the starfield/Unity previews drawing nothing visible. A cold
 power cycle, a deleted `/private/var/tmp/m2v` and a fresh Settings -> Wallpaper
 -> Astronomy still end in `extension check-in timeout` (31 in the session), and
 the decisive A/B says the provider hook is not the cause: with the GPU log

@@ -4454,3 +4454,34 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `copy avg 1.68-1.85 ms`, `fps 119-120`, 0 `CRASH`/0 `fence gate`; the
     home and Settings captures match the earlier ones (home mean diff
     0.013/0.007/0.016).
+
+    **Fluency and heat baseline on the daily kernel; locked-idle churn removed
+    (measured 2026-12-18).** A diagnostic packaging of the 0675 kernel
+    (`mondrianfb_fps=1 mjank=1`, same code as daily) reads at rest
+    `fps 0 hz 60 kick 0/0 clean 0` at 43.2 C level 0; a 20 s home drag queues
+    twenty 1 s swipes and reads steady 105-111 fps (median 110), `present
+    109-112`, `panel 105/120` sampled ticks, `copy avg 1.56-1.77 ms` (max
+    2.2-7.7 ms), `clean 0`, `late avg 4.6-4.9 ms` and `kick 109-112/0-2`,
+    with `def/oth 48-55/54-61` and `flip` equal to `present`; the GL profile
+    is 18 submits a frame, 15 program-read and 3 texture-written, 3.5 ms in
+    GL calls and 2.0 ms inside submits. The first ~3 s after boot/drag start
+    are 20-82 fps while clocks and the GPU idle vote ramp, then the 105-111
+    plateau is the renderer. `0682` removes the selector-101 log the
+    SpringBoard wake poller caused at 20 Hz while the panel was off (2236
+    `SpringBoard sel 101` lines in one boot; 0 after, with
+    `panel blank (power key)` and brightness 0 still logged). The AegirPoster
+    loop was a second idle churn: without `/private/var/vm/mondrian-gpu-log`
+    the poster aborted on the nil uniform-buffer insert 12 times in one boot
+    and kept looping (19 execs, 58 crash lines in 2.5 minutes, 2.4 KB/s ring)
+    because the provider's NanoUniverse device hook was gated on that logging
+    trigger; with the trigger it reached the teardown trap in
+    `-[NUNIAstronomyVistaView dealloc]`. `mondrian-metal-provider.m` now arms
+    the device replacement unconditionally and `mondrian_inject.c` skips that
+    dealloc by default (opt-outs `mondrian-wp-keep-device` and
+    `mondrian-wp-keep-dealloc`): a clean daily boot logs one `exec AegirPoster`
+    with 0 poster crashes and only the driverkitd crash, the poster stays
+    running, the locked idle ring grows 0.66 KB/s and reads 40.8 C level 0
+    (41.2 C after waking to the home screen). All bring-up markers left in
+    `/private/var/vm` were removed (`mondrian-gpu-log`, `mondrian-gl-flush`,
+    `mondrian-wp-*`, `mondrian-hap*`, `mondrian-inspect`, old haptic/probe
+    binaries); a daily boot must not carry them.
