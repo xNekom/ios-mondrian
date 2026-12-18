@@ -1,0 +1,29 @@
+xnu 0666: fix the IOPMrootDomain idle timer sentinel on MONDRIAN
+
+The kernel is compiled with XNU_TARGET_OS_OSX, so the !OSX guard around
+the 0x7fffffff minutesToIdleSleep sentinel conversion never runs here.
+The sentinel then became minutes * 60 * 1000 and overflowed at 49.7 days
+(4292567296 ms), the idle-timer overflow the redfin port fixes in its
+IOPMrootDomain source. Treat MONDRIAN like the non-OSX targets for this
+conversion so the sentinel takes the idleMilliSeconds / 1000 value iOS 16
+expects; this is the prerequisite for the real auto-lock path (plan phase
+2.8).
+
+diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
+index 4a06407..40e8233 100755
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -8597,11 +8597,11 @@ IOPMrootDomain::evaluatePolicy( int stimulus, uint32_t arg )
+ 			flags.bit.idleSleepDisabled = true;
+ 			idleSleepEnabled = false;
+ 		}
+-#if !defined(XNU_TARGET_OS_OSX)
++#if !defined(XNU_TARGET_OS_OSX) || defined(MONDRIAN)
+ 		if (0x7fffffff == minutesToIdleSleep) {
+ 			minutesToIdleSleep = idleMilliSeconds / 1000;
+ 		}
+-#endif /* !defined(XNU_TARGET_OS_OSX) */
++#endif /* !defined(XNU_TARGET_OS_OSX) || defined(MONDRIAN) */
+ 
+ 		if (((minutesDelta != extraSleepDelay) ||
+ 		    (userActivityTime != userActivityTime_prev)) &&
