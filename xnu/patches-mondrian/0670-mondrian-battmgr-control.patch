@@ -1,0 +1,220 @@
+xnu 0670: one-shot BATTMGR property get/set from the USB channel
+
+Add the "battctl get PROP" and "battctl set PROP VALUE" USB commands. The
+request is handed to the ADSP PMIC service through a one-slot mailbox (the
+same thread owns the GLINK transport); it reuses the PMIC_RTR_ADSP_APPS
+channel client, sends BAT_PROPERTY_GET 0x30 or BAT_PROPERTY_SET 0x31 with one
+request in flight and a 2 s timeout, and returns the reply value and result
+code to the USB command. This makes the charger's control properties (for
+example BATT_CHG_CTRL_EN 24, start/end thresholds 25/26) reachable without a
+reboot; the periodic battery property cycle keeps running.
+
+diff --git a/bsd/dev/mondrian_adsp.c b/bsd/dev/mondrian_adsp.c
+--- a/bsd/dev/mondrian_adsp.c
++++ b/bsd/dev/mondrian_adsp.c
+@@ -670,7 +670,9 @@
+ #define PMIC_ENABLE_OP		0x4u
+ #define PMIC_NOTIF_OP		0x7u
+ #define PMIC_BAT_PROP_GET		0x30u
++#define PMIC_BAT_PROP_SET		0x31u
+ #define PMIC_USB_PROP_GET		0x32u
++#define PMIC_USB_PROP_SET		0x33u
+ #define PMIC_PROP_BATT_STATUS		0u
+ #define PMIC_PROP_CAPACITY		4u
+ #define PMIC_PROP_VOLT_NOW		7u
+@@ -699,6 +701,14 @@
+ static uint8_t adsp_pmic_usb_ok[8];
+ static uint32_t adsp_pmic_rx_logs;
+ static uint32_t adsp_pmic_req_logs;
++/* 0670: one-shot GET/SET requested from the USB command channel. */
++static volatile uint32_t adsp_pmic_ctl_kind;   /* 1 get, 2 set */
++static volatile uint32_t adsp_pmic_ctl_prop;
++static volatile uint32_t adsp_pmic_ctl_val;
++static volatile uint32_t adsp_pmic_ctl_done;
++static volatile uint32_t adsp_pmic_ctl_result;
++static volatile uint32_t adsp_pmic_ctl_reply;
++static int adsp_pmic_ctl_inflight;
+ 
+ /*
+  * Measured on the SM8475 vendor firmware (2026-12-18): 4 = capacity in
+@@ -849,7 +859,8 @@
+ 		adsp_log("pmic enable ok len=%u", length);
+ 		return;
+ 	}
+-	if ((opcode == PMIC_BAT_PROP_GET || opcode == PMIC_USB_PROP_GET) &&
++	if ((opcode == PMIC_BAT_PROP_GET || opcode == PMIC_BAT_PROP_SET ||
++	    opcode == PMIC_USB_PROP_GET || opcode == PMIC_USB_PROP_SET) &&
+ 	    length >= 24u) {
+ 		uint32_t prop = adsp_pmic_le32(data + 12);
+ 		uint32_t val = adsp_pmic_le32(data + 16);
+@@ -861,6 +872,18 @@
+ 			    "dt=%llums len=%u", opcode, prop, val, res,
+ 			    (unsigned long long)dt, length);
+ 		}
++		if (adsp_pmic_ctl_inflight != 0) {
++			adsp_log("pmic ctl %s prop=%u val=%u res=%u dt=%llums",
++			    adsp_pmic_ctl_inflight == 2 ? "set" : "get",
++			    prop, val, res, (unsigned long long)dt);
++			adsp_pmic_ctl_reply = val;
++			adsp_pmic_ctl_result = res;
++			adsp_pmic_ctl_done = 1;
++			adsp_pmic_ctl_inflight = 0;
++			adsp_pmic_awaiting = 0;
++			adsp_pmic_next_ms = adsp_now_ms() + 200;
++			return;
++		}
+ 		if (res == 0u) {
+ 			if (opcode == PMIC_BAT_PROP_GET && prop < 32u) {
+ 				adsp_pmic_prop_val[prop] = val;
+@@ -924,6 +947,17 @@
+ 		if (now - adsp_pmic_req_at > 2000u) {
+ 			uint32_t prop = adsp_pmic_plan[adsp_pmic_step].prop;
+ 
++			if (adsp_pmic_ctl_inflight != 0) {
++				adsp_log("pmic ctl prop=%u timeout",
++				    adsp_pmic_ctl_prop);
++				adsp_pmic_ctl_result = ~0u;
++				adsp_pmic_ctl_reply = 0;
++				adsp_pmic_ctl_done = 1;
++				adsp_pmic_ctl_inflight = 0;
++				adsp_pmic_awaiting = 0;
++				adsp_pmic_next_ms = now + 200;
++				return;
++			}
+ 			adsp_log("pmic req prop=%u timeout", prop);
+ 			adsp_pmic_awaiting = 0;
+ 			adsp_pmic_step++;
+@@ -937,6 +971,30 @@
+ 		}
+ 		return;
+ 	}
++	if (adsp_pmic_ctl_kind != 0) {
++		uint32_t kind = adsp_pmic_ctl_kind;
++		uint32_t prop = adsp_pmic_ctl_prop;
++		uint32_t val = adsp_pmic_ctl_val;
++
++		memset(msg, 0, 24);
++		adsp_pmic_put32(msg, PMIC_OWNER_BATTMGR);
++		adsp_pmic_put32(msg + 4, PMIC_REQ_RESP);
++		adsp_pmic_put32(msg + 8,
++		    kind == 2 ? PMIC_BAT_PROP_SET : PMIC_BAT_PROP_GET);
++		adsp_pmic_put32(msg + 12, 0);
++		adsp_pmic_put32(msg + 16, prop);
++		adsp_pmic_put32(msg + 20, kind == 2 ? val : 0);
++		rc = qcom_glink_send(&adsp_glink, adsp_pmic_ch, msg, 24);
++		if (rc == QcomGlinkOk) {
++			adsp_pmic_awaiting = 1;
++			adsp_pmic_req_at = now;
++			adsp_pmic_ctl_inflight = (int)kind;
++		} else if (rc != QcomGlinkAgain &&
++		    adsp_pmic_req_logs++ < 8u) {
++			adsp_log("pmic ctl prop %u send rc=%d", prop, rc);
++		}
++		return;
++	}
+ 	if (now < adsp_pmic_next_ms) {
+ 		return;
+ 	}
+@@ -961,6 +1019,42 @@
+ 	}
+ }
+ 
++int
++mondrian_pmic_ctl(uint32_t kind, uint32_t prop, uint32_t val,
++    uint32_t *reply)
++{
++	int i;
++
++	if (adsp_pmic_ch == NULL || !adsp_pmic_ch->up ||
++	    !adsp_pmic_enabled) {
++		return -1;
++	}
++	if (kind != 1 && kind != 2) {
++		return -1;
++	}
++	adsp_pmic_ctl_done = 0;
++	adsp_pmic_ctl_result = ~0u;
++	adsp_pmic_ctl_reply = 0;
++	adsp_pmic_ctl_prop = prop;
++	adsp_pmic_ctl_val = val;
++	adsp_pmic_ctl_kind = kind;
++	__asm__ volatile("dsb sy" ::: "memory");
++	for (i = 0; i < 2000; i++) {
++		if (adsp_pmic_ctl_done != 0) {
++			break;
++		}
++		delay(1000);
++	}
++	adsp_pmic_ctl_kind = 0;
++	if (adsp_pmic_ctl_done == 0) {
++		return -2;
++	}
++	if (reply != NULL) {
++		*reply = adsp_pmic_ctl_reply;
++	}
++	return (int)adsp_pmic_ctl_result;
++}
++
+ static int adsp_glink_up;
+ 
+ static int
+diff --git a/bsd/dev/mondrian_usb.c b/bsd/dev/mondrian_usb.c
+--- a/bsd/dev/mondrian_usb.c
++++ b/bsd/dev/mondrian_usb.c
+@@ -2266,6 +2266,47 @@
+ }
+ 
+ /*
++ * 0670: one BATTMGR property GET or SET over the PMIC GLINK channel:
++ * "battctl get PROP" and "battctl set PROP VALUE". The adsp worker does the
++ * GLINK I/O; this command waits up to 2 s for its answer.
++ */
++static void
++ud_cmd_battctl(socket_t so, struct sockaddr_in *to, const char *line)
++{
++	extern int mondrian_pmic_ctl(uint32_t kind, uint32_t prop,
++	    uint32_t val, uint32_t *reply);
++	uint32_t kind = 0, prop = 0, val = 0, reply = 0;
++	const char *p = line + 7;
++	char out[128];
++	int rc, n;
++
++	if (strncmp(p, " get ", 5) == 0) {
++		kind = 1;
++		p += 5;
++	} else if (strncmp(p, " set ", 5) == 0) {
++		kind = 2;
++		p += 5;
++	} else {
++		n = snprintf(out, sizeof(out),
++		    "usage: battctl get PROP | battctl set PROP VALUE\n");
++		ud_cmd_send(so, to, out, (size_t)n);
++		return;
++	}
++	p = ud_cmd_num(p, &prop);
++	if (p == NULL || (kind == 2 && (p = ud_cmd_num(p, &val)) == NULL)) {
++		n = snprintf(out, sizeof(out), "battctl bad number\n");
++		ud_cmd_send(so, to, out, (size_t)n);
++		return;
++	}
++	rc = mondrian_pmic_ctl(kind, prop, val, &reply);
++	n = snprintf(out, sizeof(out),
++	    "battctl %s prop=%u val=%u rc=%d reply=0x%x\n",
++	    kind == 2 ? "set" : "get", prop, val, rc, reply);
++	ud_cmd_send(so, to, out, (size_t)n);
++	printf("%s", out);
++}
++
++/*
+  * "gpuperf" prints the perf-table index the GPU is voted at and "gpuperf N"
+  * moves it: the boot vote stands for the whole session otherwise, where kgsl
+  * sends a fresh one per submission. 2 is the idle OPP (285 MHz), 13 the top
+@@ -3385,6 +3426,8 @@
+ 			} else if (strcmp(cmd, "gpuperf") == 0 ||
+ 			    strncmp(cmd, "gpuperf ", 8) == 0) {
+ 				ud_cmd_gpuperf(so, peer, cmd);
++			} else if (strncmp(cmd, "battctl ", 8) == 0) {
++				ud_cmd_battctl(so, peer, cmd);
+ 			} else if (strcmp(cmd, "camera") == 0) {
+ 				/*
+ 				 * On its own thread: the first CAMCC access stalls the

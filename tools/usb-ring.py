@@ -642,7 +642,7 @@ def main():
                         choices=("dump", "prev", "wfile", "pos", "reboot", "hardreset", "recovery", "respring", "poweroff", "mem", "tap", "swipe",
                                  "key", "screen", "bl", "dcs", "rd", "rr", "ww", "sr", "sw", "si", "sf", "smw", "sa", "sav", "keys", "bcb", "blob", "rtc",
                                  "hold", "up",
-                                 "execdeny", "gpukeep", "gpustat", "gpuperf", "temp", "tsens",
+                                 "execdeny", "gpukeep", "gpustat", "gpuperf", "battctl", "temp", "tsens",
                                  "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw", "spmimap",
                                  "btuart", "wififw", "wifibhi", "wifistat",
                                  "wifistage",
@@ -814,13 +814,14 @@ def main():
         sys.stdout.write(answer.decode(errors="replace"))
         return 0
     if args.command in ("sr", "sw", "si", "sf", "smw", "sa", "sav", "keys", "blob",
-                        "rtc", "execdeny", "gpukeep", "gpustat", "gpuperf", "temp", "tsens",
+                        "rtc", "execdeny", "gpukeep", "gpustat", "gpuperf", "battctl", "temp", "tsens",
                         "thermal", "burn", "haps", "vib", "hapb", "hapv", "hapclick", "hapr", "hapw",
                         "spmimap", "kill", "say", "btuart", "wififw", "wifibhi", "wifistat", "irqregs",
                         "wifistage",
                         "pbs"):
         # wififw reads and uploads the AMSS image, so it answers after seconds.
-        timeout = 60.0 if args.command == "wififw" else 2.0
+        timeout = 60.0 if args.command == "wififw" else (
+            5.0 if args.command == "battctl" else 2.0)
         if args.command in ("wifibhi", "hapclick"):
             timeout = 120.0 if args.command == "wifibhi" else 6.0
         answer = simple(" ".join([args.command] + list(args.args)), timeout)
