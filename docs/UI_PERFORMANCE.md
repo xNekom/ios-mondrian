@@ -3996,7 +3996,23 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     only for `mode == 1` (mode 0 still restores the hidden portal; mode 2
     changes nothing), built and pushed to `/private/var/vm/mondrian-layer-bridge.dylib`
     (read back sha256 `fd6092c9…`). The daily image was restored (`dbuf=1`,
-    mode 12) with the new bridge. The same build
+    mode 12) with the new bridge. The user still saw the glitch after that
+    boot, so a donor check led to the SpringBoard card-clip workaround:
+    `oosexgang/hakios-xnu-kernel` (`userland/src/inject_sb.c`, 2026-12-01)
+    documents the same horizontal band during app close —
+    `_SBFActualClippingView` jumps to its final close bounds (about 46% of
+    the card) and commits before the presentation modifiers that animate the
+    clip are attached; with SpringBoard's main thread still busy with the
+    opening (150-400 ms here), the window server draws the card clipped
+    straight across for 2-4 frames. The donor holds the old `bounds` and
+    `position` with same-value CA animations for 0.6 s and removes them at
+    `addPresentationModifier:`; our tree had no such hook (though
+    `_SBFActualClippingView` appears in the `out/appdeep-switch.log` layer
+    dumps). Implemented in `tools/mondrian-ui-hook.m` (SpringBoard watcher,
+    opt-out `/private/var/vm/mondrian-no-clip-hold`), rebuilt and pushed to
+    `/private/var/vm/mondrian-ui-hook.dylib` (read back sha256
+    `975279bf…`), daily image restored; the boot-log `clip hold installed`
+    confirmation and the user's visual check are pending. The same build
     re-tested mode 4 (no picture-read submit): home/close frames fell to
     **5-7 submits/frame** (0 picture-read, 4 texture-written, 1 fetch) with
     2.1-2.9 ms inside submits, but a static Control Center capture in mode 4
