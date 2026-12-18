@@ -942,7 +942,13 @@ built for an immediate-mode GPU without tile memory.
   `0317` is still the right shape (the wait and the per-submit bracket), but
   the collapse itself needs the GMU side (`docs/MONDIAN_PORT.md` item 9 in
   `~/.opencode/plan`), not this register; `0660`'s IFPC probe gets GX to
-  collapse but cannot wake it.
+  collapse but cannot wake it. A variant that keeps the mx/cx/mxc/gfx RPMh
+  rails voted (the probe released them when dropping the keepalive) still
+  fails to wake: `gpukeep 0` collapses GX (`gxclk 0x0`, `pwr 0x0`,
+  `cxbusy 0x30000000`, `fence 0x2/0xff01`) and every wake attempt returns
+  `wake failed ack 0 fence 0x2 gxclk 0x0 status 0xff01 oob 0x0/0x1 en 0x1`,
+  so the rail votes are not the blocker; the wake/IFPC handshake itself is
+  still open. The probe patch stays off the daily series.
 - **The IFPC bracket is not what the draw needed.** `0203` leaves kgsl's
   `0x101`/`0x100`/IB1LIST bracket off by default (`mondrian_uc_nomark = 1`), so
   the boot that first drew ran without it; `gpunomark=0` turns it back on for
