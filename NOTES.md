@@ -359,7 +359,18 @@ Current blockers, in order:
    silences the 20 Hz selector-101 log while the panel is off (2236
    `SpringBoard sel 101` lines in one boot before; 0 after). With the
    AegirPoster loop fixed (previous bullet) a locked idle phone grows the ring
-   at 0.66 KB/s and reads 40.8 C level 0. `0640` (2026-12-17, measured on
+   at 0.66 KB/s and reads 40.8 C level 0. Launch zoom profile (2026-12-19,
+   `glframes=1` + `fps=1 mjank=1` diagnostic): a warm Settings open drew
+   median 212 (max 218) into the 1440x3200 display surface per zoom frame at
+   29-32 fps because the visible `SBAppSwitcherPageView` in
+   `SBMainSwitcherWindow` carries the app's live layers under the opaque zoom
+   snapshot. The hook hides the page views when the launch placeholder
+   attaches (rescans 80-780 ms for the cold-launch page) and restores them at
+   900 ms: display draws drop to median 82 (max 136), warm opens read 46-61
+   fps and cold drops the 212-draw plateau; Settings and home captures stay
+   clean, 0 crashes. Rasterizing `SBHomeScreenWindow` was rejected (29-32 ->
+   10-22 fps, cache rebuild cost); `mondrian-zoom-show-page` restores the old
+   zoom path. `0640` (2026-12-17, measured on
    the 13:48 kernel)
    stops skipping the default surface in `present()`: since `0115` it is
    ordinary memory, and CoreAnimation alternates it with its own surface,

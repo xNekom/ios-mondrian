@@ -4485,3 +4485,25 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `/private/var/vm` were removed (`mondrian-gpu-log`, `mondrian-gl-flush`,
     `mondrian-wp-*`, `mondrian-hap*`, `mondrian-inspect`, old haptic/probe
     binaries); a daily boot must not carry them.
+
+    **The app-open zoom hid the live switcher page under the snapshot
+    (measured 2026-12-19).** With `mondrianfb_fps=1 mjank=1 glframes=1` on the
+    diagnostic image, a warm Settings launch from Home drew a median 212 (max
+    218) draws into the 1440x3200 display surface per zoom frame at 29-32 fps,
+    while idle home drew 9. `glframes` and the slow-animation view dump showed
+    the cause: `SBMainSwitcherWindow` is visible during the zoom and its
+    `SBAppSwitcherPageView` carries the app's live layer tree under the opaque
+    launch snapshot, so CoreAnimation redraws those layers every frame while
+    the snapshot covers them. Hiding the visible page views when the launch
+    placeholder attaches and restoring them 900 ms later (the zoom itself is
+    about 0.6 s) drops the display draws to a median 82 (max 136) and the warm
+    open to 46-61 fps; a cold launch, where the page appears mid-zoom, is
+    caught by rescans at 80-780 ms and also loses the 212-draw plateau
+    (median 82, max 165, 50/35/6 fps for the three seconds against 22/46/7
+    before). Settings and home captures are unchanged, with 0 fence gate and
+    0 crashes; `/private/var/vm/mondrian-zoom-show-page` restores the old
+    path. A same-boot A/B that set `shouldRasterize` on `SBHomeScreenWindow`
+    was rejected: it cut draws by 77 but cost 10-22 fps during the zoom
+    (29-32 baseline), because the window's moving content rebuilt the cache
+    instead of reusing it. The close/minimize carousel remains a separate
+    GPU composite.
