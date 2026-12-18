@@ -44,6 +44,7 @@
 #include <dirent.h>
 #include <dispatch/dispatch.h>
 #include <mach-o/dyld.h>
+#include <math.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -2213,11 +2214,13 @@ bridge_deep_view(id view, unsigned depth)
 {
 	id layer, kids;
 	const char *name;
-	char line[300];
+	char line[360];
 	CGRect frame;
 	const char *lname = "-";
 	bool has_contents = false;
 	unsigned n, i;
+	char bg[72] = "bg -";
+	CGFloat corner = -1.0;
 
 	if (view == nil || depth > 12 || bridge_deep_prints >= BRIDGE_DEEP_MAX) {
 		return;
@@ -2230,14 +2233,40 @@ bridge_deep_view(id view, unsigned depth)
 		lname = object_getClassName(layer);
 		has_contents = ((id (*)(id, SEL))objc_msgSend)(layer,
 		    sel_registerName("contents")) != nil;
+		if ([layer respondsToSelector:sel_registerName(
+		    "backgroundColor")]) {
+			id colour = ((id (*)(id, SEL))objc_msgSend)(layer,
+			    sel_registerName("backgroundColor"));
+
+			if (colour != nil && CFGetTypeID((CFTypeRef)colour) ==
+			    CGColorGetTypeID()) {
+				size_t parts = CGColorGetNumberOfComponents(
+				    (CGColorRef)colour);
+				const CGFloat *c = CGColorGetComponents(
+				    (CGColorRef)colour);
+
+				bg[0] = '\0';
+				snprintf(bg, sizeof(bg), "bg %zu", parts);
+				for (size_t k = 0; k < parts && k < 4; k++) {
+					snprintf(bg + strlen(bg),
+					    sizeof(bg) - strlen(bg),
+					    " %.2f", (double)c[k]);
+				}
+			}
+		}
+		if ([layer respondsToSelector:sel_registerName(
+		    "cornerRadius")]) {
+			corner = ((CGFloat (*)(id, SEL))objc_msgSend)(layer,
+			    sel_registerName("cornerRadius"));
+		}
 	}
 	bridge_deep_prints++;
 	snprintf(line, sizeof(line),
-	    "MONDRIAN APPDEEP: %*s%s %.0f,%.0f %.0fx%.0f layer %s contents %s\n",
+	    "MONDRIAN APPDEEP: %*s%s %.0f,%.0f %.0fx%.0f layer %s contents %s %s corner %.1f\n",
 	    (int)(depth * 2), "", name != NULL ? name : "?",
 	    (double)frame.origin.x, (double)frame.origin.y,
 	    (double)frame.size.width, (double)frame.size.height, lname,
-	    has_contents ? "yes" : "no");
+	    has_contents ? "yes" : "no", bg, (double)corner);
 	bridge_say(line);
 	bridge_dump_write(line);
 
@@ -2245,6 +2274,107 @@ bridge_deep_view(id view, unsigned depth)
 	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
 	for (i = 0; i < n; i++) {
 		bridge_deep_view([(NSArray *)kids objectAtIndex:i], depth + 1);
+	}
+}
+
+static void
+bridge_deep_layer(id layer, unsigned depth, unsigned *printed,
+    unsigned *seen)
+{
+	id kids;
+	const char *name;
+	CGRect bounds;
+	id contents = nil;
+	char bg[64] = "bg -";
+	float opacity = -1.0f;
+	BOOL hidden = NO;
+	CGFloat corner = -1.0;
+	const char *lname = "-";
+	unsigned n, i;
+
+	if (layer == nil || depth > 9 || *seen >= 6000 ||
+	    *printed >= 90) {
+		return;
+	}
+	(*seen)++;
+	name = object_getClassName(layer);
+	bounds = ((CGRect (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("bounds"));
+	if ([layer respondsToSelector:sel_registerName("contents")]) {
+		contents = ((id (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("contents"));
+	}
+	if ([layer respondsToSelector:sel_registerName("backgroundColor")]) {
+		id colour = ((id (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("backgroundColor"));
+
+		if (colour != nil && CFGetTypeID((CFTypeRef)colour) ==
+		    CGColorGetTypeID()) {
+			size_t parts = CGColorGetNumberOfComponents(
+			    (CGColorRef)colour);
+			const CGFloat *c = CGColorGetComponents(
+			    (CGColorRef)colour);
+
+			bg[0] = '\0';
+			snprintf(bg, sizeof(bg), "bg %zu", parts);
+			for (size_t k = 0; k < parts && k < 4; k++) {
+				snprintf(bg + strlen(bg),
+				    sizeof(bg) - strlen(bg), " %.2f",
+				    (double)c[k]);
+			}
+		}
+	}
+	if ([layer respondsToSelector:sel_registerName("opacity")]) {
+		opacity = ((float (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("opacity"));
+	}
+	if ([layer respondsToSelector:sel_registerName("isHidden")]) {
+		hidden = ((BOOL (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("isHidden"));
+	}
+	if ([layer respondsToSelector:sel_registerName("cornerRadius")]) {
+		corner = ((CGFloat (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("cornerRadius"));
+	}
+	{
+		id delegate = ((id (*)(id, SEL))objc_msgSend)(layer,
+		    sel_registerName("delegate"));
+
+		if (delegate != nil) {
+			lname = object_getClassName(delegate);
+		}
+	}
+	if (bounds.size.width >= 300 && bounds.size.height >= 300) {
+		char line[320];
+		const char *kind = "no";
+
+		if (contents != nil) {
+			CFTypeID type = CFGetTypeID((CFTypeRef)contents);
+
+			if (type == IOSurfaceGetTypeID()) {
+				kind = "surface";
+			} else if (type == CGImageGetTypeID()) {
+				kind = "image";
+			} else {
+				kind = object_getClassName(contents);
+			}
+		}
+		snprintf(line, sizeof(line),
+		    "MONDRIAN APPLAYER: %*s%s %.0fx%.0f %s contents %s "
+		    "hidden %d opacity %.2f corner %.1f view %s\n",
+		    (int)(depth * 2), "", name != NULL ? name : "?",
+		    (double)bounds.size.width, (double)bounds.size.height, bg,
+		    kind, (int)hidden, (double)opacity, (double)corner, lname);
+		bridge_say(line);
+		bridge_dump_write(line);
+		(*printed)++;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(layer,
+	    sel_registerName("sublayers"));
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n; i++) {
+		bridge_deep_layer([(NSArray *)kids objectAtIndex:i],
+		    depth + 1, printed, seen);
 	}
 }
 
@@ -2284,6 +2414,13 @@ bridge_deep_dump(void)
 		bridge_say(line);
 		bridge_dump_write(line);
 		bridge_deep_view(window, 1);
+		if (bridge_file_on("/private/var/vm/mondrian-deep-layers")) {
+			id wlayer = ((id (*)(id, SEL))objc_msgSend)(window,
+			    sel_registerName("layer"));
+			unsigned printed = 0, seen = 0;
+
+			bridge_deep_layer(wlayer, 1, &printed, &seen);
+		}
 	}
 	scenes = ((id (*)(id, SEL))objc_msgSend)(app,
 	    sel_registerName("connectedScenes"));
@@ -2576,6 +2713,41 @@ bridge_image_is_blank(CGImageRef cg)
 	    (hi[2] - lo[2]) < 24;
 }
 
+/*
+ * On this GLES port a grouped table's systemGroupedBackground (e.g. Settings'
+ * 0.95/0.95/0.97 root and table layers) is not painted live, so the app looks
+ * flat white, while UIKit's drawViewHierarchy renders the grey grouped
+ * backdrop. The launch zoom then crossfades the grey snapshot into the white
+ * live app. After the hierarchy draw, the background worker replaces the
+ * light neutral grey (238..249 per channel, b-r <= 8) with white before PNG
+ * encoding, so the snapshot matches the flat live look.
+ */
+static void
+bridge_flatten_snapshot_gray(CGContextRef ctx, size_t w, size_t h)
+{
+	uint8_t *data = CGBitmapContextGetData(ctx);
+	size_t row = CGBitmapContextGetBytesPerRow(ctx), x, y;
+
+	if (data == NULL || w == 0 || h == 0) {
+		return;
+	}
+	for (y = 0; y < h; y++) {
+		uint8_t *line = data + y * row;
+
+		for (x = 0; x < w; x++) {
+			uint8_t *p = line + x * 4;
+			unsigned r = p[2], g = p[1], b = p[0], a = p[3];
+
+			if (a >= 250 && r >= 238 && r <= 249 &&
+			    g >= 238 && g <= 249 && b >= 238 && b <= 251 &&
+			    (r > g ? r - g : g - r) <= 3 &&
+			    b >= g && b - g <= 8) {
+				p[0] = p[1] = p[2] = p[3] = 255;
+			}
+		}
+	}
+}
+
 struct bridge_png_task {
 	CGImageRef cg;
 	char path[240];
@@ -2631,7 +2803,32 @@ bridge_png_write_async(CGImageRef cg, const char *path, const char *bid,
 		bool ok = false;
 		long long t0 = bridge_now_us();
 		long long t1;
+		size_t sw = CGImageGetWidth(task->cg);
+		size_t sh = CGImageGetHeight(task->cg);
+		CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+		CGContextRef flat = (rgb != NULL && sw != 0 && sh != 0) ?
+		    CGBitmapContextCreate(NULL, sw, sh, 8, sw * 4, rgb,
+		    kCGImageAlphaPremultipliedFirst |
+		    kCGBitmapByteOrder32Little) : NULL;
+		CGImageRef encoded = task->cg;
 
+		if (rgb != NULL) {
+			CGColorSpaceRelease(rgb);
+		}
+		if (flat != NULL) {
+			CGContextDrawImage(flat,
+			    CGRectMake(0, 0, (CGFloat)sw, (CGFloat)sh),
+			    task->cg);
+			bridge_flatten_snapshot_gray(flat, sw, sh);
+			{
+				CGImageRef made =
+				    CGBitmapContextCreateImage(flat);
+
+				if (made != NULL) {
+					encoded = made;
+				}
+			}
+		}
 		snprintf(tmp, sizeof(tmp), "%s.tmp", task->path);
 		url = CFURLCreateFromFileSystemRepresentation(NULL,
 		    (const UInt8 *)tmp, (CFIndex)strlen(tmp), false);
@@ -2641,9 +2838,15 @@ bridge_png_write_async(CGImageRef cg, const char *path, const char *bid,
 			CFRelease(url);
 		}
 		if (dest != NULL) {
-			CGImageDestinationAddImage(dest, task->cg, NULL);
+			CGImageDestinationAddImage(dest, encoded, NULL);
 			ok = CGImageDestinationFinalize(dest);
 			CFRelease(dest);
+		}
+		if (flat != NULL) {
+			if (encoded != task->cg) {
+				CGImageRelease(encoded);
+			}
+			CGContextRelease(flat);
 		}
 		if (ok) {
 			ok = rename(tmp, task->path) == 0;
