@@ -2705,7 +2705,12 @@ bridge_switcher_walk(id view, int depth, int mode)
 		    "SBHitTestExtendedView", 0);
 		bool ready = false;
 
-		if (mode != 0 && live != nil && snap != nil) {
+		/* Mode 1 is the settled switcher; mode 2 is an active gesture
+		 * transaction (interactive close/drag), where the comment above
+		 * says to leave the portal alone. Treating mode 2 as presented
+		 * hid the live view and swapped snapshots mid-gesture, which is
+		 * the flicker/bands seen while opening and closing apps. */
+		if (mode == 1 && live != nil && snap != nil) {
 			if (bridge_fix_snapshot_image(view, snap)) {
 				ready = true;
 			} else if (bridge_snapshot_ready(snap)) {
@@ -2719,7 +2724,7 @@ bridge_switcher_walk(id view, int depth, int mode)
 			BOOL hidden = ((BOOL (*)(id, SEL))objc_msgSend)(
 			    liveRoot, sel_registerName("isHidden"));
 
-			if (mode != 0 && !hidden && ready) {
+			if (mode == 1 && !hidden && ready) {
 				((void (*)(id, SEL, BOOL))objc_msgSend)(
 				    liveRoot, sel_registerName("setHidden:"),
 				    YES);
@@ -2736,7 +2741,7 @@ bridge_switcher_walk(id view, int depth, int mode)
 				    "SWLIVE restored live portal view");
 			}
 		}
-		if (mode != 0 && live != nil && snap != nil && ready) {
+		if (mode == 1 && live != nil && snap != nil && ready) {
 			id node = snap;
 			int steps = 0;
 
