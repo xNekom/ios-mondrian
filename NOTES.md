@@ -10,7 +10,7 @@ learn; the work list, the hardware delta and the partition rules are in
 `docs/MONDIAN_PORT.md`. The upstream `sweet` port is the reference
 implementation and is not re-described here: `xnu/patches/` is its record.
 
-## State (2026-12-16)
+## State (2026-12-18)
 
 - **Boot chain.** ABL → `fastboot boot` (or the `boot_a` image) → shim → XNU.
   The shim reads the live device tree, unpacks the LZ4 payload and jumps. The
@@ -124,7 +124,11 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   1440x3200 panel and canvas at stride 5760, `UIScreen` 480.0x1066.7 pt at
   scale 3.00, `SBIconView` 64x78 pt, our artwork frame 64x64 pt, and the
   bundle PNGs are 120x120 px (the root has no @3x copies for these bundles).
-  The panel is a single buffer copied by the CPU.
+  The panel's double buffer (`0645`/`0648`) is `mondrianfb_dbuf=1` (front
+  `0xb8000000`, draw `0xb91a0000`): present copies a full frame to the back
+  buffer and the tick flips SRC0 when START is clear; partial layers still
+  write the front. The board default is still `mondrianfb_dbuf=0` until the
+  glass A/B is seen on the phone.
   Since 2026-12-17 `0652` wakes the touch thread before the vsync clients and
   recovers a stuck contact; `0653`-`0655` cut the GPU submit writeback from
   386-669 us to 39-44 us idle / 71-73 us active (sync 28-44 us, 12-20
@@ -139,12 +143,22 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   boot: 24-27 submits a frame and 4.2-5.1 ms of GL calls coalesced against
   39-42 submits and 7.3-10.2 ms). `0656` adds `hold`/`up` to the USB ring
   (`RLH1`/`RLU1`): a finger held mid-gesture so the slow panel capture can
-  be taken. Remaining: the focused Settings card is black while sliding
-  into the app switcher until SpringBoard's snapshot completes (the bridge
-  timer hides the broken live portal; the completed snapshot is patched
-  with the app PNG, and a blank snapshot capture is now rejected by
-  `bridge_image_is_blank()`), Control Center/home blur scenes run a median
-  75-77 fps (Settings 120), and the intermittent boot GPU wedge (2 of 12
+  be taken. The focused Settings card is no longer black during the swipe
+  (measured 2026-12-18): `bridge_fix_snapshot_image()` puts the bridge's
+  cached app PNG (`bridge_app_image_for()`) on the card's
+  `SBSwitcherSnapshotImageView` when the server's
+  `XBApplicationSnapshotImage` differs or is blank, reveals the snapshot
+  subtree, and hides the live portal only once that picture is present; the
+  held mid-swipe capture shows the real Settings content while the card
+  moves (`out/swipe-mid-fixed4.png`), and the settled switcher stays clean.
+  The 2026-12-18 drag run (`mondrianfb_dbuf=1 mjank=1 mondrianfb_fps=1`) read
+  fps/present 103-115, panel 98-114/120, `copy avg 2.4 ms`, `gpuwait
+  0-0.2 ms`, balanced `def 57 oth 57` and `flip 114`, with no swap gap over
+  19 ms inside a swipe; the 50-100 ms gaps occur only at the host's
+  finger-up/finger-down boundary between synthetic swipes. Remaining:
+  Control Center/home blur scenes run a median 75-77 fps (Settings 120),
+  the renderer still takes 22 submits a frame (2.5 ms inside them, 3.7 ms
+  GL calls), and the intermittent boot GPU wedge (2 of 12
   boots with the patched lib and `gpusyncwrites=1`; `gpusyncwrites=0` 0 of
   4 within chance: CP stops at the boot home-screen frame, fence gate waits
   ~240 submits then refuses everything with -5, panel left on a stale home
@@ -248,11 +262,26 @@ Current blockers, in order:
    completes DORA on en0 (`add address 192.168.1.198`), the gateway ARP reply
    returns over Wi-Fi, and power off/on without a reboot disconnects
    (`link_lost reason=3`) and re-joins after the password is entered again.
-   Open: the saved-network keychain entry does not survive the toggle (tapping
-   MY NETWORKS asks for the password again), no ICMP/TCP round trip is
-   demonstrated (the host default route is the USB gadget 192.168.7.1, and the
-   `msdu_done` / `invalid buf_id` warnings flood the ring when traffic flows);
-   `0632`'s group rekey is read-verified only; the firmware crash cause and the
+   Since 2026-12-18: `0650` fixes the keychain class so the saved network
+   auto-joins across reboot and a Wi-Fi toggle (`associate ... key=1`, no
+   password); the Wi-Fi premap maps all permanent windows with
+   `ml_io_map_unmappable(..., VM_WIMG_IO)` instead of `ml_io_map()` (the
+   shared 8 MiB `io_submap` was exhausted, so the USB repeater's
+   `ml_io_map()` hung after `premap bar done`); `0659` caps the bundle log at
+   32 lines a second (before: 83k warnings in one 4 MiB capture, 2.2 MB/5 s
+   of ring writes while idle; after: ~2.4 KB/s) and `tools/wifi/fix-reo-hp.py`
+   limits the `invalid buf_id` / `msdu_done` / `invalid msdu len` warnings
+   with ring state. The hook now publishes `State:/Network/Service/mondrian-usb`
+   with `PrimaryRank Last` from a static session store and no static default
+   route: with Wi-Fi up configd's primary is en0 (`tcp 1.1.1.1:80 err 0
+   local 192.168.1.211`, DNS rc 0, HTTPS via `/private/var/vm/mondrian-http`
+   `status 200 bytes 577`), and with Wi-Fi off configd installs `0.0.0.0 gw
+   192.168.7.1` and HTTPS still returns 200 through the USB gadget
+   (`tools/ios-usbnet.sh` must have installed its host NAT first). Open:
+   malformed RX MSDUs still warn about 32 times a second while idle (the
+   attention/length parsing is wrong for this firmware, phase 5.5), and
+   `msdu_done` still drops frames although DHCP/ARP/TCP/TLS flow; `0632`'s
+   group rekey is read-verified only; the firmware crash cause and the
    occasional worker wedge remain; sleep/wake still needs a suspend path.
 3. **UI: frames now reach the panel in full; the renderer and idle heat
    are the open fronts.** `0640` (2026-12-17, measured on the 13:48 kernel)

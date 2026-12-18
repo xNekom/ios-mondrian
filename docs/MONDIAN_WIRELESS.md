@@ -1784,15 +1784,46 @@ USB gadget default route 192.168.7.1 (the hook's host channel) and the RX
 attention `msdu_done` / invalid `buf_id` warnings flood the ring while traffic
 flows (`dp_rx.c`).
 
+**Measured 2026-12-18: premap fix, log rate limit, keychain and the two-network
+route.** The premap now maps every permanent Wi-Fi window (PARF/PHY/DBI/ELBI/
+iATU/CFG/TLMM, the 1 MiB APPS SMMU window and the BAR) with
+`ml_io_map_unmappable(..., VM_WIMG_IO)` in `kernel_map` instead of
+`ml_io_map()` from the shared 8 MiB `io_submap`: with the USB pins mapped,
+that submap was exhausted and `mondrian_usb_repeater_probe()`'s `ml_io_map()`
+hung after `premap bar done` with no ring. The boot then reaches the ring and
+Wi-Fi with `mondrianwifi=1 mondrianwifistack=1`. `0650` fixes the keychain
+class (`scalarOutputCount`), so after a reboot and after an off/on toggle
+Settings re-joins `DIGIFIBRA-PLUS-hTKk` without asking for the password
+(`associate ssid=... bssid=0 key=1 cipher=6 keylen=32`, `connect_done
+result=0`, `configd en0 add address 192.168.1.211`). `0659` rate-limits the
+ath11k bundle log to 32 lines a second (previously 83k warnings in one 4 MiB
+capture and ~2.2 MB/5 s of ring writes while idle; now ~2.4 KB/s), and
+`tools/wifi/fix-reo-hp.py` limits the `invalid buf_id` (with ring/mac/tp/hp),
+`msdu_done` and `invalid msdu len` warnings to the first eight and every
+4096th. The hook's dynamic-store publication is now static per process with
+`PrimaryRank Last` and no static default route: with Wi-Fi up
+`State:/Network/Global/IPv4` names the en0 service, `tcp 1.1.1.1:80 err 0
+local 192.168.1.211`, DNS is `rc 0 udp 0`, and an HTTPS fetch triggered by
+writing a URL to `/private/var/vm/mondrian-http` (SpringBoard
+`NSURLConnection` probe) returns `status 200 bytes 577` for example.com. With
+Wi-Fi switched off, configd removes the en0 route and installs `0.0.0.0 gw
+192.168.7.1`, and the same HTTPS probe still returns `status 200 bytes 577`
+through the USB gadget once the host has the NAT rules from
+`tools/ios-usbnet.sh` (without them the request times out). Still open:
+malformed RX MSDUs (`msdu_done` attention/`invalid msdu len` about 32 a
+second while idle) although DHCP/ARP/TCP/TLS flow, the firmware crash cause,
+the occasional worker wedge and sleep/wake retention.
+
 ## What is next
 
 Wi-Fi, in order:
-- Prove a live group rekey with the `0632` handler (short AP GTK interval), then
-  prove an ICMP echo and a TCP/TLS round trip both ways; the RX attention
-  `msdu_done` drops and invalid `buf_id` warnings (about 1290 in two minutes,
-  2026-12-14) still need explanation and rate-limiting so the ring survives.
-- Make the saved-network restore survive a Wi-Fi toggle (keychain entry) and
-  test sleep/wake retention (waits for a suspend path).
+- Explain and fix the malformed RX MSDUs (`msdu_done` attention bit and
+  `invalid msdu len` still warn about 32 a second while idle; the bundle log
+  and warning counters are capped so the ring survives); DHCP/ARP/TCP/TLS
+  already flow.
+- Prove a live group rekey with the `0632` handler (short AP GTK interval).
+- Sleep/wake retention still waits for a suspend path; the saved-network
+  keychain entry now survives reboots and Wi-Fi toggles.
 - Find the firmware crash trigger (`MHI_CB_EE_RDDM`); recovery already works
   twice in one boot and the watchdog dumps a stuck worker.
 - Replace the 1 ms polled IRQ delivery with the PARF MSI route (SPI 140,

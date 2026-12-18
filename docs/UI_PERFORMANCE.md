@@ -3819,3 +3819,29 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     the rest every second tick. Heat is unchanged by these changes (idle
     58-65 C, thermal level 0; the GPU idle vote still drops to 285 MHz on a
     quiet screen).
+
+    **Switcher card, double buffer and flush-mode A/B (measured 2026-12-18,
+    kernel 0659, `mondrianfb_dbuf=1 mjank=1 mondrianfb_fps=1`, `glblob=0`).**
+    The black focused card during the app-close swipe was the server's
+    snapshot (`XBApplicationSnapshotImage` 1007x2240) on
+    `SBSwitcherSnapshotImageView` while the bridge already held the app's
+    real PNG (480x1067). The bridge now substitutes that PNG when the
+    server image differs or is blank, reveals the hidden snapshot subtree,
+    and hides the live portal only once the picture is present; the held
+    mid-swipe capture shows Settings on the moving card
+    (`out/swipe-mid-fixed4.png`). On the double buffer, eight alternating
+    1.6 s Settings drags read per-second `fps`/`present` 103-115, `panel`
+    98-114/120, `hz 120` while dragging and `hz 60` at rest, `copy avg
+    2.4-2.5 ms` (max 4-7 ms), `gpuwait avg 0-0.2 ms`, `def/oth` 57/57 and
+    `flip` matching `present`; an active second without a swipe boundary
+    has `gap max 16-19 ms`, while the 48-102 ms gaps sit at the host's
+    finger-up/down boundary between two synthetic swipes. The renderer
+    still submits 22 times a frame (8 picture-read, 13 texture-written, 1
+    fetch flush; 2.5 ms inside submits, 3.7 ms GL calls, 1.1 ms outside).
+    Runtime flush modes 5 (no picture-read, narrow marks) and 6
+    (picture-read + narrow marks) measured 26 and 30 submits a frame
+    against 22 for mode 0, so mode 0 stays. A single `RLT1` swipe is clamped
+    to 240 steps (about 1.92 s of touch), so a 20 s drag has to repeat
+    shorter swipes. Idle on the same boot reads `fps 0`, `hz 60`, `kick
+    0/0`, `gpuperf 2` and about 62 C level 0 after test activity; heat
+    reduction remains open (`docs/MONDIAN_POWER.md`).
