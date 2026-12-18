@@ -1631,7 +1631,22 @@ Four board facts cost a boot each and are the shape of the integration:
   minutes, `dp_rx.c`), while ordinary traffic still flows. The
   attention-field offset for this hardware revision is suspect; an ICMP
   echo to the gateway was sent but its reply never observed, possibly
-  lost here.
+  lost here. Raw-descriptor logging (2026-12-18, three instrumented
+  boots) shows the descriptor fields are readable: the dropped frames
+  have `attention.info2=0`, `msdu_start.info1=0x054a0003`/`0x05280003`
+  (msdu_done clear, len 3), while the `invalid msdu len 2904` frames have
+  `attention.info2=0xffffffff`, `msdu_start.info1=0xc3bc4b58` (len
+  0xb58=2904, `frag=0 cont=0`). The `invalid buf_id` records are
+  complete REO routing entries (`info0=0x00000200`, `info1=0x2`,
+  `rx_msdu_info.info0=0x06020343`: first+last MSDU, length 124) whose
+  IOVA is a sequential main-refill buffer, but `bufs_idr` held only
+  3858 of 4095 entries (`cap=4096`, `min=1`, `max=4095`) and the id was
+  absent: the REO ring delivered descriptors for buffers already removed
+  from the IDR. The refill ring is 4096 entries (`rs=8192 es=2`,
+  `bufs_max=4096`), the REO ring 2048 entries (`rs=32768 es=16`); the
+  next check is whether the refill replenish drops slots when the ring
+  is full (`ath11k_dp_rxbufs_replenish` requests only the reaped count)
+  and whether the REO ring carries stale/duplicate entries.
 
 The module's own model is the mirror image of the sheng reference
 (`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
@@ -1835,9 +1850,11 @@ and sleep/wake retention.
 ## What is next
 
 Wi-Fi, in order:
-- Explain and fix the malformed RX MSDUs (`msdu_done` attention bit and
-  `invalid msdu len` still warn about 32 a second while idle; the bundle log
-  and warning counters are capped so the ring survives); DHCP/ARP/TCP/TLS
+- Explain and fix the malformed RX MSDUs: raw descriptors show valid REO
+  routing entries for buffers already absent from `bufs_idr` (the IDR had
+  3858/4095 live, with holes), plus `msdu_done`/`invalid msdu len` frames
+  with readable attention/msdu_start fields; check refill replenish when the
+  4096-entry ring is full and stale/duplicate REO entries. DHCP/ARP/TCP/TLS
   already flow.
 - Prove a live group rekey with the `0632` handler (short AP GTK interval).
 - Sleep/wake retention still waits for a suspend path; the saved-network
