@@ -9255,6 +9255,439 @@ mondrian_report_autolock(void)
 	}
 }
 
+static const char *
+mondrian_obj_desc(id obj, char *buf, size_t len)
+{
+	const char *cn;
+
+	if (obj == nil) {
+		return "nil";
+	}
+	cn = object_getClassName(obj);
+	if ([obj respondsToSelector:sel_registerName("description")]) {
+		id desc = ((id (*)(id, SEL))objc_msgSend)(obj,
+		    sel_registerName("description"));
+
+		if (desc != nil && [desc respondsToSelector:
+		    sel_registerName("UTF8String")]) {
+			const char *text = ((const char *(*)(id, SEL))
+			    objc_msgSend)(desc, sel_registerName("UTF8String"));
+
+			if (text != NULL) {
+				snprintf(buf, len, "%s(%s)",
+				    cn != NULL ? cn : "?", text);
+				return buf;
+			}
+		}
+	}
+	return cn != NULL ? cn : "?";
+}
+
+/*
+ * The iOS 16 idle timer lives in SBIdleTimerGlobalCoordinator (start,
+ * idleTimerProvider:didProposeBehavior:forReason:, resetIdleTimerForReason:,
+ * _setIdleTimerWithDescriptor:forReason:) and SBIdleTimerPolicyAggregator.
+ * The old report asked SBLockScreenManager for _idleTimerPolicyAggregator,
+ * which is not this SpringBoard's selector name. Log the proposals and
+ * descriptors once per tick (bounded) so a keepawake=0 boot says whether the
+ * lock provider proposes a timeout and which descriptor reaches the timer.
+ */
+static void (*mondrian_idle_propose_orig)(id, SEL, id, id, id);
+static void (*mondrian_idle_policy_propose_orig)(id, SEL, id, id, id);
+static void (*mondrian_idle_reset_orig)(id, SEL, id);
+static void (*mondrian_idle_start_orig)(id, SEL);
+static void (*mondrian_idle_setdesc_orig)(id, SEL, id, id);
+static unsigned mondrian_idle_propose_n;
+static unsigned mondrian_idle_policy_n;
+static unsigned mondrian_idle_reset_n;
+static unsigned mondrian_idle_setdesc_n;
+static unsigned mondrian_idle_reset_total;
+static unsigned mondrian_idle_setdesc_total;
+static unsigned mondrian_idle_reset_suppressed;
+static int mondrian_idle_hooks_done;
+
+static void
+mondrian_idle_bt(const char *what)
+{
+	void *frames[10];
+	int n = backtrace(frames, 10);
+	int i;
+
+	for (i = 0; i < n; i++) {
+		Dl_info info;
+		char line[360];
+
+		if (dladdr(frames[i], &info) != 0 && info.dli_fname != NULL) {
+			snprintf(line, sizeof(line),
+			    "MONDRIAN IDLE: bt %s %s+0x%lx\n", what,
+			    info.dli_fname,
+			    (unsigned long)((char *)frames[i] -
+			    (char *)info.dli_fbase));
+		} else {
+			snprintf(line, sizeof(line),
+			    "MONDRIAN IDLE: bt %s %p\n", what, frames[i]);
+		}
+		say(line);
+	}
+}
+
+static void
+mondrian_idle_propose_logged(id self, SEL cmd, id provider, id behavior,
+    id reason, const char *who)
+{
+	if (mondrian_idle_propose_n++ < 40) {
+		char pbuf[160], bbuf[200], rbuf[200], line[520];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN IDLE: %s propose provider=%s behavior=%s reason=%s\n",
+		    who,
+		    mondrian_obj_desc(provider, pbuf, sizeof(pbuf)),
+		    mondrian_obj_desc(behavior, bbuf, sizeof(bbuf)),
+		    mondrian_obj_desc(reason, rbuf, sizeof(rbuf)));
+		say(line);
+	}
+}
+
+static void
+mondrian_idle_coord_propose(id self, SEL cmd, id provider, id behavior,
+    id reason)
+{
+	mondrian_idle_propose_logged(self, cmd, provider, behavior, reason,
+	    "coord");
+	if (mondrian_idle_propose_orig != NULL) {
+		mondrian_idle_propose_orig(self, cmd, provider, behavior,
+		    reason);
+	}
+}
+
+static void
+mondrian_idle_policy_propose(id self, SEL cmd, id provider, id behavior,
+    id reason)
+{
+	mondrian_idle_propose_logged(self, cmd, provider, behavior, reason,
+	    "policy");
+	if (mondrian_idle_policy_propose_orig != NULL) {
+		mondrian_idle_policy_propose_orig(self, cmd, provider, behavior,
+		    reason);
+	}
+}
+
+static void
+mondrian_idle_reset(id self, SEL cmd, id reason)
+{
+	void *ret = __builtin_return_address(0);
+	Dl_info info;
+	bool telephony = false;
+	unsigned long off = 0;
+
+	/*
+	 * SBTelephonyManager has no modem on this port: updateSpringBoard,
+	 * updateCalls and handleCallControlFailure run about once a second and
+	 * each calls resetIdleTimerForReason:@"IdleTimerReset". Measured
+	 * 2026-12-18: 30 resets and 30 descriptor updates every 30 s while the
+	 * screen was untouched, so the idle timer was deferred forever. Drop
+	 * resets from those three call sites (SpringBoard.framework
+	 * +0x1267b8 .. +0x127510) and let the real timer expire.
+	 */
+	if (dladdr(ret, &info) != 0 && info.dli_fname != NULL &&
+	    strstr(info.dli_fname, "SpringBoard.framework") != NULL) {
+		off = (unsigned long)((char *)ret - (char *)info.dli_fbase);
+		if (off >= 0x125000UL && off < 0x129000UL) {
+			telephony = true;
+		}
+	}
+	if (telephony) {
+		if (mondrian_idle_reset_suppressed++ < 3) {
+			char line[200];
+
+			snprintf(line, sizeof(line),
+			    "MONDRIAN IDLE: ignored telephony reset at +0x%lx (total %u)\n",
+			    off, mondrian_idle_reset_suppressed);
+			say(line);
+		}
+		return;
+	}
+	if (mondrian_idle_reset_n++ < 20) {
+		char rbuf[180], line[340];
+		unsigned long roff = 0;
+		Dl_info rinfo;
+
+		if (dladdr(ret, &rinfo) != 0 && rinfo.dli_fname != NULL &&
+		    rinfo.dli_fbase != NULL) {
+			roff = (unsigned long)((char *)ret -
+			    (char *)rinfo.dli_fbase);
+		}
+		snprintf(line, sizeof(line),
+		    "MONDRIAN IDLE: reset reason=%s caller=%s+0x%lx\n",
+		    mondrian_obj_desc(reason, rbuf, sizeof(rbuf)),
+		    rinfo.dli_fname != NULL ? rinfo.dli_fname : "?",
+		    roff);
+		say(line);
+	}
+	if (mondrian_idle_reset_total++ < 2) {
+		mondrian_idle_bt("reset");
+	}
+	if (mondrian_idle_reset_orig != NULL) {
+		mondrian_idle_reset_orig(self, cmd, reason);
+	}
+}
+
+static void
+mondrian_idle_start(id self, SEL cmd)
+{
+	static unsigned starts;
+
+	if (starts++ < 4) {
+		char line[180];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN IDLE: coordinator start %s\n",
+		    object_getClassName(self));
+		say(line);
+	}
+	if (mondrian_idle_start_orig != NULL) {
+		mondrian_idle_start_orig(self, cmd);
+	}
+}
+
+static void
+mondrian_idle_setdesc(id self, SEL cmd, id descriptor, id reason)
+{
+	static unsigned clamp_logs;
+	static unsigned skip_logs;
+	static int auto_active;
+	int clamped = 0;
+
+	if (mondrian_idle_setdesc_n++ < 24) {
+		char dbuf[220], rbuf[160], line[460];
+
+		snprintf(line, sizeof(line),
+		    "MONDRIAN IDLE: descriptor %s reason=%s\n",
+		    mondrian_obj_desc(descriptor, dbuf, sizeof(dbuf)),
+		    mondrian_obj_desc(reason, rbuf, sizeof(rbuf)));
+		say(line);
+	}
+	if (mondrian_idle_setdesc_total++ < 2) {
+		mondrian_idle_bt("setdesc");
+	}
+	if (descriptor != nil) {
+		int seconds = boot_arg_int("mondrianautolock=", 0);
+
+		if (seconds > 0 && [descriptor respondsToSelector:
+		    sel_registerName("totalInterval")]) {
+			double total = ((double (*)(id, SEL))objc_msgSend)(
+			    descriptor, sel_registerName("totalInterval"));
+
+			if (total > (double)seconds && total <= 3600.0) {
+				if ([descriptor respondsToSelector:
+				    sel_registerName("setTotalInterval:")]) {
+					((void (*)(id, SEL, double))objc_msgSend)(
+					    descriptor, sel_registerName(
+					    "setTotalInterval:"), (double)seconds);
+				}
+				if ([descriptor respondsToSelector:
+				    sel_registerName("setWarnInterval:")]) {
+					((void (*)(id, SEL, double))objc_msgSend)(
+					    descriptor, sel_registerName(
+					    "setWarnInterval:"), (double)seconds * 0.9);
+				}
+				if ([descriptor respondsToSelector:
+				    sel_registerName("setQuickUnwarnInterval:")]) {
+					((void (*)(id, SEL, double))objc_msgSend)(
+					    descriptor, sel_registerName(
+					    "setQuickUnwarnInterval:"), (double)seconds * 0.95);
+				}
+				clamped = 1;
+				if (clamp_logs++ < 8) {
+					char line[200];
+
+					snprintf(line, sizeof(line),
+					    "MONDRIAN IDLE: clamped total %.1f -> %d s\n",
+					    total, seconds);
+					say(line);
+				}
+			}
+		}
+	}
+	if (clamped != 0) {
+		/*
+		 * LayoutMonitorDidUpdateDisplayLayout re-proposes the same
+		 * Auto descriptor many times a second and each set would
+		 * re-arm the timer, so only forward the first one of an
+		 * unlocked episode; a real mode change (Disabled/Inherit)
+		 * clears the marker and is forwarded.
+		 */
+		if (auto_active) {
+			if (skip_logs++ < 3) {
+				char line[160];
+
+				snprintf(line, sizeof(line),
+				    "MONDRIAN IDLE: skipped duplicate auto descriptor\n");
+				say(line);
+			}
+			return;
+		}
+		auto_active = 1;
+	} else {
+		auto_active = 0;
+	}
+	if (mondrian_idle_setdesc_orig != NULL) {
+		mondrian_idle_setdesc_orig(self, cmd, descriptor, reason);
+	}
+}
+
+static void
+mondrian_idle_symbols(void)
+{
+	static const unsigned long targets[] = {
+		0x126920, 0x126cb4, 0x1273f0,
+		0x418560, 0x4d0ec, 0x4cedc, 0x4cdd4, 0x4cc08, 0x4cae4,
+		0x42a3f4,
+	};
+	Class *classes;
+	int count, i;
+	unsigned seen = 0;
+	unsigned t;
+	unsigned long best[sizeof(targets) / sizeof(targets[0])];
+	const char *best_name[sizeof(targets) / sizeof(targets[0])];
+	char line[300];
+
+	if (!mondrian_file_on("/private/var/vm/mondrian-idlesym")) {
+		return;
+	}
+	say("MONDRIAN IDLE: symbol scan begin\n");
+	for (t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+		best[t] = 0;
+		best_name[t] = NULL;
+	}
+	count = objc_getClassList(NULL, 0);
+	if (count <= 0) {
+		return;
+	}
+	classes = malloc((size_t)count * sizeof(Class));
+	if (classes == NULL) {
+		return;
+	}
+	count = objc_getClassList(classes, count);
+	for (i = 0; i < count; i++) {
+		Class c = classes[i];
+		Method *methods;
+		unsigned mcount, j;
+
+		methods = class_copyMethodList(c, &mcount);
+		for (j = 0; j < mcount; j++) {
+			IMP imp = method_getImplementation(methods[j]);
+			Dl_info info;
+			unsigned long off;
+
+			if (dladdr((void *)imp, &info) == 0 ||
+			    info.dli_fname == NULL ||
+			    strstr(info.dli_fname, "SpringBoard.framework") == NULL) {
+				continue;
+			}
+			seen++;
+			off = (unsigned long)((char *)imp - (char *)info.dli_fbase);
+			for (t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+				if (off <= targets[t] && off > best[t]) {
+					best[t] = off;
+					best_name[t] = strdup(sel_getName(
+					    method_getName(methods[j])));
+					if (best_name[t] != NULL) {
+						char nb[180];
+
+						snprintf(nb, sizeof(nb),
+						    "+0x%lx %s %s", off,
+						    class_getName(c),
+						    best_name[t]);
+						free((void *)best_name[t]);
+						best_name[t] = strdup(nb);
+					}
+				}
+			}
+		}
+		if (methods != NULL) {
+			free(methods);
+		}
+	}
+	free(classes);
+	snprintf(line, sizeof(line), "MONDRIAN IDLE: symbol scan %u methods\n",
+	    seen);
+	say(line);
+	for (t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+		snprintf(line, sizeof(line),
+		    "MONDRIAN IDLE: near +0x%lx -> %s\n", targets[t],
+		    best_name[t] != NULL ? best_name[t] : "(none)");
+		say(line);
+		if (best_name[t] != NULL) {
+			free((void *)best_name[t]);
+		}
+	}
+}
+
+static void
+mondrian_idle_hooks(void)
+{
+	static int idle_on = -1;
+	Class coord;
+	Class policy;
+	Method m;
+
+	if (idle_on < 0) {
+		idle_on = boot_arg_int("mondrianautolock=", 0) > 0 ||
+		    mondrian_file_on("/private/var/vm/mondrian-idledbg");
+	}
+	if (idle_on == 0) {
+		return;
+	}
+	mondrian_idle_symbols();
+	if (mondrian_idle_hooks_done) {
+		return;
+	}
+	coord = objc_getClass("SBIdleTimerGlobalCoordinator");
+	if (coord == Nil) {
+		return;
+	}
+	m = class_getInstanceMethod(coord,
+	    sel_registerName("idleTimerProvider:didProposeBehavior:forReason:"));
+	if (m != NULL && mondrian_idle_propose_orig == NULL) {
+		mondrian_idle_propose_orig =
+		    (void (*)(id, SEL, id, id, id))
+		    method_setImplementation(m,
+		    (IMP)mondrian_idle_coord_propose);
+		say("MONDRIAN IDLE: coordinator propose hook installed\n");
+	}
+	m = class_getInstanceMethod(coord,
+	    sel_registerName("resetIdleTimerForReason:"));
+	if (m != NULL) {
+		mondrian_idle_reset_orig = (void (*)(id, SEL, id))
+		    method_setImplementation(m, (IMP)mondrian_idle_reset);
+	}
+	m = class_getInstanceMethod(coord, sel_registerName("start"));
+	if (m != NULL) {
+		mondrian_idle_start_orig = (void (*)(id, SEL))
+		    method_setImplementation(m, (IMP)mondrian_idle_start);
+	}
+	m = class_getInstanceMethod(coord,
+	    sel_registerName("_setIdleTimerWithDescriptor:forReason:"));
+	if (m != NULL) {
+		mondrian_idle_setdesc_orig = (void (*)(id, SEL, id, id))
+		    method_setImplementation(m, (IMP)mondrian_idle_setdesc);
+	}
+	policy = objc_getClass("SBIdleTimerPolicyAggregator");
+	if (policy != Nil) {
+		m = class_getInstanceMethod(policy,
+		    sel_registerName("idleTimerProvider:didProposeBehavior:forReason:"));
+		if (m != NULL) {
+			mondrian_idle_policy_propose_orig =
+			    (void (*)(id, SEL, id, id, id))
+			    method_setImplementation(m,
+			    (IMP)mondrian_idle_policy_propose);
+		}
+	}
+	mondrian_idle_hooks_done = 1;
+	say("MONDRIAN IDLE: SBIdleTimerGlobalCoordinator hooks installed\n");
+}
+
 /*
  * What is the idle machinery doing? SpringBoard's lock screen owns an
  * `SBIdleTimerPolicyAggregator` fed by providers (`idleTimerProvider:
@@ -9264,13 +9697,20 @@ mondrian_report_autolock(void)
 static void
 mondrian_report_idle(void)
 {
+	static const char *const aggs[] = {
+		"_idleTimerPolicyAggregator",
+		"idleTimerPolicyAggregator",
+		"_idleTimerController",
+		"idleTimerController",
+		"_idleTimerCoordinator",
+		"idleTimerCoordinator",
+	};
 	Class cls = objc_getClass("SBLockScreenManager");
 	SEL shared_sel = sel_registerName("sharedInstance");
-	SEL agg_sel = sel_registerName("_idleTimerPolicyAggregator");
-	char line[400];
+	char line[420];
 	Method method;
 	id manager;
-	id agg;
+	unsigned i;
 
 	if (cls == Nil) {
 		say("MONDRIAN IDLE: no SBLockScreenManager\n");
@@ -9286,34 +9726,70 @@ mondrian_report_idle(void)
 		say("MONDRIAN IDLE: no shared lock screen manager\n");
 		return;
 	}
-	if (![manager respondsToSelector:agg_sel]) {
-		say("MONDRIAN IDLE: no _idleTimerPolicyAggregator\n");
-		return;
-	}
-	agg = ((id (*)(id, SEL))objc_msgSend)(manager, agg_sel);
-	snprintf(line, sizeof(line), "MONDRIAN IDLE: aggregator %s\n",
-	    agg != NULL ? object_getClassName(agg) : "(nil)");
-	say(line);
-	if (agg == nil) {
-		return;
-	}
-	if ([agg respondsToSelector:sel_registerName("description")]) {
-		id desc = ((id (*)(id, SEL))objc_msgSend)(agg,
-		    sel_registerName("description"));
-		const char *text = desc != nil ? [desc UTF8String] : NULL;
+	for (i = 0; i < sizeof(aggs) / sizeof(aggs[0]); i++) {
+		SEL sel = sel_registerName(aggs[i]);
+		id obj;
 
-		if (text != NULL) {
-			snprintf(line, sizeof(line), "MONDRIAN IDLE: %.360s\n", text);
-			say(line);
+		if (![manager respondsToSelector:sel]) {
+			continue;
+		}
+		obj = ((id (*)(id, SEL))objc_msgSend)(manager, sel);
+		snprintf(line, sizeof(line),
+		    "MONDRIAN IDLE: manager %s -> %s\n", aggs[i],
+		    obj != NULL ? object_getClassName(obj) : "(nil)");
+		say(line);
+		if (obj == nil) {
+			continue;
+		}
+		if ([obj respondsToSelector:sel_registerName("description")]) {
+			id desc = ((id (*)(id, SEL))objc_msgSend)(obj,
+			    sel_registerName("description"));
+			const char *text = desc != nil ? [desc UTF8String] : NULL;
+
+			if (text != NULL) {
+				snprintf(line, sizeof(line),
+				    "MONDRIAN IDLE: %.360s\n", text);
+				say(line);
+			}
 		}
 	}
-	if ([agg respondsToSelector:sel_registerName("isDisabled")]) {
-		BOOL disabled = ((BOOL (*)(id, SEL))objc_msgSend)(agg,
-		    sel_registerName("isDisabled"));
+	{
+		Class coord = objc_getClass("SBIdleTimerGlobalCoordinator");
+		id obj = nil;
+		SEL sels[] = {
+			sel_registerName("sharedInstance"),
+			sel_registerName("idleTimerGlobalCoordinator"),
+		};
 
-		snprintf(line, sizeof(line), "MONDRIAN IDLE: disabled %d\n",
-		    (int)disabled);
-		say(line);
+		if (coord != Nil) {
+			for (i = 0; i < 2 && obj == nil; i++) {
+				Method cm = class_getClassMethod(coord, sels[i]);
+
+				if (cm != NULL) {
+					obj = ((id (*)(id, SEL))
+					    method_getImplementation(cm))(
+					    (id)coord, sels[i]);
+				}
+			}
+			snprintf(line, sizeof(line),
+			    "MONDRIAN IDLE: coordinator %s\n",
+			    obj != NULL ? object_getClassName(obj) : "(nil)");
+			say(line);
+			if (obj != nil &&
+			    [obj respondsToSelector:
+			    sel_registerName("description")]) {
+				id desc = ((id (*)(id, SEL))objc_msgSend)(obj,
+				    sel_registerName("description"));
+				const char *text = desc != nil ?
+				    [desc UTF8String] : NULL;
+
+				if (text != NULL) {
+					snprintf(line, sizeof(line),
+					    "MONDRIAN IDLE: coord %.360s\n", text);
+					say(line);
+				}
+			}
+		}
 	}
 }
 
@@ -12750,9 +13226,19 @@ mondrian_lock_step(void *context)
 	(void)context;
 	mondrian_lock_step_pending = 0;
 	mondrian_step_calls++;
+	if (mondrian_step_calls % 15 == 1 && mondrian_idle_hooks_done) {
+		char il[160];
+
+		snprintf(il, sizeof(il),
+		    "MONDRIAN IDLE: totals resets=%u descriptors=%u suppressed=%u\n",
+		    mondrian_idle_reset_total, mondrian_idle_setdesc_total,
+		    mondrian_idle_reset_suppressed);
+		say(il);
+	}
 	if (cls == Nil) {
 		return;
 	}
+	mondrian_idle_hooks();
 	if (mondrian_pref_logs++ == 0) {
 		mondrian_report_autolock();
 		mondrian_report_idle();
