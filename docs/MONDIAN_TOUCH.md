@@ -483,5 +483,9 @@ The ring then says `firmware ...` only when the blob is found.
   and `M_CMD_ERR 0` until the 40 ms timeout: FIFO writes are ignored. The
   failed takeover stayed out of the daily series (bit-bang remains the
   default); reaching the controller's 480 Hz needs the GPI/GSI DMA engine (a
-  driver of its own) or the SE DMA path that wedged the interconnect in
-  `0129`, not more FIFO configuration.
+  driver of its own). The SE DMA route was retried with the full init
+  (`DMA_IF_EN`, `DMA_GENERAL_CFG` bits 0-3, TX `ATTR` 1, RX `ATTR` 0,
+  protocol-word lengths, TX/RX opcodes 1/2 with `FRAGMENTATION`): it wedges
+  the interconnect before the ring or USB gadget answers (no log survives,
+  the phone's USB device disappears and needs a hard reset), confirming
+  `0129`; do not retry SE DMA without first understanding that wedge.
