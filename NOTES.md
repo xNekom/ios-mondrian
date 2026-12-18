@@ -449,9 +449,14 @@ Current blockers, in order:
    2026-12-02); auto-brightness needs the SLPI/SSC ALS, not an I2C driver
    (`docs/MONDIAN_POWER.md`).
 6. **Stability: the UI holds; recurring crashes remain.** A boot reads
-   `mediaserverd` twice (aggregate keyless `HALS_MetaManager`), `bluetoothd`
-   twice (`sig 6` after HCI traffic, with no A2DP route) and `driverkitd` three
-   times. SpringBoard, backboardd and the 32 installed apps stay up.
+   `mediaserverd` twice (aggregate keyless `HALS_MetaManager`) and
+   `driverkitd` three times. `bluetoothd`'s `sig 6` was the `0xfce2/0x0d`
+   completion payload (`0677`): its `bcm_vsc.c:139` parser reads four 16-bit
+   fields and asserted after the control answered two data bytes. With the
+   per-subcommand payload it answers `0xfce2/0x0d` and scans without crashing;
+   the hook's one-shot cleanup kills the first daemon and the replacement
+   stays up (measured 2026-12-18 with `mondrianbt=1`). SpringBoard,
+   backboardd and the 32 installed apps stay up.
 7. **Camera: the sensor bus is dead and the next step is electrical.** CAMCC
    answers with its window fixed, `titan_top_gdsc` is on, MCLK2 runs, the MCLK
    pad is muxed and the wide sensor's rails are enabled; every CCI pair reads

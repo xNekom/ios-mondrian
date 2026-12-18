@@ -315,16 +315,22 @@ default command line are 585 bytes; adding `mondrianwifidelay=5000` reaches
 608 and `mkpayload.py` refuses it (iOS reads `kern.bootargs` into a 608-byte
 buffer, so an overlong line fails with ENOMEM).
 
-The `bluetoothd` `sig 6` crash is still unexplained (2026-11-28): its
-backtraces were symbolicated with REA/Rizin against the stock
-`/usr/sbin/bluetoothd` (offset `0xc0d90` and neighbours) and with
-`dsc-sym.py`, but the nearest shared-cache symbols had deltas in the MB range,
-so they do not name a frame. Instrumenting the injected shim with interposers
-for `objc_exception_throw`, `abort()` and `pthread_kill(SIGABRT)` logged no
-exception reason and no abort stack, so the signal is raised by a path that
-does not go through those symbols. Do not keep adding interposers without a
-new lead; the HCI control channel itself works (`MONDRIAN BTCTL` answers and
-LE scans run).
+The `bluetoothd` `sig 6` crash is explained (2026-12-18). The backtrace
+frames map into the stock `/usr/sbin/bluetoothd`: `0xc0d90` is the AssertFail
+helper, which logs `AssertFail %s:%d : %s` and raises SIGABRT, and its caller
+at `0x123c58` passes the source file
+`/Library/Caches/com.apple.xbs/Sources/MobileBluetooth_base/Stack/vsc/bcm/bcm_vsc.c`,
+line 139 and `ByteStream_NumReadBytesAvail(*pBs) >= 2`. The command is VSC
+`0xfce2/0x0d`: the kernel control answered every `0xfce2` subcommand with
+status plus two zero data bytes, but the `0x0d` response parser at
+`0x100123ab4` reads four 16-bit fields (8 data bytes) and asserts on the
+second read. `0x2d` is the only other `0xfce2` parser that needs more than
+two bytes: `0x10012652c` reads a 32-bit field (4 data bytes). `0677` sizes
+each completion accordingly. Measured with `mondrianbt=1`: `vsc e2/0d
+answered`, zero `CRASH bluetoothd`, and the daemon answers scans past the
+command; the first daemon is later reaped by the hook's one-shot cleanup
+(SpringBoard SIGKILL) and its replacement also answers `0xfce2/0x0d` without
+crashing. The 30-minute scan/pairing run and A2DP are still open.
 
 The load thread runs that reset, the 6 MiB AMSS read, the SMMU map and the BHI
 writes in sequence; `0430`/`0431` carry the BHIE stage and the live
@@ -1173,8 +1179,9 @@ list. Three separate chains fed that loop, all measured 2026-11-21:
   (`mondrian_btctl_send`, `0399`), not in the user-space shim: a shim reply
   waits in its own buffer until the daemon reads again, and the daemon waits
   for the socket to become readable, so the command timed out anyway.
-  `ctl_enqueuedata` makes the socket readable; 0xfce2 carries two zero bytes,
-  the smallest payload the Broadcom parser accepts.
+  `ctl_enqueuedata` makes the socket readable; the 0xfce2 completion carries
+  two zero data bytes by default, eight for `0x0d` and four for `0x2d`
+  (`0677`), the minimum each Broadcom parser reads.
 - The controller's FIFO carried a reset completion the previous daemon never
   read, and the next daemon took it as the answer to its own reset: the stack
   exits on a completion it did not ask for and leaves its own behind, so the
