@@ -1,0 +1,32 @@
+xnu 0674: map and clear the Venus windows when the server worker starts
+
+The first venus_server_session called venus_map_windows after the client's
+OPEN: mapping the core/VIDEOCC and low memory windows, zeroing and flushing
+the BS/DPB/RAW/BIN/COMV/LINE/PARTIAL/PERSIST/BANK1 windows took about four
+seconds before Venus could be powered on. The plugin and VideoToolbox cold
+allowance hid it, but the first frame arrived ~5.8 s after the first
+DecodeFrame and short playback tests timed out before it.
+
+Move the map/zero to venus_server_thread before it waits for sessions. The
+worker starts at boot, so the windows are prepared while the rest of the
+boot runs and the first session only powers Venus and opens the HFI session.
+diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -4284,6 +4284,16 @@
+ static void
+ venus_server_thread(__unused void *arg, __unused wait_result_t wr)
+ {
++    /*
++     * 0674: map and clear the Venus windows once, before the first session.
++     * Doing this inside the first venus_server_session cost the first decode
++     * about four seconds after the client's OPEN and pushed the first frame
++     * past a short playback test. The worker starts at boot (mondrianvideo),
++     * so it can be ready before any client connects.
++     */
++    if (venus_core == 0 && venus_map_windows()) {
++        venus_log("server: window map failed at worker start");
++    }
+     venus_log("server thread waiting for sessions");
+     for (;;) {
+         if (!mv_sess_req) {
