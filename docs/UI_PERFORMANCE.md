@@ -1283,8 +1283,15 @@ and they stay in the ring after the gesture).
   during the launch test: 23 `LOCK: ui 1`, 23 `LOCK: ui 0`, 23 `panel blank
   (power key)`, 23 `panel on (dcs)` (21 touch wakes, 2 key wakes),
   46 short DCS writes and 0 `fence gate`/`CRASH backboardd`; the ring settled
-  at 43.9 C level 0 after the cycles. The idle/wake hooks stay gated off
-  without `mondrianautolock=`, `mondriankeepawake=0` or the debug markers.
+  at 43.9 C level 0 after the cycles. Only Auto descriptors are clamped and
+  deduplicated: the cover-sheet unlock gesture also emits an Inherit 300 s
+  descriptor, and clamping that one marked the Auto slot used and skipped the
+  real Auto descriptor, so the first daily boot armed no timer (clamped
+  Inherit 300 -> 120, `skipped duplicate auto descriptor`, no lock after
+  130 s). After that fix the daily boot clamps the Auto descriptor 300 -> 120,
+  then logs `MONDRIAN FB: panel blank (power key)` and `MONDRIAN LOCK: ui 1`
+  at 120 s, reading 42.4 C level 0. The idle/wake hooks stay gated off without
+  `mondrianautolock=`, `mondriankeepawake=0` or the debug markers.
 
 - **An app launch that times out freezes the compositor.** Measured chain, all
   in the ring: SpringBoard's launch thread waits on an `os_unfair_lock` inside

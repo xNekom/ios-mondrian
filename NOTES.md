@@ -680,8 +680,12 @@ daily auto-locks. Measured on 0668: lock logs brightness 0, `panel blank
 (touch)`, `panel on (dcs)` with the 0x29 write, `input woke screen` and
 brightness 41. Second 20-cycle soak (plus 3 locks from the launch test): 23
 locks/wakes, 23 panel blanks and 23 DCS ons (21 touch, 2 key), 0 fence/crash,
-43.9 C level 0 settled. Idle/wake hooks are gated off without
-`mondrianautolock=`, `mondriankeepawake=0` or debug markers. Closing to home is now
+43.9 C level 0 settled. Clamp and deduplicate only Auto descriptors: the
+cover-sheet unlock gesture also emits an Inherit 300 s descriptor, and
+clamping it skipped the real Auto descriptor (daily boot never locked until
+the fix). On the daily boot after the fix, Auto clamps 300 -> 120 and the
+panel blanks with `LOCK: ui 1` at 120 s, 42.4 C level 0. Idle/wake hooks are
+gated off without `mondrianautolock=`, `mondriankeepawake=0` or debug markers. Closing to home is now
 fluid and glitch-free (user check); opening is still slow and glitchy (user:
 white/black flash plus bands), with mid-zoom captures showing ghosted status
 bars, a black band and a smeared Settings view. Magenta launch surfaces are
