@@ -509,6 +509,7 @@ static const char *eagl_slot_name(unsigned offset);
 static void census_report(void);
 static int boot_argument(const char *argument);
 static void clear_now(struct eagl *e);
+static void dirty_mark(struct eagl *e);
 static void fetch_flush(struct eagl *e);
 static void flush_for(struct eagl *e, unsigned cause);
 static int flush_draws;
@@ -2110,6 +2111,11 @@ my_glClear(void *context, GLbitfield mask)
 		eagl_trace("glClear(%#x)\n", mask);
 	}
 	clear_now(e);
+	if (mask & GL_COLOR_BUFFER_BIT) {
+		/* A clear is a write to this framebuffer: the picture-reading submit
+		 * of mode 10/12 must not be skipped when a read follows a clear. */
+		dirty_mark(e);
+	}
 	if ((mask & GL_COLOR_BUFFER_BIT) && e->colour != 0) {
 		struct group_texture *g = group_of(e, e->colour);
 
@@ -3180,6 +3186,9 @@ clear_now(struct eagl *e)
 	(e->unclear_boxed ? glEnable : glDisable)(GL_SCISSOR_TEST);
 	glScissor(e->unclear_box[0], e->unclear_box[1], e->unclear_box[2], e->unclear_box[3]);
 	glClearColor(e->unclear_colour[0], e->unclear_colour[1], e->unclear_colour[2], e->unclear_colour[3]);
+	if (e->unclear & GL_COLOR_BUFFER_BIT) {
+		dirty_mark(e);
+	}
 	glClear(e->unclear);
 	e->unclear = 0;
 	(boxed ? glEnable : glDisable)(GL_SCISSOR_TEST);
@@ -5759,6 +5768,24 @@ my_glCompileShader(void *context, GLuint shader)
 	EAGL_LEAVE(e, MONDIAN_GL_COMPILE_SHADER);
 }
 
+/* Drop the cached sampler state of a program whose uniform locations may
+ * change (relink) or whose name may be reused after deletion. Leaving a stale
+ * entry behind made sampled_units() check the wrong texture units and skip a
+ * flush the draw needed (black/flat-colour flicker and stale bands in mode
+ * 11/12/13); falling back to NULL checks every bound unit. */
+static void
+sampler_program_drop(struct eagl *e, GLuint program)
+{
+	for (unsigned i = 0; i < e->sampler_program_count; i++) {
+		if (e->sampler_programs[i].program == program) {
+			e->sampler_programs[i] =
+			    e->sampler_programs[--e->sampler_program_count];
+			e->samplers = NULL;
+			return;
+		}
+	}
+}
+
 static void
 my_glLinkProgram(void *context, GLuint program)
 {
@@ -5768,6 +5795,7 @@ my_glLinkProgram(void *context, GLuint program)
 
 	EAGL_ENTER(e, MONDIAN_GL_LINK_PROGRAM);
 	glLinkProgram(program);
+	sampler_program_drop(e, program);
 	glGetProgramiv(program, GL_LINK_STATUS, &good);
 	e->programs++;
 	if (!good) {
@@ -5828,6 +5856,7 @@ my_glDeleteProgram(void *context, GLuint name)
 				break;
 			}
 		}
+		sampler_program_drop(e, name);
 		glDeleteProgram(name);
 	} else {
 		glDeleteShader(name);
