@@ -5547,7 +5547,7 @@ start_heartbeat(void)
 	 * (`/private/var/vm/mondrian-ca`, `0` turns it off).
 	 */
 	if (boot_arg_set("mondrianca=1") ||
-	    mondrian_fix_on("/private/var/vm/mondrian-ca")) {
+	    mondrian_file_is("/private/var/vm/mondrian-ca", '1')) {
 		mondrian_ca_count();
 	}
 }
@@ -5719,22 +5719,16 @@ mondrian_dump_class(const char *name)
 static BOOL
 mondrian_answer_no(id self, SEL selector)
 {
-	char line[96];
-
 	(void)self;
-	snprintf(line, sizeof(line), "MONDRIAN UI: %s -> NO\n", sel_getName(selector));
-	say(line);
+	(void)selector;
 	return NO;
 }
 
 static BOOL
 mondrian_answer_yes(id self, SEL selector)
 {
-	char line[96];
-
 	(void)self;
-	snprintf(line, sizeof(line), "MONDRIAN UI: %s -> YES\n", sel_getName(selector));
-	say(line);
+	(void)selector;
 	return YES;
 }
 
@@ -5804,18 +5798,27 @@ mondrian_clear_setup_reason(id manager)
 static id
 mondrian_setup_shared(id self, SEL selector)
 {
+	static int told;
 	id manager = original_setup_shared != NULL ? original_setup_shared(self, selector) : nil;
 
 	mondrian_clear_setup_reason(manager);
-	say("MONDRIAN UI: SBSetupManager sharedInstance, reason forced 0\n");
+	if (!told) {
+		told = 1;
+		say("MONDRIAN UI: SBSetupManager sharedInstance, reason forced 0\n");
+	}
 	return manager;
 }
 
 static void
 mondrian_update_setup(id self, SEL selector)
 {
+	static int told;
+
 	mondrian_clear_setup_reason(self);
-	say("MONDRIAN UI: updateInSetupMode, reason forced 0\n");
+	if (!told) {
+		told = 1;
+		say("MONDRIAN UI: updateInSetupMode, reason forced 0\n");
+	}
 	if (original_update_setup != NULL) {
 		original_update_setup(self, selector);
 	}
@@ -5824,7 +5827,12 @@ mondrian_update_setup(id self, SEL selector)
 static void
 mondrian_setup_changed(id self, SEL selector, id notification)
 {
-	say("MONDRIAN UI: setupProcessChanged notification\n");
+	static int told;
+
+	if (!told) {
+		told = 1;
+		say("MONDRIAN UI: setupProcessChanged notification\n");
+	}
 	mondrian_clear_setup_reason(self);
 	if (original_setup_changed != NULL) {
 		original_setup_changed(self, selector, notification);
