@@ -1,0 +1,51 @@
+xnu 0661: map the EPSS governor to the physical clusters, not the P/E type
+
+`0347` turns the board AMP with HAS_CLUSTER off, so `ml_parse_cpu_topology`
+derives topology `cluster_id` from the P/E type: the three A710s and the X2
+all report cluster 1 and the four A510s report cluster 0. The EPSS governor
+(`0299`) compared that field with the domain index, so domain 0 (A510) followed
+the P cores, domain 1 (A710) followed the E cores, and domain 2 (X2) had no
+core at all: it stayed at whatever row the thermal ceiling had left it (row
+12/20, 2246 MHz, measured 2026-12-18 after the CPU-burning daemons were
+reaped, while `thermal` read 37.3 C level 0). Map each core to its EPSS domain
+from the ADT `reg` value that still carries Qualcomm's core number (Aff1 << 8):
+0-3 A510 -> domain 0, 4-6 A710 -> domain 1, 7 X2 -> domain 2, matching
+`tools/boards.py`. The governor then gives each cluster its own load and lets
+the X2 decay to row 0 when idle.
+
+diff --git a/bsd/dev/mondrian_cpufreq.c b/bsd/dev/mondrian_cpufreq.c
+index f3af724..bcc63e4 100644
+--- a/bsd/dev/mondrian_cpufreq.c
++++ b/bsd/dev/mondrian_cpufreq.c
+@@ -109,6 +109,22 @@ md_apply(unsigned int d, uint32_t row, uint64_t now)
+ 	md[d].row = row;
+ }
+ 
++/*
++ * Which EPSS domain a core belongs to. 0347 collapses cluster_id to the P/E
++ * type because HAS_CLUSTER is off, so the P cores and the X2 all report
++ * cluster 1: domain 2 received no core and stayed at the thermal-capped row,
++ * while domain 1 averaged the A710s with the X2. The ADT reg keeps the
++ * Qualcomm core number (Aff1 << 8): 0-3 are the A510s (domain 0), 4-6 the
++ * A710s (domain 1) and 7 the X2 (domain 2), matching tools/boards.py.
++ */
++static unsigned int
++md_cpu_domain(uint32_t phys_id)
++{
++	uint32_t aff = (phys_id >> 8) & 0xff;
++
++	return aff < 4 ? 0 : aff < 7 ? 1 : 2;
++}
++
+ static void
+ md_tick(void)
+ {
+@@ -132,7 +148,7 @@ md_tick(void)
+ 		for (i = 0; i < topology->num_cpus; i++) {
+ 			uint32_t cpu = topology->cpus[i].cpu_id;
+ 
+-			if (topology->cpus[i].cluster_id != d ||
++			if (md_cpu_domain(topology->cpus[i].phys_id) != d ||
+ 			    cpu >= MONDRIAN_CPUFREQ_CPUS) {
+ 				continue;
+ 			}
