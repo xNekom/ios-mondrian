@@ -285,14 +285,16 @@ Safari plays the 1080p HEVC MP4 from the local HTTP page `video1080.html`
 through the hardware path: `out/video1080-before.png` and
 `out/video1080-after.png` show different advancing frames of the loop,
 sessions reach `reusing powered Venus`, `EOS at 60 AUs`, `loop end rc=0
-frames=60 acked=1 errors=0`, and the run ends at 44.7 C level 0 with 0
-`mediaserverd`/`SpringBoard`/`backboardd` crashes and 0 fence gate. Each
-Safari loop seam opens a new decoder session (1 AU preview plus the 59/60-AU
-playback session), and `vtvenus.log` shows `DecodeFrame blocked >500 ms
-(send)` / `resumed after 556-570 ms` once per reopen: the kernel's HFI
-session-close drains (`venus_hfi_drain_log(500)` and
-`venus_hfi_drain(..., 500)`) are the cost of reopening while power stays on.
-The daily image keeps the software decoder path and does not start `venusd`.
+frames=60 acked=1 errors=0`. Safari loop seams open a new decoder session
+each loop (1 AU preview plus the 59/60-AU playback session). `0681` gives
+`venus_hfi_drain_log()` a quiet limit and passes 20 ms at server teardown,
+so the fixed 500 ms STOP-response wait no longer holds venusd blocked:
+`vtvenus.log` has no `DecodeFrame blocked >500 ms (send)` lines, `venusd
+session ... open` reads 0-1 ms on every reopen, the session timestamps keep
+the 2.0 s clip period, and the run ends at 48.2 C level 0 with 0 `HFI
+error`/`DRAIN timed out`, 0 `mediaserverd`/`SpringBoard`/`backboardd`
+crashes and 0 fence gate. The daily image keeps the software decoder path
+and does not start `venusd`.
 
 ## Userland NV12 frames over /dev/mondrian-video (2026-12-17)
 
@@ -463,7 +465,5 @@ mismatch, 1 `pas auth_and_reset` (initial bring-up only), 0 `pas shutdown`,
 `00:00:01.967` show the frame advancing. Full 720p HEVC hardware playback
 inside Safari is therefore working with `0679`.
 
-Still open: a video with audio, autoplay without a tap, and shortening the
-HFI session-close drains so Safari loop seams do not stall ~570 ms per reopen.
-The daily image keeps the software decoder path (verified above) and does not
-start `venusd`.
+Still open: a video with audio and autoplay without a tap. The daily image
+keeps the software decoder path (verified above) and does not start `venusd`.
