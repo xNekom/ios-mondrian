@@ -1,0 +1,31 @@
+xnu 0682: stop logging selector 101 on every wake-poller call
+
+SpringBoard's wake poller calls IOMobileFramebuffer selector 101
+(kMondrianFBGetInputCount) every 50 ms while the panel is off. The
+generic selector log in externalMethod logs every selector >= 64, so a
+locked phone wrote about 20 ring lines a second (measured 2026-12-18:
+2236 "MONDRIAN FB: SpringBoard sel 101" lines in one boot, each with
+proc_selfname and IOLog). Keep selector 101 out of the per-call log; the
+other bring-up selector logs and the one-shot selector table stay. The
+wake poller still polls at 20 Hz and wakes on input as before.
+
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+index 7e85cc4..5ec3617 100644
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -4235,7 +4235,14 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			memcpy((uint8_t *)args->structureOutput + 4, ids, sizeof(ids));
+ 		}
+ 	}
+-	if (selector >= 64 || !(mondrian_fb_logged & (1ULL << selector))) {
++	/*
++	 * Selector 101 (kMondrianFBGetInputCount) is polled at 20 Hz while the
++	 * panel is off by SpringBoard's wake poller; the >=64 per-call log wrote
++	 * ~20 ring lines a second while locked (2236 lines in one measured boot).
++	 * It is not a bring-up selector any more: keep it silent.
++	 */
++	if (selector != kMondrianFBGetInputCount &&
++	    (selector >= 64 || !(mondrian_fb_logged & (1ULL << selector)))) {
+ 		if (selector < 64) {
+ 			mondrian_fb_logged |= 1ULL << selector;
+ 		}
