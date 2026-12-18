@@ -4312,12 +4312,21 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     > _SBOrientationTransformedContentView >
     _SBDeviceApplicationSceneViewPlaceholderContentView > ... >
     SBDeviceApplicationSceneView`: the app snapshot placeholder of the launch
-    zoom, never painted on this port. The hook now hides that view when its
+    zoom, never painted on this port. The hook hides that view when its
     full-screen IOSurface samples all black (`MONDRIAN LAUNCH: hid black zoom
-    snapshot`; opt-out `/private/var/vm/mondrian-black-zoom-show`) and keeps
-    polling it for 800 ms to show it again if content ever arrives; a black
-    band that was in the first mid-zoom capture is gone afterwards and the
-    next capture is the settled Settings screen. Two traps bound what a capture
+    snapshot`; opt-out `/private/var/vm/mondrian-black-zoom-show`), resolves
+    the launching app's bundle from the superview chain (`bundleIdentifier`,
+    `applicationIdentifier`, `displayItem`/`appLayout`, `application`,
+    `sceneHandle`) and puts the bridge's own snapshot PNG
+    (`/private/var/mobile/Library/Preferences/mondrian-app-snap-<bid>.png`)
+    into the view on the next main-queue turns (`MONDRIAN LAUNCH: zoom
+    snapshot filled com.apple.Preferences`), falling back to staying hidden
+    if no PNG exists. Measured 2026-12-18 on the daily image: the first
+    Settings open hid the black surface and filled the Preferences PNG at
+    +150 ms (0 `fence gate`/`CRASH backboardd`); the second open's 1440x3200
+    surface already sampled `f3f2f8/fdfdfe/fdfdfe/f3f5fc/edeced` at +60 ms
+    through `SBCrossfadeView`, so it needed no hide or fill. Two traps bound
+    what a capture
     proves: `tools/usb-ring.py screen` takes about 5.1 s per 720x1600 frame
     (one row request at a time), so any screenshot taken during a transition
     is a composite of rows from different moments and its streaks/ghost edges

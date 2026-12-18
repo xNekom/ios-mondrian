@@ -702,8 +702,13 @@ the page `SBWallpaperEffectView` (`SWLIVE hid card wallpaper effect`;
 launch zoom's app snapshot (`UIImageView > UIView > SBFullscreenZoomView >
 ... > SBDeviceApplicationSceneView`) is a 1440x3200 IOSurface that stays
 all-black through +400 ms; the hook hides it (`MONDRIAN LAUNCH: hid black zoom
-snapshot`, opt-out `/private/var/vm/mondrian-black-zoom-show`) until its
-surface has content (none in 800 ms). `usb-ring.py screen` takes ~5.1 s per
+snapshot`, opt-out `/private/var/vm/mondrian-black-zoom-show`), resolves the
+launching bundle from the superview chain and fills the view from the bridge's
+`mondrian-app-snap-<bid>.png` (`MONDRIAN LAUNCH: zoom snapshot filled
+com.apple.Preferences` on the first daily Settings open), staying hidden if
+there is no PNG. The second daily open already had a real 1440x3200 surface
+(`f3f2f8/...`) through `SBCrossfadeView` at +60 ms and needed neither.
+`usb-ring.py screen` takes ~5.1 s per
 frame, so transition screenshots are row-torn composites, not real frames;
 judge animation glitches by hand. Seven unconfirmed boots mark `boot_a`
 unbootable and fall back to Android `boot_b`; `fastboot set_active a` resets
