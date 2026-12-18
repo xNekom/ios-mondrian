@@ -1714,32 +1714,18 @@ bridge_prewarm_work(const char *bid, const char *path, time_t mtime)
 	CGImageRelease(filled);
 }
 
+/*
+ * Runs on bridge_prewarm_queue, never on SpringBoard's main queue. The
+ * Preferences directory carries ~375 entries on this port and walking it
+ * from the 500 ms timer spent main-thread time in getdirentries every
+ * second, dropping frames in whatever animation was running.
+ */
 static void
-bridge_prewarm_step(void)
+bridge_prewarm_scan(void)
 {
-	static double last;
-	struct timeval tv;
 	struct dirent *de;
 	DIR *dir;
-	double now;
 
-	if (getprogname() == NULL ||
-	    strcmp(getprogname(), "SpringBoard") != 0) {
-		return;
-	}
-	(void)gettimeofday(&tv, NULL);
-	now = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
-	if (now - last < 1.0) {
-		return;
-	}
-	last = now;
-	if (bridge_prewarm_queue == NULL) {
-		bridge_prewarm_queue = dispatch_queue_create(
-		    "mondrian.bridge.prewarm", DISPATCH_QUEUE_SERIAL);
-	}
-	if (bridge_prewarm_queue == NULL) {
-		return;
-	}
 	dir = opendir("/private/var/mobile/Library/Preferences");
 	if (dir == NULL) {
 		return;
@@ -1824,6 +1810,35 @@ bridge_prewarm_step(void)
 		}
 	}
 	closedir(dir);
+}
+
+static void
+bridge_prewarm_step(void)
+{
+	static double last;
+	struct timeval tv;
+	double now;
+
+	if (getprogname() == NULL ||
+	    strcmp(getprogname(), "SpringBoard") != 0) {
+		return;
+	}
+	(void)gettimeofday(&tv, NULL);
+	now = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+	if (now - last < 1.0) {
+		return;
+	}
+	last = now;
+	if (bridge_prewarm_queue == NULL) {
+		bridge_prewarm_queue = dispatch_queue_create(
+		    "mondrian.bridge.prewarm", DISPATCH_QUEUE_SERIAL);
+	}
+	if (bridge_prewarm_queue == NULL) {
+		return;
+	}
+	dispatch_async(bridge_prewarm_queue, ^{
+		bridge_prewarm_scan();
+	});
 }
 
 static CGImageRef
