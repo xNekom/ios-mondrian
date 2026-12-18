@@ -3880,13 +3880,28 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     fetch flush; 2.5 ms inside submits, 3.7 ms GL calls, 1.1 ms outside).
     Runtime flush modes 5 (no picture-read, narrow marks) and 6
     (picture-read + narrow marks) measured 26 and 30 submits a frame
-    against 22 for mode 0, so mode 0 stays. A same-boot Settings scroll A/B
-    with runtime mode 10 (picture-read submit only when the draw's own
-    framebuffer was drawn into since the last submit; `dirty_fb` in
-    `eagl.c`) measured 18 submits a frame and 2401 us in GL calls for mode 0
-    against 16 submits and 2322 us for mode 10 (`program reads the picture`
-    5 -> 4, texture-written 12 -> 11, fetch 1); it stays an experiment until
-    the blur/switcher captures are checked on glass. A single `RLT1` swipe is clamped
+    against 22 for mode 0, so mode 0 stayed until 2026-12-18. The new
+    rules cut the submit count to the target on a same-boot Settings scroll:
+    mode 10 (picture-read submit only when the draw's own framebuffer was
+    drawn into since the last submit; `dirty_fb` in `eagl.c`) measured 18
+    submits and 2401 us GL calls against 16 and 2322 us for mode 0; mode 11
+    (`only_sampled_textures`, texture-written hazard only on the units the
+    current program's active sampler uniforms use, tracked by the hand
+    `glUniform1i` slot and `sampler_program_of()`) measured 20-22 -> 11
+    submits and 2876 -> 2399 us; mode 12 (mode 11 plus the mode 10 rule)
+    measured 11 submits and 2172-2182 us; mode 13 (mode 12 with the plain
+    picture-read fetch flush off) measured **9-10 submits a frame, 1796-1841
+    us inside submits and 2785-2903 us in GL calls** (mode 0 in the same
+    boot: 14-19 submits and 2552 us, and 20 submits/2876 us in the other A/B).
+    Mode 13 is the compiled default since 2026-12-18; a later boot with no
+    mode file logged `submits: 10 a frame, 2529 us inside them; causes:
+    program reads the picture 4, texture written since the last submit 6,
+    list full 0, draw after a picture read 0`. Static captures of Settings
+    and of Control Center over Settings in mode 0 vs mode 13 differ only in
+    the status-bar pixels (148 of 720x1600 pixels in Settings, 284 in
+    Control Center, none above 32 levels except 22 status pixels); runtime
+    mode 0 (or `glfbflush=1`) restores the old rule for an A/B without a
+    rebuild. A single `RLT1` swipe is clamped
     to 240 steps (about 1.92 s of touch), so a 20 s drag has to repeat
     shorter swipes. Idle on the same boot reads `fps 0`, `hz 60`, `kick
     0/0`, `gpuperf 2` and about 62 C level 0 after test activity; heat

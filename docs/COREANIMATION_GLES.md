@@ -366,6 +366,10 @@ profile counters so `mondrian-gl: profile`/`submits` describe the new mode alone
 | 7 | no fetch flush | program-read submit + texture-written submit, fetch flush off |
 | 8 | uncoalesced (runtime A/B) | submit before every picture-reading draw, plus texture-written submit + fetch flush |
 | 9 | no texture submit | no program-read submit, no texture-written submit, fetch flush only |
+| 10 | dirty framebuffer | program-read submit only when the draw's own framebuffer was drawn into since the last submit |
+| 11 | sampled units | mode 0 with the texture-written hazard checked only on the units the current program's sampler uniforms use |
+| 12 | dirty + sampled | mode 11 plus the mode 10 rule |
+| 13 | default since 2026-12-18 | mode 12 with the plain picture-read fetch flush off |
 
 Every mode checks the sampled-texture hazard on **all** draws, a picture-reading draw included
 (the check used to return before it, so a vibrant layer over a freshly rendered texture sampled
@@ -376,10 +380,11 @@ tracking of `flush_before_draw()`, and without that submit the first triangle of
 another app's icon tile over the Calendar and Stocks text when Control Center opened or closed
 quickly (urgent fix, measured 2026-12-17: the triangle disappeared once the flush was added).
 
-Boot args keep their old meaning (`glflushdraws=N`; `glfbflush=0` turns the fetch flush off);
-without the file the compiled default is the coalesced picture-read submit (the digit 0 rule:
-`program_read_submit = 1`, `coalesce_reads = 1`, texture-written submit and fetch flush on).
-The runtime digit 8 selects the uncoalesced rule for the A/B.
+Boot args keep their old meaning (`glflushdraws=N`; `glfbflush=1` arms the fetch flush, which
+is off in the compiled default since 2026-12-18); without the mode file the compiled default is
+the digit 13 rule (`program_read_submit = 1`, `coalesce_reads = 1`, dirty-framebuffer and
+sampled-unit checks on, fetch flush off). Mode 0 restores the old coalesced rule with all-unit
+checks and the fetch flush on, without a rebuild.
 
 Measured on the widget page (40-120 frames a mode, same GL build): the original mode 0 cost
 14.7-14.9 ms a frame in GL calls with 38-39 submits (25-26 program-read, 12 texture-written, 2
