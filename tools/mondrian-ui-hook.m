@@ -12185,6 +12185,217 @@ mondrian_surface_any_content(IOSurfaceRef s)
 	return any;
 }
 
+static char mondrian_black_hidden_key;
+
+static int
+mondrian_bid_text(id obj, char *buf, size_t len)
+{
+	const char *s;
+
+	if (obj == nil || ![obj respondsToSelector:
+	    sel_registerName("UTF8String")]) {
+		return 0;
+	}
+	s = ((const char *(*)(id, SEL))objc_msgSend)(obj,
+	    sel_registerName("UTF8String"));
+	if (s == NULL || s[0] == '\0') {
+		return 0;
+	}
+	snprintf(buf, len, "%s", s);
+	return 1;
+}
+
+static int
+mondrian_bid_of(id obj, char *buf, size_t len)
+{
+	static const char *const names[] = {
+		"bundleIdentifier", "applicationIdentifier",
+	};
+	unsigned i;
+
+	if (obj == nil) {
+		return 0;
+	}
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if ([obj respondsToSelector:sel_registerName(names[i])]) {
+			id v = ((id (*)(id, SEL))objc_msgSend)(obj,
+			    sel_registerName(names[i]));
+
+			if (mondrian_bid_text(v, buf, len)) {
+				return 1;
+			}
+		}
+	}
+	if ([obj respondsToSelector:sel_registerName("application")]) {
+		id app = ((id (*)(id, SEL))objc_msgSend)(obj,
+		    sel_registerName("application"));
+
+		if (app != nil && [app respondsToSelector:
+		    sel_registerName("bundleIdentifier")]) {
+			id v = ((id (*)(id, SEL))objc_msgSend)(app,
+			    sel_registerName("bundleIdentifier"));
+
+			if (mondrian_bid_text(v, buf, len)) {
+				return 1;
+			}
+		}
+	}
+	if ([obj respondsToSelector:sel_registerName("sceneHandle")]) {
+		id h = ((id (*)(id, SEL))objc_msgSend)(obj,
+		    sel_registerName("sceneHandle"));
+
+		if (h != nil && h != obj && mondrian_bid_of(h, buf, len)) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int
+mondrian_launch_bundle(id view, char *buf, size_t len)
+{
+	id node = view;
+	int depth;
+
+	buf[0] = '\0';
+	for (depth = 0; node != nil && depth < 16; depth++) {
+		if (mondrian_bid_of(node, buf, len)) {
+			return 1;
+		}
+		if ([node respondsToSelector:sel_registerName("displayItem")]) {
+			id item = ((id (*)(id, SEL))objc_msgSend)(node,
+			    sel_registerName("displayItem"));
+
+			if (mondrian_bid_of(item, buf, len)) {
+				return 1;
+			}
+		}
+		if ([node respondsToSelector:sel_registerName("appLayout")]) {
+			id layout = ((id (*)(id, SEL))objc_msgSend)(node,
+			    sel_registerName("appLayout"));
+
+			if (layout != nil) {
+				const char *const keys[] = {
+					"displayItem", "centerItem",
+					"floatingItem",
+				};
+				unsigned k;
+
+				for (k = 0; k < 3; k++) {
+					if ([layout respondsToSelector:
+					    sel_registerName(keys[k])]) {
+						id item = ((id (*)(id, SEL))
+						    objc_msgSend)(layout,
+						    sel_registerName(keys[k]));
+
+						if (mondrian_bid_of(item, buf,
+						    len)) {
+							return 1;
+						}
+					}
+				}
+				if ([layout respondsToSelector:
+				    sel_registerName("allItems")]) {
+					id all = ((id (*)(id, SEL))objc_msgSend)(
+					    layout, sel_registerName("allItems"));
+
+					if (all != nil && [all respondsToSelector:
+					    sel_registerName("count")]) {
+						NSUInteger n =
+						    ((NSUInteger (*)(id, SEL))
+						    objc_msgSend)(all,
+						    sel_registerName("count"));
+
+						if (n > 0 && [all respondsToSelector:
+						    sel_registerName(
+						    "objectAtIndex:")]) {
+							id item =
+							    ((id (*)(id, SEL,
+							    NSUInteger))objc_msgSend)(
+							    all, sel_registerName(
+							    "objectAtIndex:"), 0);
+
+							if (mondrian_bid_of(item,
+							    buf, len)) {
+								return 1;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (![node respondsToSelector:sel_registerName("superview")]) {
+			break;
+		}
+		node = ((id (*)(id, SEL))objc_msgSend)(node,
+		    sel_registerName("superview"));
+	}
+	return 0;
+}
+
+/*
+ * Put the app's own snapshot PNG into the black launch-zoom image view. The
+ * bridge captures it while the app is foreground into
+ * /private/var/mobile/Library/Preferences/mondrian-app-snap-<bid>.png.
+ */
+static int
+mondrian_zoom_fill(id view, const char *bid)
+{
+	Class ui_cls;
+	Class str_cls;
+	char path[240];
+	id path_obj;
+	id image;
+
+	if (bid == NULL || bid[0] == '\0') {
+		return 0;
+	}
+	snprintf(path, sizeof(path),
+	    "/private/var/mobile/Library/Preferences/"
+	    "mondrian-app-snap-%s.png", bid);
+	if (access(path, R_OK) != 0) {
+		return 0;
+	}
+	ui_cls = objc_getClass("UIImage");
+	str_cls = objc_getClass("NSString");
+	if (ui_cls == Nil || str_cls == Nil) {
+		return 0;
+	}
+	path_obj = ((id (*)(id, SEL, const char *))objc_msgSend)(
+	    ((id (*)(id, SEL))objc_msgSend)((id)str_cls,
+	    sel_registerName("alloc")),
+	    sel_registerName("initWithUTF8String:"), path);
+	if (path_obj == nil) {
+		return 0;
+	}
+	image = ((id (*)(id, SEL, id))objc_msgSend)((id)ui_cls,
+	    sel_registerName("imageWithContentsOfFile:"), path_obj);
+	[path_obj release];
+	if (image == nil) {
+		return 0;
+	}
+	if ([view respondsToSelector:sel_registerName("setImage:")]) {
+		((void (*)(id, SEL, id))objc_msgSend)(view,
+		    sel_registerName("setImage:"), image);
+		return 1;
+	}
+	if ([view respondsToSelector:sel_registerName("layer")] &&
+	    [image respondsToSelector:sel_registerName("CGImage")]) {
+		id layer = ((id (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("layer"));
+		id cg = ((id (*)(id, SEL))objc_msgSend)(image,
+		    sel_registerName("CGImage"));
+
+		if (layer != nil && cg != nil && [layer respondsToSelector:
+		    sel_registerName("setContents:")]) {
+			((void (*)(id, SEL, id))objc_msgSend)(layer,
+			    sel_registerName("setContents:"), cg);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 struct mondrian_black_hold {
 	id view;
 	IOSurfaceRef surface;
@@ -12231,11 +12442,51 @@ mondrian_black_hold_check(void)
 		if (view == nil) {
 			continue;
 		}
+		if (mondrian_send(view, "superview") != nil) {
+			char bid[96];
+
+			if (mondrian_launch_bundle(view, bid, sizeof(bid))) {
+				if (mondrian_zoom_fill(view, bid)) {
+					char line[220];
+
+					snprintf(line, sizeof(line),
+					    "MONDRIAN LAUNCH: zoom snapshot filled %s\n",
+					    bid);
+					say(line);
+					if ([view respondsToSelector:
+					    sel_registerName("setHidden:")]) {
+						((void (*)(id, SEL, BOOL))
+						    objc_msgSend)(view,
+						    sel_registerName("setHidden:"),
+						    NO);
+					}
+					objc_setAssociatedObject(view,
+					    &mondrian_black_hidden_key, nil,
+					    OBJC_ASSOCIATION_ASSIGN);
+					mondrian_black_hold_drop(i);
+					continue;
+				} else if (mondrian_file_on(
+				    "/private/var/vm/mondrian-launchdump")) {
+					static unsigned miss;
+					char line[200];
+
+					if (miss++ < 8) {
+						snprintf(line, sizeof(line),
+						    "MONDRIAN LAUNCH: zoom bid %s"
+						    " no snapshot png\n", bid);
+						say(line);
+					}
+				}
+			}
+		}
 		if (mondrian_surface_any_content(mondrian_black_holds[i].surface)) {
 			if ([view respondsToSelector:sel_registerName("setHidden:")]) {
 				((void (*)(id, SEL, BOOL))objc_msgSend)(view,
 				    sel_registerName("setHidden:"), NO);
 			}
+			objc_setAssociatedObject(view,
+			    &mondrian_black_hidden_key, nil,
+			    OBJC_ASSOCIATION_ASSIGN);
 			say("MONDRIAN LAUNCH: black zoom snapshot got content, shown\n");
 			mondrian_black_hold_drop(i);
 		} else if (mondrian_send(view, "superview") == nil) {
@@ -12576,20 +12827,27 @@ sup_done:
 			if (bd != nil && bn != NULL &&
 			    strcmp(bn, "UIImageView") == 0) {
 				int held = mondrian_black_hold_find(bd);
+				int marked = objc_getAssociatedObject(bd,
+				    &mondrian_black_hidden_key) != nil;
 
-				if (held >= 0) {
-					if (mondrian_surface_any_content(
-					    (IOSurfaceRef)contents)) {
-						if ([bd respondsToSelector:
-						    sel_registerName("setHidden:")]) {
-							((void (*)(id, SEL, BOOL))
-							    objc_msgSend)(bd,
-							    sel_registerName("setHidden:"),
-							    NO);
-						}
+				if ((held >= 0 || marked) &&
+				    mondrian_surface_any_content(
+				    (IOSurfaceRef)contents)) {
+					if ([bd respondsToSelector:
+					    sel_registerName("setHidden:")]) {
+						((void (*)(id, SEL, BOOL))
+						    objc_msgSend)(bd,
+						    sel_registerName("setHidden:"),
+						    NO);
+					}
+					objc_setAssociatedObject(bd,
+					    &mondrian_black_hidden_key, nil,
+					    OBJC_ASSOCIATION_ASSIGN);
+					if (held >= 0) {
 						mondrian_black_hold_drop(held);
 					}
-				} else if (!mondrian_surface_any_content(
+				} else if (held < 0 && !marked &&
+				    !mondrian_surface_any_content(
 				    (IOSurfaceRef)contents) &&
 				    !mondrian_file_on(
 				    "/private/var/vm/mondrian-black-zoom-show") &&
@@ -12604,12 +12862,20 @@ sup_done:
 						}
 					}
 					if (slot < 4) {
-						int ms;
+						static const int delays[] = {
+							10, 30, 60, 120, 200,
+							300, 450, 600, 800,
+						};
+						unsigned k;
 
 						((void (*)(id, SEL, BOOL))
 						    objc_msgSend)(bd,
 						    sel_registerName("setHidden:"),
 						    YES);
+						objc_setAssociatedObject(bd,
+						    &mondrian_black_hidden_key,
+						    (id)kCFBooleanTrue,
+						    OBJC_ASSOCIATION_ASSIGN);
 						mondrian_black_holds[slot].view =
 						    [bd retain];
 						mondrian_black_holds[slot].surface =
@@ -12617,11 +12883,14 @@ sup_done:
 						CFRetain(contents);
 						say("MONDRIAN LAUNCH: hid black zoom"
 						    " snapshot\n");
-						for (ms = 100; ms <= 800;
-						    ms += 100) {
+						for (k = 0; k <
+						    sizeof(delays) / sizeof(delays[0]);
+						    k++) {
+							int delay_ms = delays[k];
+
 							dispatch_after(dispatch_time(
 							    DISPATCH_TIME_NOW,
-							    (int64_t)ms *
+							    (int64_t)delay_ms *
 							    NSEC_PER_MSEC),
 							    dispatch_get_main_queue(),
 							    ^{
