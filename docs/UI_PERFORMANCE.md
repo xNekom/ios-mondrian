@@ -4408,3 +4408,20 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     reboot while charging reads 68-74 C before settling
     to 40-45 C idle, and the thermal level 1 cap starts at 76 C with release
     below 69 C; testing immediately after boot can therefore run capped.
+
+    **Display uses and SwapWait do not remove the opening glitch (measured
+    2026-12-18).** `0672` implements the `IOSurfaceIsInUse` u64 at `+0x18` of
+    the shared state page, retains every enabled layer surface of a queued
+    copy-mode swap until `present()` has copied it (releasing on a queue
+    drop), and answers `SwapWait` (selector 6) with `0xe00002d5` while the
+    polled swap id is still queued, blocking at most 50 ms for non-polling
+    callers. On the flashed 0672 kernel CoreAnimation polls it as the donors
+    describe (`MONDRIAN FB: SwapWait id 4 flags 0x80000000 done 3 -> busy`) and
+    alternates a third 1440x3200 surface (id 434 beside 1 and 2), with 0
+    `CRASH` and 0 `fence gate` in the ring. The user still sees the
+    app-opening glitch, and `tools/rowtrace.py` still catches near-black
+    samples during the open (93% dark at +215 ms, 89% at +1.75 s). The
+    remaining defect is therefore not only surface reuse: the copy path
+    memcpys each layer without alpha blending and only scales the 1125-wide
+    canvas, so overlap/alpha layers and placeholder fill timing are the next
+    candidates to instrument.

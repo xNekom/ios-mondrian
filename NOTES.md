@@ -769,7 +769,17 @@ from the superview chain and fills the view from the bridge's
 com.apple.Preferences`), restoring the placeholder if no PNG exists.
 `usb-ring.py screen` takes ~5.1 s per
 frame, so transition screenshots are row-torn composites, not real frames;
-judge animation glitches by hand. Seven unconfirmed boots mark `boot_a`
+judge animation glitches by hand. `0672` holds each queued swap's layer
+surfaces with the `IOSurfaceIsInUse` counter at `+0x18` of the shared state
+page and answers `SwapWait` (selector 6, poll bit 31) busy (`0xe00002d5`)
+until the tick has copied the record. Measured on the 0672 image: CoreAnimation
+polls `SwapWait id 4 flags 0x80000000 done 3 -> busy`, takes a third full-screen
+surface (id 434 alongside 1 and 2) and the boot has 0 `CRASH` / 0 `fence gate`,
+but the user still sees the app-opening glitch, and `tools/rowtrace.py` still
+samples near-black dips during the open (93% dark at +215 ms, 89% at +1.75 s).
+Surface reuse was not the whole cause: the launch transition still needs a
+diagnosis of the raw layer copy (no alpha blend; only the 1125-wide canvas has
+a scale path) and of the placeholder fill timing. Seven unconfirmed boots mark `boot_a`
 unbootable and fall back to Android `boot_b`; `fastboot set_active a` resets
 the retry count to 7.
 
