@@ -322,13 +322,13 @@ measurement date.
 | App Library backdrop | partial | live backdrop streaks the lower half on GLES; hook substitute renders clean by default (2026-12-16) | `docs/UI_PERFORMANCE.md` | fix the GLES blur pass, stage the blur PNG |
 | Stock app install | works | 32/32 installed, staged empty, Calculator launches (2026-12-16) | `docs/UI_PERFORMANCE.md` | re-prove install after cleanup |
 | Photos / assetsd | works | one imported 800x600 asset shows its 4-quadrant tile and the viewer draws it (2026-12-16); assetsd/bookmark/checkpoint fixes | `docs/MONDIAN_PORT.md` | multi-asset/albums; PhotosFileProvider |
-| Safari / WebKit | works | local HTTP page and PNG render (2026-12-16); hook writes `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` to MobileSafari's plist | `docs/UI_PERFORMANCE.md` | HTTPS/internet when the Wi-Fi round trip lands |
+| Safari / WebKit | works | local HTTP page and PNG render (2026-12-16); hook writes `WebKitExperimentalUseGPUProcessForDOMRenderingEnabled=false` to MobileSafari's plist; HTTPS 200 measured with Wi-Fi up and USB fallback (2026-12-18) | `docs/UI_PERFORMANCE.md`; `docs/MONDIAN_WIRELESS.md` | autoplay/gesture policy documented; web content polish |
 | Keyboard | works | full width, typing works (2026-11-21) | `docs/UI_PERFORMANCE.md` | — |
 | Speakers / media | partial | audible (user, 2026-12-12); default cmdline now `mondrianaudioprobe=2 ... adspkeepgraph=1` (DSP graph owner; CPU TDM was spinning a core) and both amps lock at `0x0311` (2026-12-17); VirtualAudio restored 2026-12-18: unmuted `avplay-audio` 60/60 at `rate 1.0`, Safari video+audio plays with 0 `CRASH mediaserverd`, daily 41.6 C level 0 | `docs/MONDIAN_AUDIO.md` | max-volume / ear check of media audio |
 | System sounds | broken | sound 1104 opens no I/O (2026-12-12); `mediaserverd` crashes twice per boot | `docs/MONDIAN_AUDIO.md` | kernel IOAudio2 devices (redfin) |
 | Microphone / receiver | blocked | needs the LPASS SWR master and WCD938x | `docs/MONDIAN_AUDIO.md` | SWR master, then capture graph |
 | Haptics | blocked | `0x4e=0xe0` (SoundWire); SPMI silent to the hand | `docs/MONDIAN_POWER.md` | SWR haptics DAC stream |
-| Wi-Fi | works / partial | `0636` Apple80211 surface + ADT `wlan` node: wifid starts, Settings lists networks and joins WPA2-PSK (PMK hex64, msg3 MIC ok, `connect_done` 0), configd DORA `192.168.1.198` + gateway ARP, toggle off/on re-joins (password re-entered; keychain restore open) (2026-12-17); `0632` group rekey read-verified; RX `msdu_done`/invalid `buf_id` warnings flood the ring, no ICMP/TCP round trip | `docs/MONDIAN_WIRELESS.md` | live rekey, saved-network keychain, RX attention, sleep/wake |
+| Wi-Fi | works / partial | `0636` Apple80211 surface + ADT `wlan` node: wifid scans and joins WPA2-PSK, DHCP/ARP/TCP/DNS and HTTPS 200 measured; `0650` keychain keeps the saved password across reboot and toggle; `0659`/`0660` cap the bundle log and idle loop; mutex re-entry fixed; `0662` moves the MSI target off the REO head pointer, removing the malformed RX MSDU/`invalid buf_id` storm; static route with `PrimaryRank Last` works and falls back to USB | `docs/MONDIAN_WIRELESS.md` | live group rekey, `MHI_CB_EE_RDDM` crash trigger, sleep/wake retention |
 | Bluetooth | partial | LE scan and PC-initiated pairing; `0677` gives VSC `0xfce2/0x0d` 8 data bytes and `0x2d` 4, ending the `bluetoothd` SIGABRT after `0xfce2/0x0d` (measured: `vsc e2/0d answered`, 0 `CRASH bluetoothd`, replacement daemon scans on); 30-min pairing run and A2DP open | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
 | Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
 | Battery / charging | works (read) | `0669` serves `PMIC_RTR_ADSP_APPS` with 4x1 KiB intents: 28-byte enable answered, properties 4/7/9/13/16/17/18/status/USB answer in 1-7 ms; real 100%, 4444 mV, current ±mA, 38.9 C, 22 cycles, design 5160/full 4746 mAh; VADC stays as fallback | `docs/MONDIAN_POWER.md` | charger control (property SET), user plug/unplug check |
@@ -374,20 +374,20 @@ measurement date.
    Next step is a donor implementation (PongAudio, AudioReach in
    `docs/REFERENCE_PORTS.md`), not another boot.
 5. **F4 — Wi-Fi and Bluetooth.** Apple80211 surface done in `0636`:
-   Settings scan, WPA2-PSK join, DHCP and toggle/rejoin measured
-   2026-12-17. Open: the saved-network PSK does not survive the toggle
-   (keychain), the GTK group rekey is read-verified only, there is no
-   default-route or ICMP/TCP round-trip proof (the hook forces the USB
-   gadget route), `ath11k_warn` floods the ring under traffic and the
-   firmware has crashed once (`MHI_CB_EE_RDDM`); `bluetoothd` still
-   aborts (SIGABRT) and there is no A2DP. Details in
-   `docs/MONDIAN_WIRELESS.md` and `NOTES.md`.
+   scan, WPA2-PSK join, DHCP, TCP/DNS and HTTPS 200 measured; `0650` keeps
+   the saved password across reboot and toggle, `0659`/`0660` keep the ring
+   quiet, the nested-mutex halt is fixed, and `0662` removes the malformed
+   RX MSDU/REO storm by moving the MSI target off `rdp[0]` (zero warnings
+   in recent daily rings). Open: live GTK group rekey, the firmware crash
+   trigger (`MHI_CB_EE_RDDM`) and sleep/wake retention. Bluetooth `0677`
+   ends the `bluetoothd` VSC abort; the 30-min pairing run and A2DP remain
+   open. Details in `docs/MONDIAN_WIRELESS.md` and `NOTES.md`.
 6. **F5 — energy.** Blocked: the battery percentage comes from the
    `battfix` cmdline mapping and PMIC GLINK fuel-gauge queries get no
    replies. There is no suspend path (no `IOPlatformSleepAction`, no
-   PSCI SYSTEM_SUSPEND, GIC wake and CNTVOFF unhandled), the
-   IOPMrootDomain idle-overflow fix from redfin is pending, and the
-   SLPI/SSC sensors are not started.
+   PSCI SYSTEM_SUSPEND, GIC wake and CNTVOFF unhandled); `0666` fixes the
+   IOPMrootDomain idle-timer overflow, and the SLPI/SSC sensors are not
+   started.
 7. **F6 — video and camera.** Kernel HEVC streaming decode is measured
    to 720p 3/3 through `/dev/mondrian-video`
    (`tools/mondrian-video-stream.c`, 2026-12-17); `avplay` decodes 720p HEVC

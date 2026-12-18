@@ -1849,20 +1849,16 @@ writing a URL to `/private/var/vm/mondrian-http` (SpringBoard
 Wi-Fi switched off, configd removes the en0 route and installs `0.0.0.0 gw
 192.168.7.1`, and the same HTTPS probe still returns `status 200 bytes 577`
 through the USB gadget once the host has the NAT rules from
-`tools/ios-usbnet.sh` (without them the request times out). Still open:
-malformed RX MSDUs (`msdu_done` attention/`invalid msdu len` about 32 a
-second while idle) although DHCP/ARP/TCP/TLS flow, the firmware crash cause
-and sleep/wake retention.
+`tools/ios-usbnet.sh` (without them the request times out). The malformed RX
+MSDUs (`msdu_done`, `invalid msdu len`, invalid `buf_id`) were the MSI writes
+over the REO head pointer solved by `0662`; recent daily rings
+(`out/ring-daily-vad2.txt`) have zero such warnings, so do not reopen refill-deficit
+work. Still open: live group rekey, the firmware crash trigger
+(`MHI_CB_EE_RDDM`) and sleep/wake retention.
 
 ## What is next
 
 Wi-Fi, in order:
-- Explain and fix the malformed RX MSDUs: raw descriptors show valid REO
-  routing entries for buffers already absent from `bufs_idr` (the IDR had
-  3858/4095 live, with holes), plus `msdu_done`/`invalid msdu len` frames
-  with readable attention/msdu_start fields; check refill replenish when the
-  4096-entry ring is full and stale/duplicate REO entries. DHCP/ARP/TCP/TLS
-  already flow.
 - Prove a live group rekey with the `0632` handler (short AP GTK interval).
 - Sleep/wake retention still waits for a suspend path; the saved-network
   keychain entry now survives reboots and Wi-Fi toggles.
