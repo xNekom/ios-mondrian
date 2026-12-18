@@ -958,6 +958,26 @@ PCM: `in 4096`, `PCM 256 frames`), and what is missing is the iOS audio session
 that gives a client its route. `VirtualAudio` is that layer and remains the
 open front; everything below it needs no more probes.
 
+**Video audio reaches the missing VAD (measured 2026-12-18).** Safari playing
+a 1080p HEVC+AAC MP4 crashes `mediaserverd` (`sig 11`, `far 0`) when play
+starts. The unslid backtrace (`slide 0xc8e4000`) is
+`AQTapIONode::AQTapIONode(AQMEIO_Binding const&, AudioTapSpecifier const&)+0xf8`
+through `AQMEIOManager_FindIOUnit()` and `AQMEIO_HAL::Init()`: `Init` calls
+`AQMEIO_HAL::DeviceForUID` with `VirtualAudioDevice_Default` (or
+`Siri.aggregate` on the feature branch), finds neither, returns an error and
+leaves the `shared_ptr<AQMEIO_Interface>` at `this+0x58` null, which the
+constructor dereferences at `+0x1c` of `pc` (`ldr x8, [x0]`). This root parks
+Apple's plug-in at `/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin`
+(its `Info.plist` reads `bplist00`); the active HAL folder has only
+`MondrianAudio.driver`. Holding an aggregate with `mondrian-audio-aggregate
+hold` (which sets `dOut`/`sOut` to `com.mondrian.aggregate`) does not supply
+that device and does not avoid the crash. An unmuted AVPlayer process
+(`avplay-audio`) does not reach the crash but stalls at `item=0.00`, `rate 0.0`
+with one poster frame and no `mediaserverd` crash: audio playback never starts.
+The same AudioQueue output path is what system sound 1104 and app media need,
+so restoring the VirtualAudio/IOAudio2 route (Phase 3.3) is the prerequisite
+for video with audio; the Venus path is not involved.
+
 **The session API is not the gate (measured 2026-12-02).** The client called the
 C audio-session entry points before opening the queue and both answered 0
 (`AudioSessionInitialize -> 0`, `AudioSessionSetActive(1) -> 0`), with the

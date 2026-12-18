@@ -452,8 +452,9 @@ four `server: session closed`, `pas auth_and_reset` only once, zero
 Safari's 1-2 AU `EOS` is a preview/poster decoder session, not the playback
 session: VideoToolbox calls `FinishDelayedFrames` after the first frames and
 the plugin sends `VD_EOS` for that session by design. On the `20:59:27`
-diagnostic boot, muted autoplay did not start on its own; tapping the video's
-play control started playback. Ring `out/ring-video-final.txt` then shows
+diagnostic boot, tapping the video's play control started playback; muted
+autoplay later ran on its own on the 0681 1080p boot (seven complete 60-frame
+loops before any tap). Ring `out/ring-video-final.txt` then shows
 four closed sessions in one boot and no reset: session 0 frames 1 / `EOS at 1
 AUs` (`loop end rc=0 frames=1`), session 1 `reusing powered Venus` frames 60
 / `EOS at 60 AUs` (`loop end rc=0 frames=60 acked=1 errors=0`), session 2
@@ -465,11 +466,15 @@ mismatch, 1 `pas auth_and_reset` (initial bring-up only), 0 `pas shutdown`,
 `00:00:01.967` show the frame advancing. Full 720p HEVC hardware playback
 inside Safari is therefore working with `0679`.
 
-Still open: a video with audio and autoplay without a tap. A 1080p HEVC+AAC
-MP4 in Safari crashes `mediaserverd` (`sig 11`, `far 0`) once play starts:
-the stack resolves to `AQTapIONode` via `AudioQueueObject::DoIONodeConnect`,
-`AcquirePlayResources` and `Start`; the poster stays black with the
-crossed-out play icon. This is independent of Venus (tested on the daily
-software path) and belongs with the audio route/system-sound work. The daily
+Still open: video with audio and unmuted autoplay without a tap. A 1080p
+HEVC+AAC MP4 in Safari crashes `mediaserverd` (`sig 11`, `far 0`) once play
+starts: the stack resolves to `AQTapIONode` via
+`AudioQueueObject::DoIONodeConnect`, `AcquirePlayResources` and `Start`, and
+the poster stays black with the crossed-out play icon. The unslid
+`AQMEIOManager_FindIOUnit` path is traced in `docs/MONDIAN_AUDIO.md`: it is
+the parked `VirtualAudioDevice_Default`, independent of Venus (tested on the
+daily software path) and the same path system sound 1104 needs. Muted
+video-only autoplay does work: `out/ring-1080-safari-before.txt`, saved before
+any tap, already has seven complete 60-frame loops of the 1080p page. The daily
 image keeps the software decoder path (verified above) and does not start
 `venusd`.
