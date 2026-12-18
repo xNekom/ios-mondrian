@@ -4419,9 +4419,24 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     describe (`MONDRIAN FB: SwapWait id 4 flags 0x80000000 done 3 -> busy`) and
     alternates a third 1440x3200 surface (id 434 beside 1 and 2), with 0
     `CRASH` and 0 `fence gate` in the ring. The user still sees the
-    app-opening glitch, and `tools/rowtrace.py` still catches near-black
-    samples during the open (93% dark at +215 ms, 89% at +1.75 s). The
-    remaining defect is therefore not only surface reuse: the copy path
-    memcpys each layer without alpha blending and only scales the 1125-wide
-    canvas, so overlap/alpha layers and placeholder fill timing are the next
-    candidates to instrument.
+    app-opening glitch; the dark samples `tools/rowtrace.py` catches while
+    the app is open are the dark Settings screen, not a black zoom frame.
+    Surface reuse was therefore not the whole cause; the copy path memcpys
+    one full-screen layer per swap and only scales the 1125-wide canvas, so
+    overlay/alpha layers and placeholder fill timing were the next candidates
+    to instrument.
+
+    **The launch placeholder is filled when it attaches (measured 2026-12-18).**
+    The placeholder `UIImageView` arrives detached with its black/blank
+    1440x3200 surface; the hook hid it and waited for `dispatch_after` checks
+    at 10-800 ms to resolve the app bundle and fill the bridge PNG, so a busy
+    main thread left the zoom without its picture. The hook now swizzles
+    `UIImageView` `didMoveToWindow` in SpringBoard and runs the hold check
+    synchronously when the held placeholder enters a window, before the commit;
+    the fill line gets an `(attach)` suffix. On the rebuilt hook (tag
+    `19:02:36`) the ring reads `MONDRIAN LAUNCH: zoom snapshot filled
+    com.apple.Preferences (attach)`, with 0 `CRASH SpringBoard`/`backboardd`
+    and 0 `fence gate`. `tools/rowtrace.py` from home into Settings now shows
+    a gradual transition (row-average 74/93/67 dark 16% at +1.03 s, 32/35/35
+    dark 32% at +1.19 s) instead of a single jump from home green to the dark
+    app; the visual check of the launch zoom is still the user's call.

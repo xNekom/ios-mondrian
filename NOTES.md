@@ -775,11 +775,19 @@ page and answers `SwapWait` (selector 6, poll bit 31) busy (`0xe00002d5`)
 until the tick has copied the record. Measured on the 0672 image: CoreAnimation
 polls `SwapWait id 4 flags 0x80000000 done 3 -> busy`, takes a third full-screen
 surface (id 434 alongside 1 and 2) and the boot has 0 `CRASH` / 0 `fence gate`,
-but the user still sees the app-opening glitch, and `tools/rowtrace.py` still
-samples near-black dips during the open (93% dark at +215 ms, 89% at +1.75 s).
-Surface reuse was not the whole cause: the launch transition still needs a
-diagnosis of the raw layer copy (no alpha blend; only the 1125-wide canvas has
-a scale path) and of the placeholder fill timing. Seven unconfirmed boots mark `boot_a`
+but the user still sees the app-opening glitch. `tools/rowtrace.py`'s dark
+samples during the open are the dark Settings screen once it replaces the
+zoom, not a black frame. Since 2026-12-18 the placeholder picture is filled
+synchronously from `UIImageView`'s `didMoveToWindow`: the hook swizzles it in
+SpringBoard and runs the hold check when the detached placeholder attaches to
+`SBFullscreenZoomView`/`SBCrossfadeView`, instead of waiting for the 10-800 ms
+`dispatch_after` timers; the fill log gains ` (attach)`. Measured on the
+19:02:36 hook: `zoom snapshot filled com.apple.Preferences (attach)`, 0
+SpringBoard/backboardd crashes and 0 fence gate, and rowtrace from home to
+Settings now changes in steps over about 200 ms (dark 16% at +1.03 s through
+32% at +1.19 s) instead of one jump from home green to the dark app. Surface
+reuse and placeholder timing were not the whole cause; the remaining glitch
+is still the user's visual call. Seven unconfirmed boots mark `boot_a`
 unbootable and fall back to Android `boot_b`; `fastboot set_active a` resets
 the retry count to 7.
 
