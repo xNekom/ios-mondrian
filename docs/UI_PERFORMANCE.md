@@ -4143,3 +4143,29 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `mondrianfb_fps` diagnostic lines, `dbuf=1`, Wi-Fi tokens, `glblob=0`)
     settles at **0.5 KB/s** and reads 59.5 C level 0 with d2 at 1996 MHz
     (row 10/20) while charging.
+
+    **Launch and minimize stalls are the GPU composite (measured 2026-12-18,
+    diagnostic image with `mondrianfb_fps=1 mjank=1`, 42.8-45 C level 0).**
+    Opening Settings from home runs at 56-106 presents a second with gap max
+    15-38 ms for the launch zoom, then about one second at 15 frames/s
+    (65-67 ms swap gaps, late 3-6 ms, copy ~2.2 ms, `gpuwait 0`, GPU active
+    at 900 MHz and P clusters at their top rows) while the app creates its
+    surfaces. Closing it with the home key runs 52-87 frames/s with a single
+    56-80 ms vsync spike at the start. The interactive minimize (bottom-edge
+    swipe held 400 ms, then up) is the slow one: during the drag the
+    compositor drops to 6-18 frames/s (swap gaps 75-292 ms, late up to
+    103 ms, drop up to 49, copy avg 10-15 ms max 125-135 ms, `gpuwait` avg
+    9-14 ms, a 43-86 ms GPU submit on the first transition), and after the
+    release it settles at 100-137 frames/s. Three warm open/minimize cycles
+    in the same boot reproduce the drag stalls, so this is not first-use
+    pipeline compilation. An earlier minimizing run at 77 C level 1 capped
+    stayed at 65-70 ms gaps throughout, so thermal headroom still matters.
+    The immediate hooks were active in these logs (`SWLIVE mode 0 -> 4
+    tx=1`, `SWLIVE snapshot image com.apple.Preferences 480x1067`, `page
+    mode=4 ready=1`, `snapshot alpha 1` before presentation; 0 fence gate,
+    0 `CRASH backboardd`), so the card picture is in place before the
+    animation starts. Setting `ReduceTransparencyEnabled` through
+    CFPreferences for an A/B (temporary marker knob, reverted and cleared
+    afterwards) did not change the drag stalls: the cost is the full-screen
+    layer composite, not the blur materials, and the remaining lever is
+    fewer CA passes/layers per transition, not more `eagl` flush tuning.

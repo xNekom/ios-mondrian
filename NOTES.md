@@ -624,10 +624,17 @@ walk's 500 ms timer is too late for a quick swipe: the page/snapshot view's
 queue, `bridge_app_image_for()` loads/checks the app PNG by mtime on demand,
 and pre-presentation mode 4 runs only while `activeGestureTransaction` is
 non-nil (the switcher window is alpha 1 behind running apps, so launching
-from home must not reveal it over the opening app). The opening zoom is
-still ~65 ms/frame at top P clocks, which is the GPU-bound full-screen
-layer composite; 0666 fixes the IOPMrootDomain idle sentinel but with
-`keepawake=0 autolock=30` the phone still did not lock in a short test.
+from home must not reveal it over the opening app). At 43 C level 0 the
+launch zoom runs 56-106 frames/s for its first second, then about a second
+at 15 frames/s (65-67 ms gaps) while the app creates its surfaces; the
+interactive minimize drag runs 6-18 frames/s (75-292 ms gaps, copy max
+125-135 ms) and the released animation 100-137 frames/s, reproduced over
+three warm cycles. At 77 C level 1 capped the minimizing run stayed at
+65-70 ms gaps throughout, so thermal headroom still matters. Reduce
+Transparency did not move these stalls (knob reverted). The remaining lever
+is fewer full-screen CA layers/passes per transition. 0666 fixes the
+IOPMrootDomain idle sentinel but with `keepawake=0 autolock=30` the phone
+still did not lock in a short test.
 
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open
