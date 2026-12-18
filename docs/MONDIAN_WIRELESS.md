@@ -1809,8 +1809,16 @@ of the final image halted the bundle right after `connect_done` with `bug at
 shim/src/lx_rt.c:118` (`lx_mutex_lock` on an already-held mutex, `module
 halted`) and left en0 at 169.254.x; the next cold boot joined cleanly
 (`192.168.1.215`, HTTPS 200) and the ring settled at 0.5 KB/s without the
-diagnostic lines. This intermittent halt is the existing worker-wedge class
-and is not fixed by a Wi-Fi toggle; reboot recovers it. The hook's dynamic-store publication is now static per process with
+diagnostic lines. The halt is fixed by `tools/wifi/fix-mutex-reentry.py`: the
+shim runs all Linux callbacks on one executor (`lx_pump`), so a nested wait
+or callback that re-locks a held mutex has no other thread to block on;
+`lx_mutex_lock` used `BUG_ON(!mutex_trylock)`, which killed the module right
+after `connect_done`. `struct mutex` now counts re-entry in `depth`,
+`lx_mutex_lock` increments when the mutex is already held and unlock releases
+only at depth zero. On the boot with the fix the ring showed `lx: mutex
+re-entered ... depth 2` immediately after `wifi connect_done result=0` and
+continued through Apple80211 association to HTTPS `status 200 bytes 577`
+(thermal 36.5 C level 0), where the old build halted. The hook's dynamic-store publication is now static per process with
 `PrimaryRank Last` and no static default route: with Wi-Fi up
 `State:/Network/Global/IPv4` names the en0 service, `tcp 1.1.1.1:80 err 0
 local 192.168.1.211`, DNS is `rc 0 udp 0`, and an HTTPS fetch triggered by
@@ -1821,8 +1829,8 @@ Wi-Fi switched off, configd removes the en0 route and installs `0.0.0.0 gw
 through the USB gadget once the host has the NAT rules from
 `tools/ios-usbnet.sh` (without them the request times out). Still open:
 malformed RX MSDUs (`msdu_done` attention/`invalid msdu len` about 32 a
-second while idle) although DHCP/ARP/TCP/TLS flow, the firmware crash cause,
-the occasional worker wedge and sleep/wake retention.
+second while idle) although DHCP/ARP/TCP/TLS flow, the firmware crash cause
+and sleep/wake retention.
 
 ## What is next
 

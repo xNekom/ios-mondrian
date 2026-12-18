@@ -174,9 +174,12 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   below. One boot of the final image (2026-12-18) halted the bundle just
   after `connect_done` with `bug at shim/src/lx_rt.c:118` (`lx_mutex_lock`
   on a mutex already held) and `module halted`, leaving en0 at 169.254.x;
-  the next cold boot joined cleanly (`192.168.1.215`, HTTPS 200). Watch for
-  this intermittent worker halt; a reboot recovers it, not a Wi-Fi toggle.
-  The clean final cmdline without diagnostic lines settles at 0.5 KB/s of
+  the next cold boot joined cleanly (`192.168.1.215`, HTTPS 200).
+  `tools/wifi/fix-mutex-reentry.py` makes the single-executor shim mutex
+  recursive (`struct mutex.depth`): the next boot logged `lx: mutex
+  re-entered ... depth 2` right after `wifi connect_done result=0` and went
+  on to HTTPS 200 instead of halting. The clean final cmdline without
+  diagnostic lines settles at 0.5 KB/s of
   ring writes; its early-boot `vmd`/`bluetoothd`/`mediaserverd` spin (56.4 C)
   is cleared by the hook's one-shot reaper, and `0661` maps each core to its
   EPSS domain correctly so the X2 decays to row 1/20 (921 MHz) instead of
