@@ -10,7 +10,7 @@ src=$root/tools/mondrian-venusd.c
 proto=$root/research/donors/video
 sdk=${IOS_SDK:-/root/sdks/iPhoneOS16.5.sdk}
 ld=${LD64_LLD:-/usr/lib/llvm-18/bin/ld64.lld}
-sock=${VENUSD_SOCK:-/var/run/venusd.sock}
+sock=${VENUSD_SOCK:-/private/var/tmp/venusd.sock}
 
 [ -f "$src" ] || { echo "error: $src not found" >&2; exit 1; }
 [ -d "$sdk" ] || { echo "error: iOS SDK not found at $sdk" >&2; exit 1; }

@@ -30,7 +30,7 @@
 #include "mondrian_video.h"
 
 #ifndef VENUSD_SOCK
-#define VENUSD_SOCK "/var/run/venusd.sock"
+#define VENUSD_SOCK "/private/var/tmp/venusd.sock"
 #endif
 
 #define MAX_INPUT_META 4096

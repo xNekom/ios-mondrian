@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build the ws-vtvenus VideoToolbox decoder plug-in (donor: ios-redfin MIT)
-# against the iOS 16.5 SDK. The socket and enable-marker paths are overridden
-# so the test daemon and the plugin can use /private/var/vm.
+# against the iOS 16.5 SDK. The socket and log live in /private/var/tmp,
+# which mediaserverd and the uid-501 daemon can both write; the enable marker
+# stays in /private/var/vm (readable by both).
 #
 #   tools/build-mondrian-vtvenus.sh out/vtvenus.dylib
 set -euo pipefail
@@ -11,9 +12,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 donor=$root/research/donors/video
 sdk=${IOS_SDK:-/root/sdks/iPhoneOS16.5.sdk}
 ld=${LD64_LLD:-/usr/lib/llvm-18/bin/ld64.lld}
-sock=${VENUSD_SOCK:-/private/var/vm/venusd.sock}
+sock=${VENUSD_SOCK:-/private/var/tmp/venusd.sock}
 on=${VENUS_ON_FILE:-/private/var/vm/venus.on}
-log=${VT_LOG:-/var/local/vtvenus.log}
+log=${VT_LOG:-/private/var/tmp/vtvenus.log}
 
 [ -f "$donor/vtvenus.c" ] || { echo "error: $donor/vtvenus.c not found" >&2; exit 1; }
 [ -d "$sdk" ] || { echo "error: iOS SDK not found at $sdk" >&2; exit 1; }
