@@ -9642,6 +9642,7 @@ mondrian_wake_main(void *unused)
  * it back with 0x29. Only transitions are sent.
  */
 static volatile int mondrian_panel_is_on = 1;
+static volatile int mondrian_wake_resync = 1;
 
 static void
 mondrian_panel_sync(void *unused)
@@ -9650,6 +9651,7 @@ mondrian_panel_sync(void *unused)
 	Class bc_cls = objc_getClass("SBBacklightController");
 	id bc;
 	BOOL on = YES;
+	int prev = mondrian_panel_is_on;
 
 	(void)unused;
 	if (bc_cls == Nil ||
@@ -9666,6 +9668,9 @@ mondrian_panel_sync(void *unused)
 		    sel_registerName("screenIsOn"));
 	}
 	mondrian_panel_is_on = (int)on;
+	if ((int)on != prev) {
+		mondrian_wake_resync = 1;
+	}
 	if ((int)on != last) {
 		last = (int)on;
 		mondrian_panel_light_user((int)on);
@@ -9674,10 +9679,12 @@ mondrian_panel_sync(void *unused)
 
 /*
  * The input counter is only needed while the screen is off, where HID events
- * do not reach SpringBoard's UI. With the screen on, poll it at the panel
- * sync cadence (5 Hz instead of 20 Hz) so the IOKit call and its kernel log
- * line do not run 20 times a second during normal use; the sleep drops back
- * to 50 ms as soon as the backlight goes off so a tap wakes promptly.
+ * do not reach SpringBoard's UI. With the screen on it is not polled at all
+ * (the earlier 20 Hz poll was 5 Hz after 2026-12-18, but every call still
+ * made an IOKit trap and a kernel log line); the backlight sync every 200 ms
+ * notices the screen going off, and the poll drops to 50 ms then. A resync
+ * flag takes a fresh baseline on the first poll after the off transition so
+ * the lock press itself does not look like a wake.
  */
 static void *
 mondrian_wake_poll(void *unused)
@@ -9687,26 +9694,42 @@ mondrian_wake_poll(void *unused)
 
 	(void)unused;
 	for (;;) {
-		uint64_t out = 0;
-		uint32_t count = 1;
 		int on = mondrian_panel_is_on;
 
-		if (mondrian_bl_connect() &&
-		    IOConnectCallScalarMethod(mondrian_bl_conn, 101, NULL, 0,
-		    &out, &count) == KERN_SUCCESS && count == 1) {
-			if (last == 0) {
-				last = out;
-			} else if (out != last) {
-				last = out;
-				dispatch_async_f(dispatch_get_main_queue(), NULL,
-				    mondrian_wake_main);
+		if (!on) {
+			uint64_t out = 0;
+			uint32_t count = 1;
+
+			if (mondrian_bl_connect() &&
+			    IOConnectCallScalarMethod(mondrian_bl_conn, 101,
+			    NULL, 0, &out, &count) == KERN_SUCCESS &&
+			    count == 1) {
+				if (mondrian_wake_resync) {
+					mondrian_wake_resync = 0;
+					last = out;
+				} else if (last == 0) {
+					last = out;
+				} else if (out != last) {
+					last = out;
+					dispatch_async_f(
+					    dispatch_get_main_queue(), NULL,
+					    mondrian_wake_main);
+				}
 			}
-		}
-		if (on || ++tick % 4 == 0) {
+			if (++tick % 4 == 0) {
+				dispatch_async_f(dispatch_get_main_queue(),
+				    NULL, mondrian_panel_sync);
+			}
+			usleep(50000);
+		} else {
+			if (mondrian_wake_resync) {
+				mondrian_wake_resync = 0;
+				last = 0;
+			}
 			dispatch_async_f(dispatch_get_main_queue(), NULL,
 			    mondrian_panel_sync);
+			usleep(200000);
 		}
-		usleep(on ? 200000 : 50000);
 	}
 	return NULL;
 }
