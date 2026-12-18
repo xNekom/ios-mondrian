@@ -1626,39 +1626,32 @@ Four board facts cost a boot each and are the shape of the integration:
   entries (rescanning until it appears), and a 30 s msg3 timeout
   restarts the join. Measured 2026-12-15: three consecutive boots
   linked on the first attempt.
-- **Known issue: `msdu_done` attention drops.** ath11k warns and drops
-  MSDUs whose RX attention lacks the msdu_done bit (~1290 in two
-  minutes, `dp_rx.c`), while ordinary traffic still flows. The
-  attention-field offset for this hardware revision is suspect; an ICMP
-  echo to the gateway was sent but its reply never observed, possibly
-  lost here. Raw-descriptor logging (2026-12-18, three instrumented
-  boots) shows the descriptor fields are readable: the dropped frames
-  have `attention.info2=0`, `msdu_start.info1=0x054a0003`/`0x05280003`
-  (msdu_done clear, len 3), while the `invalid msdu len 2904` frames have
-  `attention.info2=0xffffffff`, `msdu_start.info1=0xc3bc4b58` (len
-  0xb58=2904, `frag=0 cont=0`). The `invalid buf_id` records are
-  complete REO routing entries (`info0=0x00000200`, `info1=0x2`,
-  `rx_msdu_info.info0=0x06020343`: first+last MSDU, length 124) whose
-  IOVA is a sequential main-refill buffer, but `bufs_idr` held only
-  3858 of 4095 entries (`cap=4096`, `min=1`, `max=4095`) and the id was
-  absent: the REO ring delivered descriptors for buffers already removed
-  from the IDR. The refill ring is 4096 entries (`rs=8192 es=2`,
-  `bufs_max=4096`), the REO ring 2048 entries (`rs=32768 es=16`); the
-  next check is whether the refill replenish drops slots when the ring
-  is full (`ath11k_dp_rxbufs_replenish` requests only the reaped count)
-  and whether the REO ring carries stale/duplicate entries. A deficit-tracking
-  replenish experiment (`refill_deficit`: ask for the shortfall on later
-  calls, still bounded by `num_free`) left `invalid buf_id` at ~16k in 200 s
-  and changed `invalid msdu len` to variable 7504/7510 values without arena
-  exhaustion, so replenish holes are not the whole cause; the retired-id
-  REO entries point to stale/duplicate ring entries or a REO pointer
-  mismatch. (A first naive top-up of every free slot instead exhausted the
-  8192-block DMA block table; don't refill the whole ring per call.)
+- **Solved: `msdu_done`, invalid MSDU length and invalid `buf_id` were MSI
+  writes over the REO head pointer.** `0615` pointed the endpoint's MSI at
+  `BUNDLE_IOVA`, the arena's first page, and the first DMA allocation there
+  is `hal->rdp`: `rdp[0]` is the REO2SW1 head pointer that
+  `ath11k_hal_srng_access_begin()` reads. Every Wi-Fi interrupt overwrote it
+  with the MSI vector number (measured 2026-12-18 with prints in `hal.c`:
+  raw values 5, 14, 15, 21 while the ring held more than 20 fresh
+  descriptors, with a real HP of 2240 seen once between MSI writes). The
+  driver then read an HP behind `tp`, assumed the ring had wrapped, swept it
+  through stale descriptors (`bufs_idr` misses, zero `attention.info2`,
+  missing `msdu_done`, bogus lengths) and replenished buffers for entries it
+  never delivered. `0662` reserves the last page of the arena for the MSI
+  target (the allocator stops one page short) so the ignored writes land on
+  scratch memory. After a clean rebuild and boot the first 25 s of HTTPS
+  traffic logged zero `invalid buf_id`, zero `invalid msdu len` and zero
+  `msdu_done` warnings, with `wifi connect_done result=0`, `en0
+  192.168.1.236` and HTTPS 200. (Earlier attempts to fix this by tracking
+  refill deficits were treating a symptom; a whole-ring top-up also
+  exhausted the 8192-block DMA block table, so don't refill the whole ring
+  per call.)
 
 The module's own model is the mirror image of the sheng reference
-(`UniXNU-sheng/package/WifiProbe.cpp`): MSI points at the arena's first page
-and `nw_wifi_irq_mode(0)` makes the shim raise every registered line once a
-millisecond, so no GIC attach is needed to reach the firmware. The host-side
+(`UniXNU-sheng/package/WifiProbe.cpp`): the MSI target is a reserved scratch
+page at the top of the arena and `nw_wifi_irq_mode(0)` makes the shim raise
+every registered line once a millisecond, so no GIC attach is needed to reach
+the firmware. The host-side
 instrumentation used on the way (`ath11k: step ...`, `mhi: ...`, `qrtr: ...`,
 `qmi: event ...`) is a local edit of the donor tree, not part of this
 repository.
