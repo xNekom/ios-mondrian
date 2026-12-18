@@ -17120,18 +17120,20 @@ install_screen_size_hooks(void)
 /*
  * The system-sound bridge. Patching AudioServicesPlaySystemSound's entry was
  * tried first and the shared-cache page refuses to become writable
- * (mach_vm_protect answers 2, KERN_PROTECTION_FAILURE), so the call is
- * interposed by a dylib loaded here only: a tuple in this image would have to
- * bind AudioToolbox in every daemon the hook enters, and containermanagerd does
- * not load it. The loaded dylib writes /private/var/vm/mondrian-sound-req, and
- * `mondrian-audio-aggregate hold` plays the click the file names.
+ * (mach_vm_protect answers 2, KERN_PROTECTION_FAILURE). The __interpose tuple
+ * must sit in this image: dyld processes it when the image is loaded, so a
+ * dylib dlopen'd later did not rebind call sites already bound at launch.
+ * The replacement writes a request to /private/var/tmp (uid 501 cannot write
+ * /private/var/vm); SpringBoard's watcher spawns the one-shot aggregate player
+ * only when the request changes, so idle cost is a 10 Hz stat-free poll and no
+ * held audio client. The player and click live in /private/var/vm, where the
+ * rest of the runtime userland is deployed.
  */
-/*
- * The system-sound interposer must sit in this image: dyld processes an
- * __interpose tuple when the image is loaded, so a dylib dlopen'd later did
- * not rebind AudioServicesPlaySystemSound call sites already bound at launch.
- * The marker gates only the request side; without it the original symbol runs.
- */
+#define MONDRIAN_SND_PLAYER "/private/var/vm/mondrian-sound-player"
+#define MONDRIAN_SND_WAV "/private/var/vm/mondrian-click.wav"
+#define MONDRIAN_SND_REQ "/private/var/tmp/mondrian-sound-req"
+#define MONDRIAN_SND_DEBUG "/private/var/vm/mondrian-sound-debug"
+
 extern void AudioServicesPlaySystemSound(uint32_t id);
 extern void AudioServicesPlaySystemSoundWithCompletion(uint32_t id,
     void (^completion)(void));
@@ -17141,21 +17143,37 @@ struct mondrian_snd_tuple {
 	const void *replacee;
 };
 
+static uint64_t mondrian_snd_last_ns;
+
 static void
 mondrian_snd_request(uint32_t id)
 {
-	if (mondrian_file_on("/private/var/vm/mondrian-sound-hook.on")) {
-		int fd = open("/private/var/tmp/mondrian-sound-req",
-		    O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		int ok = fd >= 0;
+	struct timespec ts;
+	uint64_t now;
+	int fd, ok;
 
-		if (ok) {
-			static const char req[] =
-			    "/private/var/vm/mondrian-click.wav\n";
+	if (access(MONDRIAN_SND_PLAYER, F_OK) != 0) {
+		return;
+	}
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+	if (now - mondrian_snd_last_ns < 150000000ull) {
+		return;
+	}
+	mondrian_snd_last_ns = now;
+	fd = open(MONDRIAN_SND_REQ, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	ok = fd >= 0;
+	if (ok) {
+		char req[32];
+		int n = snprintf(req, sizeof(req), "%u %llu\n", (unsigned)id,
+		    (unsigned long long)now);
 
-			(void)write(fd, req, sizeof(req) - 1);
-			close(fd);
+		if (n > 0) {
+			(void)write(fd, req, (size_t)n);
 		}
+		close(fd);
+	}
+	if (access(MONDRIAN_SND_DEBUG, F_OK) == 0) {
 		mondrian_probe_fmt("MONDRIAN SND: id %u -> click %s (%d)\n",
 		    (unsigned)id, ok ? "ok" : "FAILED", ok ? 0 : errno);
 	}
@@ -17193,9 +17211,101 @@ static const struct mondrian_snd_tuple mondrian_snd_complete_interpose_tuple = {
 	(const void *)AudioServicesPlaySystemSoundWithCompletion,
 };
 
+static void *
+mondrian_snd_watch_thread(void *unused)
+{
+	char last[160] = "";
+	struct timespec nap = { 0, 100 * 1000 * 1000 };
+	FILE *f;
+	extern char **environ;
+
+	(void)unused;
+	f = fopen(MONDRIAN_SND_REQ, "r");
+	if (f != NULL) {
+		if (fgets(last, sizeof(last), f) != NULL) {
+			last[strcspn(last, "\r\n")] = '\0';
+		}
+		fclose(f);
+	}
+	for (;;) {
+		char line[160] = "";
+		int match;
+
+		f = fopen(MONDRIAN_SND_REQ, "r");
+		if (f != NULL) {
+			if (fgets(line, sizeof(line), f) != NULL) {
+				line[strcspn(line, "\r\n")] = '\0';
+			}
+			fclose(f);
+		}
+		match = line[0] != '\0' && strcmp(line, last) != 0;
+		if (match && access(MONDRIAN_SND_PLAYER, F_OK) == 0) {
+			posix_spawn_file_actions_t actions;
+			char *argv[] = { (char *)MONDRIAN_SND_PLAYER, "play",
+			    (char *)MONDRIAN_SND_WAV, NULL };
+			pid_t pid = 0;
+			int debug = access(MONDRIAN_SND_DEBUG, F_OK) == 0;
+			int out, rc;
+
+			strlcpy(last, line, sizeof(last));
+			(void)chmod(MONDRIAN_SND_PLAYER, 0755);
+			(void)posix_spawn_file_actions_init(&actions);
+			out = open(debug ? "/dev/console" : "/dev/null",
+			    O_WRONLY);
+			if (out >= 0) {
+				(void)posix_spawn_file_actions_adddup2(&actions,
+				    out, STDOUT_FILENO);
+				(void)posix_spawn_file_actions_adddup2(&actions,
+				    out, STDERR_FILENO);
+			}
+			errno = 0;
+			rc = posix_spawn(&pid, MONDRIAN_SND_PLAYER, &actions,
+			    NULL, argv, environ);
+			(void)posix_spawn_file_actions_destroy(&actions);
+			if (out >= 0) {
+				close(out);
+			}
+			if (rc == 0) {
+				int status = 0;
+
+				(void)waitpid(pid, &status, 0);
+				if (debug) {
+					mondrian_probe_fmt(
+					    "MONDRIAN SND: played pid %d status 0x%x\n",
+					    (int)pid, status);
+				}
+			} else if (debug) {
+				mondrian_probe_fmt(
+				    "MONDRIAN SND: spawn rc %d errno %d\n",
+				    rc, errno);
+			}
+		}
+		nanosleep(&nap, NULL);
+	}
+	return NULL;
+}
+
 static void
 mondrian_sound_bridge_install(void)
 {
+	static int started;
+
+	if (started || getprogname() == NULL ||
+	    strcmp(getprogname(), "SpringBoard") != 0 ||
+	    access(MONDRIAN_SND_PLAYER, F_OK) != 0) {
+		return;
+	}
+	started = 1;
+	{
+		pthread_t thread;
+
+		if (pthread_create(&thread, NULL, mondrian_snd_watch_thread,
+		    NULL) == 0) {
+			(void)pthread_detach(thread);
+		} else {
+			started = 0;
+		}
+	}
 }
 
 /*

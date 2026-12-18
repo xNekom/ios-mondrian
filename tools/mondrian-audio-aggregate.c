@@ -245,7 +245,15 @@ typedef OSStatus (*start_fn)(AudioObjectID, void *);
 typedef OSStatus (*stop_fn)(AudioObjectID, void *);
 typedef OSStatus (*rm_fn)(AudioObjectID, void *);
 
-static float phase;
+static long
+ms_since(const struct timespec *t0)
+{
+	struct timespec t1;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t1);
+	return (long)((t1.tv_sec - t0->tv_sec) * 1000 +
+	    (t1.tv_nsec - t0->tv_nsec) / 1000000);
+}
 
 static OSStatus
 ioproc(AudioObjectID dev, const void *now, const void *in, const void *in_time,
@@ -338,6 +346,9 @@ main(int argc, char **argv)
 	 */
 	const char *play_path = argc > 2 && strcmp(argv[1], "play") == 0 ?
 	    argv[2] : NULL;
+	struct timespec play_t0;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &play_t0);
 
 	/*
 	 * The UI hook spawns the aggregate path with "hold" 25 s into SpringBoard,
@@ -519,18 +530,28 @@ main(int argc, char **argv)
 		fflush(stdout);
 		if (e == 0 && proc != NULL) {
 			e = start(agg, proc);
-			printf("MONDRIAN AGG: start -> %d\n", (int)e);
+			printf("MONDRIAN AGG: start -> %d (+%ld ms)\n",
+			    (int)e, ms_since(&play_t0));
 			fflush(stdout);
 		}
 		if (e == 0) {
+			int first = 0;
+
 			while (wav_on && wav_pos < wav_frames) {
 				struct timespec ts = { 0, 20 * 1000 * 1000 };
 
+				if (!first && wav_pos > 0) {
+					first = 1;
+					printf("MONDRIAN AGG: first frames (+%ld ms)\n",
+					    ms_since(&play_t0));
+					fflush(stdout);
+				}
 				nanosleep(&ts, NULL);
 			}
 			wav_on = 0;
-			printf("MONDRIAN AGG: played %u frames, peak %u\n",
-			    (unsigned)wav_pos, (unsigned)wav_peak);
+			printf("MONDRIAN AGG: played %u frames, peak %u (+%ld ms)\n",
+			    (unsigned)wav_pos, (unsigned)wav_peak,
+			    ms_since(&play_t0));
 			fflush(stdout);
 			if (stop != NULL) {
 				printf("MONDRIAN AGG: stop -> %d\n",

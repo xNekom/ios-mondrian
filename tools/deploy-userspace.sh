@@ -16,6 +16,9 @@
 #                            silently falls back to Mesa GLES
 #   mondrian-ui-hook.dylib   the UI hook (the kernel's own copy needs a writable
 #                            /private/var/vm, which this unit has never had)
+#   mondrian-sound-player    the one-shot aggregate player spawned on
+#                            AudioServicesPlaySystemSound requests
+#   mondrian-click.wav       the system-sound click it renders
 #   mondrian-wallpaper.png   the stock still (only for opt-in diagnostics)
 #   mondrian-wallpaper-blur.png  its blur (only for opt-in diagnostics)
 #
@@ -36,6 +39,8 @@ cd "$here/.."
 M2V_DYLIB=${M2V_DYLIB:-out/m2v/out/libmondrianmetal.dylib}
 TURNIP=${TURNIP:-out/mesa-turnip/stage/libvulkan_freedreno.dylib}
 HOOK=${HOOK:-out/mondrian-ui-hook.dylib}
+SND_PLAYER=${SND_PLAYER:-out/mondrian-audio-aggregate}
+CLICK=${CLICK:-out/mondrian-click.wav}
 WALL=${WALL:-out/wallpaper.png}
 BLUR=${BLUR:-/root/wallpaper/mondrian-wallpaper-blur.png}
 # The Metal plug-in CoreAnimation loads for its device. It is not the dylib:
@@ -71,6 +76,8 @@ PY
 push /private/var/vm/libmondrianmetal.dylib "$M2V_DYLIB" "mondrian-metal: loaded"
 push /private/var/vm/libvulkan_freedreno.dylib "$TURNIP" "Turnip"
 push /private/var/vm/mondrian-ui-hook.dylib "$HOOK" "MONDRIAN"
+push /private/var/vm/mondrian-sound-player "$SND_PLAYER" "MONDRIAN"
+push /private/var/vm/mondrian-click.wav "$CLICK" "RIFF"
 push /private/var/vm/mondrian-wallpaper.png "$WALL" "IHDR"
 push /private/var/vm/mondrian-wallpaper-blur.png "$BLUR" "IHDR"
 
