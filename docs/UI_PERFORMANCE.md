@@ -4337,3 +4337,33 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     snapshot twice with 0 `fence gate` and 0 `CRASH backboardd`; the first
     open's launch windows read 66-119 fps with copy avg 2.2-5.3 ms, and the
     warm opens 50-120 fps with gaps still reaching 0.5-1.9 s on one window.
+
+    **The snapshot shape and the switcher's card path (measured 2026-12-18).**
+    The remaining "white flash plus bands" at the end of the launch zoom has
+    one known piece still open: a fresh Preferences process paints Settings
+    flat white on this GLES port while UIKit's `drawViewHierarchy` snapshot
+    draws the grouped grey cards, so the zoom crossfades one look into the
+    other (`mondrian-layercsurf-off` and `mondrian-backdrop-off` in a fresh
+    process both still painted flat white, measured 2026-12-18). The other
+    pieces are fixed here. `window.contentScaleFactor`
+    answers 1 on this port, so the app PNG was 480x1067 stretched over the
+    card; the bridge now draws it at 2.25x (1080x2400, opaque context), copies
+    the first clean row into the unwritten top ~12 pt (rows 0-11 had
+    white/black streaks; see `bridge_paint_top_from_bitmap`) and prefers the
+    root view background (243) over the window's dimmer grey (198). The
+    hierarchy draw takes 56-70 ms on the app's main thread; the PNG encode
+    (72-120 ms) now runs on a background serial queue writing a temp file and
+    renaming it (`APPSNAP ... draw=... png=... async`). App snapshots are
+    prewarmed in the background (seven PNGs, 5-70 ms each in SpringBoard) and
+    their 9-12 MiB surfaces cached (four slots, 12 MiB cap); the same-size
+    card shortcut avoids a second CGImage, and SpringBoard's launch-zoom hook
+    takes the same cached picture through `mondrian_bridge_cgimage`
+    (`SWFIX total=770 us` on a cache hit). A trap in the earlier page timing:
+    the `SWLIVE page fix=12-14 ms` lines were inflated by the marker's
+    one-time 120-line BRTREE dump (~12 ms of logging); with the page tree
+    already dumped, or the marker off, the fix costs sub-millisecond. With the
+    probe marker off, slow carousel drags measure 113-118 gl-rate fps at 53 C
+    level 0 (home sweeps 81-112 fps); running `usb-ring.py fps` row sampling in
+    parallel with the synthetic swipe drops the same drag to 30-40 fps because
+    the row requests compete with the injected touch. The user's in-hand
+    check of opening and carousel remains the deciding test.

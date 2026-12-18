@@ -687,10 +687,31 @@ cover-sheet unlock gesture also emits an Inherit 300 s descriptor, and
 clamping it skipped the real Auto descriptor (daily boot never locked until
 the fix). On the daily boot after the fix, Auto clamps 300 -> 120 and the
 panel blanks with `LOCK: ui 1` at 120 s, 42.4 C level 0. Idle/wake hooks are
-gated off without `mondrianautolock=`, `mondriankeepawake=0` or debug markers. Closing to home is now
-fluid and glitch-free (user check); opening is still slow and glitchy (user:
-white/black flash plus bands), with mid-zoom captures showing ghosted status
-bars, a black band and a smeared Settings view. Magenta launch surfaces are
+gated off without `mondrianautolock=`, `mondriankeepawake=0` or debug markers. Closing to home is fluid and
+glitch-free (user check). Opening had a white/black flash and banded
+mid-zoom frames, and carousel drags felt slower than home swipes. A fresh Preferences process still paints Settings flat white on this GLES
+port while UIKit's snapshot draws the grouped grey cards (`drawViewHierarchy`
+at 2.25x), so the launch zoom still crossfades a grouped snapshot into the
+flat live app; neither `mondrian-layercsurf-off` nor `mondrian-backdrop-off`
+in a fresh process changed that (measured 2026-12-18), and markers in
+`/private/var/vm` persist across boots with `glblob=0`, so clear debug
+markers before judging the daily image. The bridge now renders the app
+snapshot at 2.25x (`window.contentScaleFactor` answers 1, so the old PNG was
+480x1067 stretched across the card), fills the top strip from the first
+clean row (the hierarchy draw left the top ~12 pt as white/black streaks),
+and prefers the root view background over the dimmer window background; the
+PNG encode/write moved to a background serial queue with a temp-name rename
+(main hierarchy draw 56-70 ms, encode 72-120 ms). App snapshots are prewarmed
+in the background (seven PNGs in 5-70 ms each) and their 9-12 MiB surfaces
+cached, the launch zoom reads the same CGImage through
+`mondrian_bridge_cgimage`, and the same-size card shortcut skips a second
+redraw; `SWFIX` measured 0.77 ms with the cache hit (the 12-14 ms `SWLIVE
+page fix` readings included the marker's one-time 120-line BRTREE dump, so
+read page timings with the marker off). Carousel drags measured 113-118
+gl-rate fps at 53 C level 0 against 81-112 for home swipes; running
+`usb-ring.py fps` row sampling in parallel with the synthetic swipe dropped
+the reading to 30-40 fps (the row requests compete with the injected drag).
+The user's in-hand check of opening and carousel is still pending. Magenta launch surfaces are
 in `PBUISnapshotReplicaView`/`SBWallpaperEffectView`: `UIImageView ->
 PBUISnapshotReplicaView -> PBUIWallpaperView -> PBUIFakeBlurView ->
 SBWallpaperEffectView -> ... -> SBAppSwitcherPageView` (the card wallpaper
