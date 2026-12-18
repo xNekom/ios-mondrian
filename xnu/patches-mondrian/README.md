@@ -82,6 +82,9 @@ engages its long-press gestures for our HID button service
 | `0638` | scrub the boot-logo dot pill (dark/grey/dark bands at panel y 2126..2142, x from 648 growing right) in the straight present copy when the pattern is in any rect column; `mondriandot=0` logs only |
 | `0639` | touch report thread keeps the published finger state when a wake finds no report waiting, instead of reading the cleared buffer as a lift and restarting the gesture next wake |
 | `0657` | clean the 16 KiB GMU HFI buffer with the manual `dc civac` helper before the doorbell, before the CM3 start and before each reply poll; the doorbell-led flush raced the GMU and left 3 of 12 boots without a GPU service (`hfi vote r 0`, `cp clock cntl readback 0x0`), and 12 of 12 boots published the service after it |
+| `0658` | map every permanent Wi-Fi premap window (PARF/PHY/DBI/ELBI/iATU/CFG/TLMM, the APPS SMMU window and the BAR) with `ml_io_map_unmappable(..., VM_WIMG_IO)` in `kernel_map`; the shared 8 MiB `io_submap` was exhausted and the USB repeater probe's `ml_io_map()` hung after `premap bar done` (measured 2026-12-18) |
+| `0659` | cap the ath11k bundle log at 32 lines a second with a suppressed count (83k warnings in one 4 MiB capture before, ~440 KiB/s of console writes while idle); `tools/wifi/fix-reo-hp.py` also limits the invalid `buf_id` (with ring/mac/tp/hp), `msdu_done` and invalid MSDU length warnings to the first eight and every 4096th |
+| `0660` | sleep the ath11k bundle worker 4 ms when idle instead of 1 ms (~850 wakes/s before) while the busy path still spins without sleeping, and print `bundle_status` every 2000 loops instead of 500 |
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is

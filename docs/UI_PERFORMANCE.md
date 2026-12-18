@@ -3845,3 +3845,29 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     shorter swipes. Idle on the same boot reads `fps 0`, `hz 60`, `kick
     0/0`, `gpuperf 2` and about 62 C level 0 after test activity; heat
     reduction remains open (`docs/MONDIAN_POWER.md`).
+
+    **Idle logging and hook overhead removed (measured 2026-12-18).** The
+    living ring was filling at 2.1-3.4 KB/s while the screen was still, and
+    `MONDRIAN DRM: map handle` alone was 782 of the last 3000 lines: every
+    buffer map opened and wrote `/dev/console` from backboardd. `drm_say()`
+    now returns unless `/private/var/vm/mondrian-drmlog` exists. The hook's
+    two-second watcher ran in all ~190 hooked processes and rescanned the
+    Objective-C class list every tick in eight daemons (`MONDRIAN KL: still
+    no keyboard layout class`), while `isInSetupMode -> NO` (157 lines),
+    `SBSetupManager sharedInstance` (97) and `ca begin ...` (85) logged on
+    every call/second per SpringBoard because CA counting defaulted on. The
+    watcher now starts only in SpringBoard, Spotlight, kbd and UIKit
+    processes, `mondrian_kbd_mask()` is cached, the class scan is skipped
+    until a keyboard class exists and stops after 30 ticks (the enter lines
+    went from eight processes to SpringBoard and Spotlight), the setup-answer
+    and sharedInstance hooks log once, and CA counting is opt-in
+    (`mondrianca=1` or `/private/var/vm/mondrian-ca` holding `1`). After
+    rebuilding `libOSMesa` with the gated map log (install id
+    `/private/var/vm/libOSMesa.8.dylib`) and pushing hook + library, the
+    ring settles at 1.1-1.2 KB/s with the diagnostic `mondrianfb_fps=1`
+    lines still on; idle reads 60-62 C level 0 with domain 1 at 768 MHz
+    (battery full on external power), so the remaining heat is not these log
+    paths. `0660` also sleeps the ath11k bundle worker 4 ms instead of 1 ms
+    when idle (bundle busy still spins) and prints its status every 2000
+    loops; the next boot links, completes DHCP, resolves DNS and fetches an
+    HTTPS URL with `status 200`.

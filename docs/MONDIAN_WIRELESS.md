@@ -1800,7 +1800,11 @@ ath11k bundle log to 32 lines a second (previously 83k warnings in one 4 MiB
 capture and ~2.2 MB/5 s of ring writes while idle; now ~2.4 KB/s), and
 `tools/wifi/fix-reo-hp.py` limits the `invalid buf_id` (with ring/mac/tp/hp),
 `msdu_done` and `invalid msdu len` warnings to the first eight and every
-4096th. The hook's dynamic-store publication is now static per process with
+4096th. `0660` then sleeps the bundle worker 4 ms instead of 1 ms while idle
+(the loop still spins while frames move) and prints `bundle_status` every
+2000 loops; the boot after it auto-joined, received `192.168.1.214` over
+DHCP, answered TCP/DNS and fetched HTTPS `status 200`, with the ring down to
+about 1.1 KB/s including the diagnostic `mondrianfb_fps=1` lines. The hook's dynamic-store publication is now static per process with
 `PrimaryRank Last` and no static default route: with Wi-Fi up
 `State:/Network/Global/IPv4` names the en0 service, `tcp 1.1.1.1:80 err 0
 local 192.168.1.211`, DNS is `rc 0 udp 0`, and an HTTPS fetch triggered by

@@ -158,11 +158,24 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   finger-up/finger-down boundary between synthetic swipes. Remaining:
   Control Center/home blur scenes run a median 75-77 fps (Settings 120),
   the renderer still takes 22 submits a frame (2.5 ms inside them, 3.7 ms
-  GL calls), and the intermittent boot GPU wedge (2 of 12
-  boots with the patched lib and `gpusyncwrites=1`; `gpusyncwrites=0` 0 of
-  4 within chance: CP stops at the boot home-screen frame, fence gate waits
-  ~240 submits then refuses everything with -5, panel left on a stale home
-  frame). The held mapped BOs of a submit were named (pipe-control,
+  GL calls). The 2026-12-18 idle pass also removed the largest log writers:
+  the Mesa `MONDRIAN DRM: map handle` line now needs
+  `/private/var/vm/mondrian-drmlog`, hook CA counting is opt-in
+  (`mondrianca=1` or `/private/var/vm/mondrian-ca` holding `1`), the
+  per-call setup answers log once, and the two-second hook watcher starts
+  only in SpringBoard, Spotlight, kbd and UIKit processes with the keyboard
+  class scan gated; the ring rate fell from 2.1-3.4 KB/s to 1.1-1.2 KB/s with
+  `mondrianfb_fps=1` still on, and idle stays 60-62 C level 0 with domain 1
+  at 768 MHz on external power. `0660` sleeps the ath11k bundle worker 4 ms
+  instead of 1 ms when idle (its traffic path still spins) and prints
+  `bundle_status` every 2000 loops; the next boot auto-joined, got DHCP
+  `192.168.1.214`, `tcp ... err 0`, DNS rc 0 and an HTTPS `status 200`. The
+  Wi-Fi premap + log cap and the HTTPS / USB fallback checks are in item 2
+  below. The intermittent boot GPU wedge
+  (2 of 12 boots with the patched lib and `gpusyncwrites=1`; `gpusyncwrites=0`
+  0 of 4 within chance: CP stops at the boot home-screen frame, fence gate
+  waits ~240 submits then refuses everything with -5, panel left on a stale
+  home frame). The held mapped BOs of a submit were named (pipe-control,
   bindless and shader BOs, untouched heap blocks), all legitimately
   GPU-written or marked on write, so no unmarked BO was identified and the
   cause stays open; a boot that looks glitched after `ring up` should be
