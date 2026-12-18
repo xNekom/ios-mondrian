@@ -178,9 +178,10 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
   this intermittent worker halt; a reboot recovers it, not a Wi-Fi toggle.
   The clean final cmdline without diagnostic lines settles at 0.5 KB/s of
   ring writes; its early-boot `vmd`/`bluetoothd`/`mediaserverd` spin (56.4 C)
-  is cleared by the hook's one-shot reaper, after which the same boot idles at
-  **37.3 C level 0** with HTTPS 200 (`docs/UI_PERFORMANCE.md`, item 2). The
-  intermittent boot GPU wedge
+  is cleared by the hook's one-shot reaper, and `0661` maps each core to its
+  EPSS domain correctly so the X2 decays to row 1/20 (921 MHz) instead of
+  sitting at the thermal row 12/20; the same boot idles at **36.5 C level 0**
+  with HTTPS 200 (`docs/UI_PERFORMANCE.md` item 2). The intermittent boot GPU wedge
   (2 of 12 boots with the patched lib and `gpusyncwrites=1`; `gpusyncwrites=0`
   0 of 4 within chance: CP stops at the boot home-screen frame, fence gate
   waits ~240 submits then refuses everything with -5, panel left on a stale

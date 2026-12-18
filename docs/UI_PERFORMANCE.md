@@ -2892,6 +2892,20 @@ is also not spawned by default now; it needs
 `/private/var/vm/mondrian-audio-hold` and sleeps in `pause()` otherwise
 (`docs/MONDIAN_AUDIO.md`).
 
+**The EPSS governor followed the P/E label, not the three clusters (measured
+2026-12-18, kernel `0661`).** `0347` makes the board AMP with `HAS_CLUSTER`
+off, so `ml_parse_cpu_topology` gives every P core (the three A710s and the
+X2) `cluster_id` 1 and every A510 `cluster_id` 0. The governor compared that
+field with the EPSS domain index: domain 0 (A510) followed the P cores, domain
+1 (A710) followed the E cores, and domain 2 (X2) matched no core at all, so it
+stayed at the thermal-capped row 12/20 (2246 MHz) while the phone was at
+36-37 C. `0661` maps each core to its domain from the ADT `reg` core number
+(Aff1 << 8: 0-3 A510, 4-6 A710, 7 X2). On the next boot the ring showed domain
+2 decaying to row 0/1 (787-921 MHz), domain 1 at rows 1-3 (768-998 MHz) and
+domain 0 following the background daemons at rows 7-12 (1132-1670 MHz);
+`thermal` read **36.5 C level 0** with `d0 9/14 1324 MHz d1 1/17 768 MHz
+d2 1/20 921 MHz`, and HTTPS still answered `status 200 bytes 577`.
+
 ### 3. The frame path is marginal
 
 Even with a quiet system, the median frame is 11.0 ms and a scroll's extra
