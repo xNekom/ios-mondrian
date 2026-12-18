@@ -308,8 +308,30 @@ streams them from a reader thread while draining frames. Measured on the
 (HEVC only; H.264 is refused so VideoToolbox keeps the software decoder;
 CREDIT is answered `-ENOTSUP`, the payload copy path) over this device, and
 `tools/build-mondrian-vtvenus.sh` compiles the donor `vtvenus` plug-in into
-`ExampleIPB.videodecoder`. `mediaserverd` loads the plug-in (`MONDRIAN AMFI:
-ExampleIPB.videodecoder`), but `avplay` on a 720p HEVC MP4 still fails with
-`AVFoundationErrorDomain -11819` before the daemon sees a connection, so the
-last step (plugin instance creation / marker and socket visibility inside the
-sandbox) is open.
+`ExampleIPB.videodecoder`.
+
+## Display properties and the venusd socket (measured 2026-12-18)
+
+`0673` publishes `DisplayPipePlaneBaseAlignment` and
+`DisplayPipeStrideRequirements` as dictionaries (`PlaneBaseAlignmentLinear`
+64; `StrideLinearHorizontal` 64, `StrideLinearVertical` 1) and writes a
+plane's bytes per row at `+0x10` of the IOSurface lock result as well as
+`+0x08` (ported from ios-redfin `0925`/`0927`). On the 0673 kernel
+`avplay` opens a 720p HEVC MP4, loads `ExampleIPB.videodecoder` and decodes
+all 60 frames with the software fallback (`item` advances and 60 frames in
+3 s, no `-11819` and no `mediaserverd` crash).
+
+Running `venusd` through SpringBoard's run watcher (uid 501) showed that
+`/private/var/vm` is root-owned: binding a socket there fails `Permission
+denied`, and a log file precreated there by `wfile` (mode 0755) is not
+writable by mediaserverd. Both defaults now live in `/private/var/tmp`
+(`venusd.sock`, `vtvenus.log`), while the enable marker stays in
+`/private/var/vm/venus.on`. On a diagnostic boot with `mondrianvideo=1`
+(without `mondrianvenus=1`) and the 2 MB `vpu20_4v.mbn`, `mondrian-venusd`
+listens on `/private/var/tmp/venusd.sock`, `avplay` connects (msg OPEN
+codec=2 1280x720), Venus powers on and the kernel decodes and queues two
+frames; `vtvenus.log` is created by mediaserverd and records the session.
+The bridge is not yet frame-correct: the plugin reports
+`DecodeFrame blocked >500 ms (send)` for about 4 s during the cold start,
+then `venusd session error -5` and `avplay` prints 0 frames in 5 s, so the
+plugin/daemon timing and frame-reply path are the next things to fix.
