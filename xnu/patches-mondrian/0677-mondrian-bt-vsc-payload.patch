@@ -1,0 +1,85 @@
+xnu 0677: answer VSC 0xfce2/0x0d and 0x2d with their minimum payload
+
+bluetoothd died with SIGABRT about 14 s after the control socket opened,
+right after the control answered VSC 0xfce2/0x0d (bcm_vsc.c:139:
+"ByteStream_NumReadBytesAvail(*pBs) >= 2"). The 0xfce2 completion carried
+status plus two zero bytes for every subcommand, but the 0x0d response
+parser at 0x100123ab4 reads four 16-bit fields (8 data bytes), and the
+0x2d parser at 0x10012652c reads one 32-bit field (4 data bytes). Give
+those two subcommands eight and four zero data bytes; the remaining
+0xfce2 parsers use two or ignore the payload, and 0xfce9 keeps its
+status-only completion.
+diff --git a/bsd/dev/mondrian_btctl.c b/bsd/dev/mondrian_btctl.c
+index 1585ae1..2a05e65 100644
+--- a/bsd/dev/mondrian_btctl.c
++++ b/bsd/dev/mondrian_btctl.c
+@@ -632,21 +632,49 @@ mondrian_btctl_send_packet(kern_ctl_ref kref, uint32_t unit,
+ 	 * anyway. ctl_enqueuedata makes the socket readable, which is
+ 	 * why the completion is made here. The Olympics only tune
+ 	 * Broadcom firmware behaviour, so a successful completion
+-	 * leaves the controller's own defaults in place; the 0xfce2
+-	 * family carries two zero bytes, the smallest payload the
+-	 * Broadcom parser accepts (the 0x15 case in
+-	 * tools/mondrian-bt.c measured it).
++	 * leaves the controller's own defaults in place.
++	 *
++	 * The Broadcom parsers check a minimum payload per subcommand:
++	 * the generic 0xfce2 responses carry two zero bytes, but 0x0d
++	 * reads four 16-bit fields (8 data bytes; two made
++	 * bcm_vsc.c:139 "ByteStream_NumReadBytesAvail(*pBs) >= 2"
++	 * abort bluetoothd) and 0x2d reads a 32-bit field (4 data
++	 * bytes). Each completion is status plus its data bytes.
+ 	 */
+ 	if (len >= 3 && data[0] == 0x01 && data[2] == 0xfc &&
+ 	    (data[1] == 0xe9 || data[1] == 0xe2)) {
+ 		static const uint8_t olympic[] = {
+ 			0x04, 0x0e, 0x04, 0x01, 0xe9, 0xfc, 0x00
+ 		};
+-		static const uint8_t apple[] = {
++		static const uint8_t apple2[] = {
+ 			0x04, 0x0e, 0x06, 0x01, 0xe2, 0xfc, 0x00, 0x00,
+ 			0x00
+ 		};
+-
++		static const uint8_t apple4[] = {
++			0x04, 0x0e, 0x08, 0x01, 0xe2, 0xfc, 0x00, 0x00,
++			0x00, 0x00, 0x00
++		};
++		static const uint8_t apple8[] = {
++			0x04, 0x0e, 0x0c, 0x01, 0xe2, 0xfc, 0x00, 0x00,
++			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
++		};
++		const uint8_t *reply;
++		size_t reply_len;
++		uint8_t sub = len > 4 ? data[4] : 0;
++
++		if (data[1] == 0xe9) {
++			reply = olympic;
++			reply_len = sizeof(olympic);
++		} else if (sub == 0x0d) {
++			reply = apple8;
++			reply_len = sizeof(apple8);
++		} else if (sub == 0x2d) {
++			reply = apple4;
++			reply_len = sizeof(apple4);
++		} else {
++			reply = apple2;
++			reply_len = sizeof(apple2);
++		}
+ 		if (mondrian_btctl.tx_logged <
+ 		    MONDRIAN_BTCTL_LOG_PACKETS) {
+ 			mondrian_btctl.tx_logged++;
+@@ -654,11 +682,8 @@ mondrian_btctl_send_packet(kern_ctl_ref kref, uint32_t unit,
+ 			    (int)MIN(len, (size_t)24));
+ 		}
+ 		printf("MONDRIAN BTCTL: vsc %02x/%02x answered\n",
+-		    data[1], len > 4 ? data[4] : 0);
+-		(void) ctl_enqueuedata(kref, unit,
+-		    data[1] == 0xe9 ? olympic : apple,
+-		    data[1] == 0xe9 ? sizeof(olympic) : sizeof(apple),
+-		    0);
++		    data[1], sub);
++		(void) ctl_enqueuedata(kref, unit, reply, reply_len, 0);
+ 		mondrian_btctl.tx_packets++;
+ 		clock_get_uptime(&mondrian_btctl.last_tx);
+ 		*total += (int)len;
