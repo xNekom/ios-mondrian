@@ -2359,8 +2359,323 @@ bridge_find_view(id view, const char *needle, int depth)
 	return nil;
 }
 
+static bool
+bridge_view_has_picture(id view, int depth)
+{
+	NSArray *kids;
+	unsigned n, i;
+	const char *cn;
+
+	if (view == nil || depth > 10) {
+		return false;
+	}
+	cn = object_getClassName(view);
+	if (cn != NULL && [view respondsToSelector:sel_registerName("image")]) {
+		id image = ((id (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("image"));
+
+		if (image != nil && [image respondsToSelector:
+		    sel_registerName("CGImage")]) {
+			CGImageRef cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(
+			    image, sel_registerName("CGImage"));
+
+			if (cg != NULL && !bridge_image_is_blank(cg)) {
+				return true;
+			}
+		}
+	}
+	if ([view respondsToSelector:sel_registerName("layer")]) {
+		id layer = ((id (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("layer"));
+
+		if (layer != nil && [layer respondsToSelector:
+		    sel_registerName("contents")]) {
+			id contents = ((id (*)(id, SEL))objc_msgSend)(layer,
+			    sel_registerName("contents"));
+
+			if (contents != NULL && CFGetTypeID((CFTypeRef)contents) ==
+			    CGImageGetTypeID() &&
+			    !bridge_image_is_blank((CGImageRef)contents)) {
+				return true;
+			}
+		}
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return false;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n; i++) {
+		if (bridge_view_has_picture([(NSArray *)kids objectAtIndex:i],
+		    depth + 1)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * During the interactive swipe up from an open app the switcher window is
+ * already visible while the snapshot request for the foreground card has not
+ * completed: hiding the live portal there leaves the card a black rectangle
+ * with black bands as it moves (measured 2026-12-18, held mid-swipe capture).
+ * Only swap to the snapshot once the view actually holds a drawn picture.
+ */
+static bool
+bridge_snapshot_ready(id snap)
+{
+	id layer;
+	id contents;
+
+	if (snap == nil) {
+		return false;
+	}
+	if ([snap respondsToSelector:sel_registerName("layer")]) {
+		layer = ((id (*)(id, SEL))objc_msgSend)(snap,
+		    sel_registerName("layer"));
+		if (layer != nil && [layer respondsToSelector:
+		    sel_registerName("contents")]) {
+			contents = ((id (*)(id, SEL))objc_msgSend)(layer,
+			    sel_registerName("contents"));
+			if (contents != NULL &&
+			    CFGetTypeID((CFTypeRef)contents) == CGImageGetTypeID() &&
+			    !bridge_image_is_blank((CGImageRef)contents)) {
+				return true;
+			}
+		}
+	}
+	return bridge_view_has_picture(snap, 0);
+}
+
+/* The snapshot view is a container whose UIImageView descendants stay
+ * hidden/transparent until SpringBoard's own handoff; during the interactive
+ * app-close gesture that handoff has not run yet, so show the whole subtree
+ * once a real picture is there. */
 static void
-bridge_switcher_walk(id view, int depth, int presented)
+bridge_snapshot_reveal(id view, int depth)
+{
+	NSArray *kids;
+	unsigned n, i;
+
+	if (view == nil || depth > 8) {
+		return;
+	}
+	if ([view respondsToSelector:sel_registerName("isHidden")] &&
+	    ((BOOL (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("isHidden"))) {
+		((void (*)(id, SEL, BOOL))objc_msgSend)(view,
+		    sel_registerName("setHidden:"), NO);
+	}
+	if ([view respondsToSelector:sel_registerName("alpha")]) {
+		CGFloat al = ((CGFloat (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("alpha"));
+
+		if (al < 0.99) {
+			((void (*)(id, SEL, CGFloat))objc_msgSend)(view,
+			    sel_registerName("setAlpha:"), (CGFloat)1.0);
+		}
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n; i++) {
+		bridge_snapshot_reveal([(NSArray *)kids objectAtIndex:i],
+		    depth + 1);
+	}
+}
+
+/*
+ * The focused card's server snapshot is black on this renderer during the
+ * interactive app-close gesture (measured 2026-12-18: the snapshot view holds
+ * an XBApplicationSnapshotImage 1007x2240 while the app's own PNG, 480x1067,
+ * is the picture the bridge already cached for that bundle id). Put that PNG
+ * on the image view itself; it is the same substitution the non-interactive
+ * switcher gets through the snapshot cache, just applied to the visible view.
+ */
+static bool
+bridge_fix_snapshot_image(id page, id snap)
+{
+	static int said;
+	id iv = bridge_find_view(snap, "SBSwitcherSnapshotImageView", 0);
+	char bid[96];
+	CGImageRef src;
+	Class ui;
+	id img;
+
+	if (iv == nil) {
+		iv = bridge_find_view(snap, "UIImageView", 0);
+	}
+	if (iv == nil || ![iv respondsToSelector:
+	    sel_registerName("setImage:")]) {
+		if (!said && bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+			said = 1;
+			bridge_chain_line("SWFIX no image view");
+		}
+		return false;
+	}
+	bridge_card_bid(page, bid, sizeof(bid));
+	if (bid[0] == '\0') {
+		bridge_card_bid(snap, bid, sizeof(bid));
+	}
+	if (bid[0] == '\0') {
+		bridge_card_bid(iv, bid, sizeof(bid));
+	}
+	src = bridge_app_image_for(bid);
+	if (!said && bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+		char dl[220];
+
+		said = 1;
+		snprintf(dl, sizeof(dl), "SWFIX iv=%s bid='%s' src=%p",
+		    object_getClassName(iv), bid, (void *)src);
+		bridge_chain_line(dl);
+	}
+	if (src == NULL) {
+		return false;
+	}
+	if ([iv respondsToSelector:sel_registerName("image")]) {
+		id cur = ((id (*)(id, SEL))objc_msgSend)(iv,
+		    sel_registerName("image"));
+
+		if (cur != nil && [cur respondsToSelector:
+		    sel_registerName("CGImage")]) {
+			CGImageRef cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(
+			    cur, sel_registerName("CGImage"));
+
+			if (cg != NULL &&
+			    CGImageGetWidth(cg) == CGImageGetWidth(src) &&
+			    CGImageGetHeight(cg) == CGImageGetHeight(src) &&
+			    !bridge_image_is_blank(cg)) {
+				return true;
+			}
+		}
+	}
+	ui = objc_getClass("UIImage");
+	if (ui == Nil) {
+		return false;
+	}
+	img = ((id (*)(id, SEL))objc_msgSend)((id)ui,
+	    sel_registerName("alloc"));
+	if (img != nil) {
+		img = ((id (*)(id, SEL, CGImageRef, CGFloat, long))
+		    objc_msgSend)(img,
+		    sel_registerName("initWithCGImage:scale:orientation:"),
+		    src, (CGFloat)1.0, 0L);
+	}
+	if (img == nil) {
+		return false;
+	}
+	((void (*)(id, SEL, id))objc_msgSend)(iv,
+	    sel_registerName("setImage:"), img);
+	{
+		char line[180];
+
+		snprintf(line, sizeof(line),
+		    "SWLIVE snapshot image %s %zux%zu", bid,
+		    CGImageGetWidth(src), CGImageGetHeight(src));
+		bridge_chain_line(line);
+	}
+	return true;
+}
+
+static void
+bridge_tree_dump(id view, int depth, int *budget)
+{
+	NSArray *kids;
+	unsigned n, i;
+	const char *cn;
+	CGRect b;
+	BOOL hidden = NO;
+	CGFloat alpha = 1.0;
+	char extra[200] = "";
+	char line[400];
+
+	if (view == nil || depth > 7 || *budget <= 0) {
+		return;
+	}
+	b = ((CGRect (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("bounds"));
+	if ([view respondsToSelector:sel_registerName("isHidden")]) {
+		hidden = ((BOOL (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("isHidden"));
+	}
+	if ([view respondsToSelector:sel_registerName("alpha")]) {
+		alpha = ((CGFloat (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("alpha"));
+	}
+	if ([view respondsToSelector:sel_registerName("image")]) {
+		id img = ((id (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("image"));
+
+		if (img != nil) {
+			CGImageRef cg = NULL;
+			if ([img respondsToSelector:sel_registerName("CGImage")]) {
+				cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(img,
+				    sel_registerName("CGImage"));
+			}
+			snprintf(extra + strlen(extra),
+			    sizeof(extra) - strlen(extra),
+			    " img %s %zux%zu blank %d",
+			    object_getClassName(img),
+			    cg != NULL ? CGImageGetWidth(cg) : 0,
+			    cg != NULL ? CGImageGetHeight(cg) : 0,
+			    cg != NULL ? (int)bridge_image_is_blank(cg) : -1);
+		}
+	}
+	if ([view respondsToSelector:sel_registerName("layer")]) {
+		id layer = ((id (*)(id, SEL))objc_msgSend)(view,
+		    sel_registerName("layer"));
+
+		if (layer != nil && [layer respondsToSelector:
+		    sel_registerName("contents")]) {
+			id contents = ((id (*)(id, SEL))objc_msgSend)(layer,
+			    sel_registerName("contents"));
+
+			if (contents != NULL) {
+				CFTypeID tid = CFGetTypeID((CFTypeRef)contents);
+				if (tid == CGImageGetTypeID()) {
+					CGImageRef cg = (CGImageRef)contents;
+
+					snprintf(extra + strlen(extra),
+					    sizeof(extra) - strlen(extra),
+					    " layerCG %zux%zu blank %d",
+					    CGImageGetWidth(cg),
+					    CGImageGetHeight(cg),
+					    (int)bridge_image_is_blank(cg));
+				} else {
+					snprintf(extra + strlen(extra),
+					    sizeof(extra) - strlen(extra),
+					    " layer %s",
+					    object_getClassName(contents));
+				}
+			}
+		}
+	}
+	cn = object_getClassName(view);
+	snprintf(line, sizeof(line),
+	    "BRTREE %*s%s %.0fx%.0f hid %d a %.2f%s",
+	    depth * 2, "", cn != NULL ? cn : "?",
+	    (double)b.size.width, (double)b.size.height,
+	    (int)hidden, (double)alpha, extra);
+	bridge_chain_line(line);
+	(*budget)--;
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[(NSArray *)kids count] : 0;
+	for (i = 0; i < n; i++) {
+		bridge_tree_dump([(NSArray *)kids objectAtIndex:i],
+		    depth + 1, budget);
+	}
+}
+
+static void
+bridge_switcher_walk(id view, int depth, int mode)
 {
 	NSArray *kids;
 	unsigned n, i;
@@ -2371,12 +2686,32 @@ bridge_switcher_walk(id view, int depth, int presented)
 	}
 	cn = object_getClassName(view);
 	if (cn != NULL && strstr(cn, "SBAppSwitcherPageView") != NULL) {
+		static int dumped;
 		id live = bridge_find_view(view,
 		    "SBDeviceApplicationSceneView", 0);
+
+		if (!dumped && mode != 0 &&
+		    bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+			int budget = 120;
+
+			dumped = 1;
+			bridge_chain_line("BRTREE begin");
+			bridge_tree_dump(view, 0, &budget);
+			bridge_chain_line("BRTREE end");
+		}
 		id snap = bridge_find_view(view,
 		    "SBAppSwitcherReusableSnapshotView", 0);
 		id liveRoot = bridge_find_view(view,
 		    "SBHitTestExtendedView", 0);
+		bool ready = false;
+
+		if (mode != 0 && live != nil && snap != nil) {
+			if (bridge_fix_snapshot_image(view, snap)) {
+				ready = true;
+			} else if (bridge_snapshot_ready(snap)) {
+				ready = true;
+			}
+		}
 
 		if (live != nil && snap != nil && liveRoot != nil &&
 		    bridge_find_view(liveRoot,
@@ -2384,13 +2719,13 @@ bridge_switcher_walk(id view, int depth, int presented)
 			BOOL hidden = ((BOOL (*)(id, SEL))objc_msgSend)(
 			    liveRoot, sel_registerName("isHidden"));
 
-			if (presented && !hidden) {
+			if (mode != 0 && !hidden && ready) {
 				((void (*)(id, SEL, BOOL))objc_msgSend)(
 				    liveRoot, sel_registerName("setHidden:"),
 				    YES);
 				bridge_chain_line(
 				    "SWLIVE hid live portal view");
-			} else if (!presented && hidden) {
+			} else if (mode == 0 && hidden) {
 				/* The same view is the app's visible scene when
 				 * it leaves the switcher; restoring it keeps a
 				 * foreground app from staying black. */
@@ -2401,7 +2736,7 @@ bridge_switcher_walk(id view, int depth, int presented)
 				    "SWLIVE restored live portal view");
 			}
 		}
-		if (presented && live != nil && snap != nil) {
+		if (mode != 0 && live != nil && snap != nil && ready) {
 			id node = snap;
 			int steps = 0;
 
@@ -2435,6 +2770,7 @@ bridge_switcher_walk(id view, int depth, int presented)
 				node = ((id (*)(id, SEL))objc_msgSend)(node,
 				    sel_registerName("superview"));
 			}
+			bridge_snapshot_reveal(snap, 0);
 		}
 		return;
 	}
@@ -2446,7 +2782,7 @@ bridge_switcher_walk(id view, int depth, int presented)
 	n = kids != nil ? (unsigned)[kids count] : 0;
 	for (i = 0; i < n; i++) {
 		bridge_switcher_walk([kids objectAtIndex:i], depth + 1,
-		    presented);
+		    mode);
 	}
 }
 
@@ -2456,7 +2792,7 @@ bridge_switcher_live_fix(void)
 	Class app_cls, coord_cls;
 	id app, wins;
 	id coordinator = nil;
-	int presented;
+	int presented, mode;
 	unsigned n, i;
 	static int last_presented = -1;
 	static unsigned open_ticks;
@@ -2479,6 +2815,21 @@ bridge_switcher_live_fix(void)
 	}
 	presented = ((BOOL (*)(id, SEL))objc_msgSend)(coordinator,
 	    sel_registerName("isAnySwitcherVisible")) ? 1 : 0;
+	/* During the interactive swipe up from an open app the switcher is
+	 * already visible but the foreground card is the live app view: its
+	 * snapshot is not in the render tree yet. Leave the portal alone while
+	 * a gesture transaction is active; only hand off on the settled
+	 * switcher (mode 1). Not presented restores the live view (mode 0). */
+	mode = presented ? 1 : 0;
+	if (presented && [coordinator respondsToSelector:
+	    sel_registerName("activeGestureTransaction")]) {
+		id tx = ((id (*)(id, SEL))objc_msgSend)(coordinator,
+		    sel_registerName("activeGestureTransaction"));
+
+		if (tx != nil) {
+			mode = 2;
+		}
+	}
 	/*
 	 * Walking every window's tree twice a second while the switcher is
 	 * open is more main-thread work than the handoff needs: run on the
@@ -2540,8 +2891,8 @@ bridge_switcher_live_fix(void)
 		}
 		hidden = ((BOOL (*)(id, SEL))objc_msgSend)(w,
 		    sel_registerName("isHidden"));
-		if (!hidden || !presented) {
-			bridge_switcher_walk(w, 0, presented);
+		if (!hidden || mode == 0) {
+			bridge_switcher_walk(w, 0, mode);
 		}
 	}
 }
