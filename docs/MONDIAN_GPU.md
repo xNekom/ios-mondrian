@@ -935,9 +935,14 @@ built for an immediate-mode GPU without tile memory.
   with the IFPC bracket on (`gpunomark=0`, logged as `nomark 0`). GX's GDSC and
   clock stay on, the GMU's RPMH power state never reaches IFPC and the CP never
   sits in IFPC, so the drop saves nothing: entering IFPC is the GMU's decision
-  and nothing the port does asks for it. `0317` is still the right shape (the
-  wait and the per-submit bracket), but the collapse itself needs the GMU side
-  (`docs/MONDIAN_PORT.md` item 9 in `~/.opencode/plan`), not this register.
+  and nothing the port does asks for it. Measured again with the panel really
+  off through the auto-lock DCS path and `gpukeep 0` (`gpustat`: `gxclk 0x0
+  keep 0x0 pwr 0x0 cxbusy 0x30000000 fence 0x0/0x0 cp2gmu 0x4 rbbm 0x1
+  keepmode 0`): still no IFPC, so releasing the hold on lock saves nothing.
+  `0317` is still the right shape (the wait and the per-submit bracket), but
+  the collapse itself needs the GMU side (`docs/MONDIAN_PORT.md` item 9 in
+  `~/.opencode/plan`), not this register; `0660`'s IFPC probe gets GX to
+  collapse but cannot wake it.
 - **The IFPC bracket is not what the draw needed.** `0203` leaves kgsl's
   `0x101`/`0x100`/IB1LIST bracket off by default (`mondrian_uc_nomark = 1`), so
   the boot that first drew ran without it; `gpunomark=0` turns it back on for
