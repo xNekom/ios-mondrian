@@ -419,6 +419,40 @@ are the concrete deltas:
 No adaptive text colour, text legibility fix, Safari rendering, HEIC wallpaper
 converter or HFS+ work exists there; do not look for a UI fix in this donor.
 
+## Display surface reuse and app-opening bands (read 2026-12-18)
+
+- **[Martinvlba/hakios-xnu-kernel](https://github.com/Martinvlba/hakios-xnu-kernel)
+  `MiniIOMobileFramebuffer.cpp` / `MiniIOSurface.{h,cpp}`.** A swap's source
+  surfaces are marked in use (`IOSurfaceIsInUse`, the shared state page's u64
+  at `+0x18`) from SwapEnd, while they wait in the queue and while the
+  presenter waits for the GPU. Without that hold CoreAnimation reused a
+  surface a later frame drew half over and the panel got "half redrawn, tile
+  by tile" strips and "bands of the picture with pieces missing, at the start
+  of a gesture". The same file notes QuartzCore 20F66's `IOMFBDisplay` keeps
+  three flip buffers and polls SwapWait (selector 6, flags bit 31) before
+  reusing one; answering busy makes it take another flip buffer.
+- **[andyleenz/pixel3-ios](https://github.com/andyleenz/pixel3-ios)
+  `docs/LOG.md`, `0158-blueline-display-in-use.patch`,
+  `0159-blueline-swapwait.patch`.** IOSurfaceIsInUse is the state-page u64 at
+  `+0x18`; 0158 alone did not change the buffer count, 0159's SwapWait
+  (pending `0xe00002d5` until the swap's buffer is free) made backboardd cycle
+  three pool buffers instead of alternating two.
+- **[lanyueliang12/k30pro-ios-por](https://github.com/lanyueliang12/k30pro-ios-por)
+  `patches/kernel/01-display-tearing-oled-sleep.patch`.** Same lesson from the
+  opposite direction: a source surface must not be handed back to
+  CoreAnimation while the CPU is still scaling/copying it; their command-mode
+  fix composes into a private staging buffer and copies to the panel in a TE
+  idle window. Their `fb_ca_hz` note also records CoreAnimation drawing at
+  half the refresh rate it is told unless something asks for more (not our
+  case: our display link and IOMFBDisplayRefresh publish 120 Hz).
+- **[oosexgang/hakios-xnu-kernel](https://github.com/oosexgang/hakios-xnu-kernel)
+  `userland/userland/src/inject_sb.c`.** For launch animations it hooks
+  `preferredFrameRateRange` (`anim_max=1`, 80-120) because CAAnimation with no
+  range went at 24 fps through Metal; through OpenGL ES it did not. It also
+  keeps `UIViewInProcessAnimationManager`'s display link at the panel rate
+  (our hook already ports this). `Reduce Motion` changes app open/close from a
+  zoom to a fade. No donor fixes `SBCrossfadeView` directly.
+
 ## Donor findings checked 2026-12-16 (read-only)
 
 - **Audio (`ios-redfin`, `ios-apollo`).** `ios-redfin`'s kernel publishes five
