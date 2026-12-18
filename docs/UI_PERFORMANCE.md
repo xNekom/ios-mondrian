@@ -4349,7 +4349,12 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     The PNG background worker now flattens that light neutral grey (238-249
     per channel, b - r <= 8) to white before encoding, so the snapshot
     background reads 255 where the live app reads 255
-    (`prefs-snap-flat2.png` against `q96-live.png`). `window.contentScaleFactor`
+    (`prefs-snap-flat2.png` against `q96-live.png`). A respring can leave the
+    panel black with SpringBoard and the backlight alive: backboardd's MESA
+    log then prints `flush_submit_list: submit failed: -5 (Bad file
+    descriptor)` for every buffer (the GPU context is wedged). A full reboot
+    through fastboot restores the lock screen; prefer it over a respring when
+    reloading the hook/bridge. `window.contentScaleFactor`
     answers 1 on this port, so the app PNG was 480x1067 stretched over the
     card; the bridge now draws it at 2.25x (1080x2400, opaque context), copies
     the first clean row into the unwritten top ~12 pt (rows 0-11 had

@@ -716,7 +716,12 @@ read page timings with the marker off). Carousel drags measured 113-118
 gl-rate fps at 53 C level 0 against 81-112 for home swipes; running
 `usb-ring.py fps` row sampling in parallel with the synthetic swipe dropped
 the reading to 30-40 fps (the row requests compete with the injected drag).
-The user's in-hand check of opening and carousel is still pending. Magenta launch surfaces are
+The user's in-hand check of opening and carousel is still pending. A respring
+that left the panel black (SpringBoard and backlight alive, no frames) showed
+backboardd's MESA log `flush_submit_list: submit failed: -5 (Bad file
+descriptor)` on every buffer: the GPU context was wedged, and a full reboot
+brought the lock screen back. Do not reload the hook/bridge with a respring
+when the daily kernel image can be rebooted instead. Magenta launch surfaces are
 in `PBUISnapshotReplicaView`/`SBWallpaperEffectView`: `UIImageView ->
 PBUISnapshotReplicaView -> PBUIWallpaperView -> PBUIFakeBlurView ->
 SBWallpaperEffectView -> ... -> SBAppSwitcherPageView` (the card wallpaper
