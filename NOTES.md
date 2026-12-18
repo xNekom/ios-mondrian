@@ -325,12 +325,17 @@ Current blockers, in order:
    local 192.168.1.211`, DNS rc 0, HTTPS via `/private/var/vm/mondrian-http`
    `status 200 bytes 577`), and with Wi-Fi off configd installs `0.0.0.0 gw
    192.168.7.1` and HTTPS still returns 200 through the USB gadget
-   (`tools/ios-usbnet.sh` must have installed its host NAT first). Open:
-   malformed RX MSDUs still warn about 32 times a second while idle (the
-   attention/length parsing is wrong for this firmware, phase 5.5), and
-   `msdu_done` still drops frames although DHCP/ARP/TCP/TLS flow; `0632`'s
-   group rekey is read-verified only; the firmware crash cause and the
-   occasional worker wedge remain; sleep/wake still needs a suspend path.
+   (`tools/ios-usbnet.sh` must have installed its host NAT first).
+   `0662` moves the Wi-Fi MSI target to the last scratch page of the arena, off
+   `rdp[0]`; that removes the stale REO walk that caused `invalid buf_id`,
+   `msdu_done` and `invalid msdu len`. Remeasured 2026-12-18 on the daily boot:
+   tapping DIGIFIBRA-PLUS-hTKk in Settings auto-joined with the saved keychain
+   (`associate ssid=DIGIFIBRA-PLUS-hTKk bssid=0 key=1 cipher=6 keylen=32`),
+   `wifi connect_done result=0`, DHCP `192.168.1.191`, `wifi link=1 freq 5180
+   rssi -40`, `/private/var/vm/mondrian-http` `https://example.com status 200
+   bytes 577`, 0 invalid RX warnings in `out/ring-wifi-join.txt`, 39.7 C
+   level 0. Open: live GTK group rekey, the firmware crash trigger
+   (`MHI_CB_EE_RDDM`), and sleep/wake retention.
 3. **UI: frames now reach the panel in full; the renderer and idle heat
    are the open fronts.** `0640` (2026-12-17, measured on the 13:48 kernel)
    stops skipping the default surface in `present()`: since `0115` it is

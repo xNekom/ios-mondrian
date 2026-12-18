@@ -1853,8 +1853,14 @@ through the USB gadget once the host has the NAT rules from
 MSDUs (`msdu_done`, `invalid msdu len`, invalid `buf_id`) were the MSI writes
 over the REO head pointer solved by `0662`; recent daily rings
 (`out/ring-daily-vad2.txt`) have zero such warnings, so do not reopen refill-deficit
-work. Still open: live group rekey, the firmware crash trigger
-(`MHI_CB_EE_RDDM`) and sleep/wake retention.
+work. Remeasured 2026-12-18 on the daily boot after selecting
+DIGIFIBRA-PLUS-hTKk in Settings: the saved keychain auto-joined
+(`associate ssid=DIGIFIBRA-PLUS-hTKk bssid=0 key=1 cipher=6 keylen=32`),
+`wifi connect_done result=0`, DHCP `192.168.1.191`, `wifi link=1 ... freq 5180
+rssi -40 tx 6.0 Mbps`, HTTPS `https://example.com status 200 bytes 577`, zero
+invalid RX warnings in `out/ring-wifi-join.txt`, thermal 39.7 C level 0. Still
+open: live group rekey, the firmware crash trigger (`MHI_CB_EE_RDDM`) and
+sleep/wake retention.
 
 ## What is next
 
