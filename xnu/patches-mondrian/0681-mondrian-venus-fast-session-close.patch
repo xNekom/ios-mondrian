@@ -1,0 +1,63 @@
+xnu 0681: stop draining Venus STOP responses after a short quiet period
+
+venus_hfi_drain_log() always ran its full iteration count (1000 ms at
+probe, 500 ms at server session close) even after the response queue went
+empty, so every userland session close held venusd blocked for ~500 ms.
+Safari loop seams reopened with DecodeFrame blocked >500 ms (send) and
+resumed after 556-570 ms. Give the helper a quiet limit and pass 20 ms at
+server teardown: stop after 20 empty 1 ms polls while keeping the 500 ms
+bound. The probe keeps the old full timeout.
+diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
+index db3c528..8bdb90f 100644
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -2379,9 +2379,9 @@ venus_hfi_pkt_failed(uint32_t type, uint32_t flags)
+ }
+ 
+ static unsigned
+-venus_hfi_drain_log(unsigned ms)
++venus_hfi_drain_log(unsigned ms, unsigned quiet)
+ {
+-    unsigned attempt, seen = 0, errors = 0;
++    unsigned attempt, idle = 0, seen = 0, errors = 0;
+ 
+     for (attempt = 0; attempt < ms; attempt++) {
+         uint32_t count = 0, packets, i;
+@@ -2391,9 +2391,13 @@ venus_hfi_drain_log(unsigned ms)
+             return seen;
+         }
+         if (rc == 0) {
++            if (++idle >= quiet) {
++                break;
++            }
+             delay(1000);
+             continue;
+         }
++        idle = 0;
+         packets = venus_response[7];
+         if (packets == 0 || count < VENUS_HFI_HEADER_WORDS) {
+             continue;
+@@ -3399,7 +3403,7 @@ venus_hfi_session_probe(void)
+     (void)venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_STOP,
+         VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP | VENUS_HFI_HOST_NONDISC,
+         VENUS_HFI_PORT_RAW, VENUS_HFI_PAYLOAD_NONE, 0);
+-    (void)venus_hfi_drain_log(1000);
++    (void)venus_hfi_drain_log(1000, 1000);
+     (void)venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_CLOSE,
+         VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP | VENUS_HFI_HOST_NONDISC,
+         0, VENUS_HFI_PAYLOAD_NONE, 0);
+@@ -4279,7 +4283,13 @@ out:
+             VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP |
+             VENUS_HFI_HOST_NONDISC, VENUS_HFI_PORT_RAW,
+             VENUS_HFI_PAYLOAD_NONE, 0);
+-        (void)venus_hfi_drain_log(500);
++        /*
++         * 0681: the STOP responses arrive quickly; the old fixed 500 ms
++         * loop kept the reply socket blocked for half a second at every
++         * session close (Safari loop seams reopened with a ~570 ms stall).
++         * Stop logging after 20 quiet milliseconds, still bounded by 500.
++         */
++        (void)venus_hfi_drain_log(500, 20);
+         (void)venus_hfi_send(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_CLOSE,
+             VENUS_HFI_HOST_INTR | VENUS_HFI_HOST_RESP |
+             VENUS_HFI_HOST_NONDISC, 0, VENUS_HFI_PAYLOAD_NONE, 0);
