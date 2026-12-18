@@ -14,6 +14,26 @@ default, `0611` stops the `adspsoft` bring-up from overwriting it back to 64
 aggregate bridge no longer emits its 1 kHz idle tone, so a boot is silent until
 a request asks for a sound.
 
+**VirtualAudio restored: AudioQueue and video with audio work (measured
+2026-12-18).** This root had Apple's `VirtualAudio.plugin` parked in
+`/Library/Audio/Plug-Ins/HAL.disabled/VirtualAudio.plugin`. A diagnostic boot
+carrying `mondrianvad=powerd` and the `0532`-injected restore dylib moved it
+permanently to `/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin` (`Info.plist`
+reads `bplist00`; `HAL.disabled` answers `-2`). With
+`VirtualAudioDevice_Default` present, `AQMEIO_HAL::Init -> DeviceForUID`
+succeeds, the `AQTapIONode` null dereference disappears, and `mediaserverd`
+stays up without the old SIGSEGV. An unmuted 1080p HEVC+AAC MP4 now plays:
+`avplay-audio` advances at `rate 1.0` and returns 60/60 frames in 6.0-7.0 s
+(software decode, then 60-AU Venus sessions on the diagnostic video boot)
+instead of stalling at `rate 0.0`. Safari's `videoaud.html` shows the 1080p
+frame at 0:02 with the speaker control and no `CRASH mediaserverd` (60-AU
+Venus sessions on `mondrianvideo=1`, software on the daily boot); the daily
+boot settles at 41.6 C level 0. The USB ring stays up across the diagnostic
+and daily boots with VAD live. The hook's one-shot `MONDRIAN REAP: killed
+mediaserverd` (SIGKILL by SpringBoard) still appears once per boot and is not
+this crash. `tools/mondrian-vad-restore.c` accepts
+`/private/var/vm/mondrian-vad-park` to move the plug-in back for recovery.
+
 **System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
 held, `'dOut'` and `'sOut'` on the system object both name it
 (`MONDRIAN AGG: default output 72`; the 2026-12-12 boots below show that same
@@ -954,9 +974,9 @@ the plug-in:
   frames, with `Speaker` or with the aggregate as the default output.
 
 So the plug-in, the node and the soft ring all work (an aggregate IOProc writes
-PCM: `in 4096`, `PCM 256 frames`), and what is missing is the iOS audio session
-that gives a client its route. `VirtualAudio` is that layer and remains the
-open front; everything below it needs no more probes.
+PCM: `in 4096`, `PCM 256 frames`), and what was missing is the iOS audio session
+that gives a client its route. `VirtualAudio` is that layer; it was restored
+on 2026-12-18 (top section) and AudioQueue now reaches its virtual device.
 
 **Video audio reaches the missing VAD (measured 2026-12-18).** Safari playing
 a 1080p HEVC+AAC MP4 crashes `mediaserverd` (`sig 11`, `far 0`) when play
@@ -1020,8 +1040,9 @@ the gadget's workloop. The same flapping appeared with `VirtualAudio` loaded
 conclusion is confounded**: the same flap happened with audio, the ADSP and the
 whole root off, and its real cause was `0480`'s PHY guard skipping
 `eusb2_init()` on every cold boot (`NOTES.md`, "USB, both directions"; `0536`
-fixes it). Re-measure with `adspsoft=1` on a kernel that carries `0536` before
-trusting the load theory.
+fixes it). Re-measured 2026-12-18 with VAD live and `0536` in the kernel: the
+USB ring stayed up across the diagnostic and daily boots, so the flap does not
+recur on the current root.
 
 **Measured 2026-12-03, with VirtualAudio live and the HAL publishing
 PuffinOutput:** CoreAudio lists 11 devices, including `PuffinOutput` (the UID
@@ -1367,7 +1388,8 @@ patch is in the root image (run `tools/dsc-patch.py` on the raw image before
 `Info.plist`, not inside `AppleAOPAudioPlugin.driver`: each manager then has a
 bundle id, so the `HALS_System::DeviceManagerCreated` sort key is never NULL.
 
-**VirtualAudio and the kind-1 patch are incompatible (measured 2026-12-10).**
+**VirtualAudio and the kind-1 patch were incompatible on the 2026-12-10 root
+(re-measured 2026-12-18: no longer; see the top section).**
 With the VAD restored into `/Library/Audio/Plug-Ins/HAL` on that root, the
 device list grows to 48 bytes - the HAL's five, `VirtualAudioDevice_Default`
 and `VirtualAudioDevice_Actuator`, three VAD aggregates and `Null_Device` - and
@@ -1638,8 +1660,9 @@ HAL's `audio node opened` and `client: init: sink 3`), and the worker then fails
 `auth_and_reset`, so the graph never opens. The gate is therefore the DSP bring-up
 and not another userland probe: reproduce the 2026-11-27 sequence
 (`docs/ADSP_BRINGUP.md`) before spending a boot on the route.
-`VirtualAudio.plugin` stays disabled until the NULL bundle-id crash in
-`DeviceManagerCreated` is fixed.
+The NULL bundle-id crash in `DeviceManagerCreated` is fixed by the bundle-id
+patch in `tools/dsc-patch.py`; with the HAL as its own `.driver`,
+`VirtualAudio.plugin` stays live (restored 2026-12-18, top section).
 
 **Measured 2026-11-28: a direct write to the node used to hang, and that is why
 `audio node: PCM` stayed 0.** `0509`'s write copied samples through

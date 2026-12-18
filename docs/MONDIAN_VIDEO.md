@@ -466,15 +466,14 @@ mismatch, 1 `pas auth_and_reset` (initial bring-up only), 0 `pas shutdown`,
 `00:00:01.967` show the frame advancing. Full 720p HEVC hardware playback
 inside Safari is therefore working with `0679`.
 
-Still open: video with audio and unmuted autoplay without a tap. A 1080p
-HEVC+AAC MP4 in Safari crashes `mediaserverd` (`sig 11`, `far 0`) once play
-starts: the stack resolves to `AQTapIONode` via
-`AudioQueueObject::DoIONodeConnect`, `AcquirePlayResources` and `Start`, and
-the poster stays black with the crossed-out play icon. The unslid
-`AQMEIOManager_FindIOUnit` path is traced in `docs/MONDIAN_AUDIO.md`: it is
-the parked `VirtualAudioDevice_Default`, independent of Venus (tested on the
-daily software path) and the same path system sound 1104 needs. Muted
-video-only autoplay does work: `out/ring-1080-safari-before.txt`, saved before
-any tap, already has seven complete 60-frame loops of the 1080p page. The daily
-image keeps the software decoder path (verified above) and does not start
-`venusd`.
+Video with audio works once `VirtualAudio` is restored
+(`docs/MONDIAN_AUDIO.md`): `avplay-audio` advances at `rate 1.0` with 60/60
+frames (software on the plain diagnostic boot, 60-AU Venus sessions on the
+`mondrianvideo=1` boot) and Safari's `videoaud.html` shows the 1080p frame at
+0:02 with the speaker control, 0 `CRASH mediaserverd`; the daily boot stays at
+41.6 C level 0. Muted video-only autoplay also works:
+`out/ring-1080-safari-before.txt`, saved before any tap, already has seven
+complete 60-frame loops of the 1080p page. Still open: unmuted autoplay without
+a tap (Safari shows the play control on the audio page) and the speaker ear
+check of media audio. The daily image keeps the software decoder path (verified
+above) and does not start `venusd`.
