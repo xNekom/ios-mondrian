@@ -1218,26 +1218,34 @@ and they stay in the ring after the gesture).
   a boot stage where the panel never left the logo, so no CA present had armed
   this timer.
 
-- **Auto-lock still does not fire with keepawake off (measured 2026-12-18).**
-  A test boot with `mondriankeepawake=0 mondrianautolock=30
-  mondrianfb_blank=0` logged `MONDRIAN PREF: auto-lock set to 30 s`, the
-  idle-timer hooks installed, `MONDRIAN UI: idle timer left armed
-  (mondriankeepawake=0)` and `MONDRIAN IDLE: no _idleTimerPolicyAggregator`.
-  The lock screen unlocked after boot and more than 100 s with no input later
-  produced no `panel blank`/`panel off`, no `MONDRIAN LOCK` change and no idle
-  lock. On the next boot the preference read `SBLockScreenAutoLockTime = 30`,
-  so the preference is not the blocker; SpringBoard's iOS 16 idle timer never
-  proposes locking on this port. A repeat boot with the same arguments stayed
-  70 s with no input at 42.8 C level 0 and again produced no `panel blank`/
-  `panel off` and no lock-screen transition. The reported selector is the
-  wrong one for this SpringBoard: the framework binary carries
-  `idleTimerPolicyAggregator` (no leading underscore) and the classes
-  `SBIdleTimerGlobalCoordinator` (`start`,
-  `idleTimerProvider:didProposeBehavior:forReason:`,
-  `resetIdleTimerForReason:`) and `SBDashBoardIdleTimerProvider`. Next:
-  report/hook that coordinator and its dashboard provider and drive the
-  existing panel blank/wake (DCS `0x28`/`0x10`) from it. The daily image was
-  restored with `mondriankeepawake=1` afterwards.
+- **Auto-lock: the timer fires now, the wake half still freezes (measured
+  2026-12-18).** The iOS 16 idle timer exists: `SBIdleTimerGlobalCoordinator`
+  receives `SBMainWorkspace` proposals (`duration: Unlocked; mode: Auto;
+  warnMode: Warn`, `CoverSheetDidDismiss`) and sets an
+  `SBIdleTimerDescriptor` (`mode: Auto; quickUnwarn: 282.0s; warn: 280.0s;
+  total: 300.0s`). Three things kept it from firing: `SBLockScreenAutoLockTime
+  = 30` does not change the descriptor (`MCFeatureAutoLockTime` is nil, so the
+  provider uses the 300 s default); `SBTelephonyManager`'s `updateSpringBoard`
+  (`+0x1267b8`), `updateCalls` (`+0x126a74`) and `handleCallControlFailure:`
+  (`+0x1273c0`) call `resetIdleTimerForReason:@"IdleTimerReset"` about once a
+  second (30 resets and 30 descriptor updates in 30 s of untouched screen);
+  and `LayoutMonitorDidUpdateDisplayLayout` re-sets the Auto descriptor
+  repeatedly, re-arming it. For a boot with `mondrianautolock=N` (or
+  `/private/var/vm/mondrian-idledbg`) the hook installs on
+  `SBIdleTimerGlobalCoordinator`, clamps the Auto total to N seconds (warn
+  0.9N, quickUnwarn 0.95N), drops duplicate Auto descriptors while one is
+  active and ignores resets whose return address is in `SpringBoard.framework`
+  `+0x125000..+0x129000` (the telephony callers). Measured with `keepawake=0
+  autolock=30` and no `mondrianunlock=1`: after unlock and 40 s with no input
+  the ring reads `CoreBrightness sets brightness 3 of 255`, then `brightness
+  0`, `SBDashBoardScreenOff`, `MONDRIAN LOCK: ui 1` and `lock screen up`. The
+  wake half is still open: home key (HID `0x40`) leaves `fps 0`, power key logs
+  `panel blank (power key)`, and a swipe logs `panel wake (touch)` / `panel on
+  (dcs)` but `fps` stays 0 with no brightness restore and the lock screen stays
+  static. CoreAnimation is still stopped after a SpringBoard screen-off, so
+  phase 2.5 step 2 (wake path) remains and the daily image stays
+  `keepawake=1`; the idle hooks are gated off without the autolock token or
+  debug marker.
 
 - **An app launch that times out freezes the compositor.** Measured chain, all
   in the ring: SpringBoard's launch thread waits on an `os_unfair_lock` inside
@@ -4211,7 +4219,8 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     us against 1.5-2.6 ms before), the presented mode-1 walk 600 us and the
     drag mode-3 walk 2.4 ms; the first walk falls to 27.7 ms (the two PNG
     loads are 11 ms of it), cards and portal restore stay correct and there
-    are 0 fence gate / 0 `CRASH backboardd`. A `vblur=0` diagnostic boot
-    made three carousel swipes read 73-74 fps, but the screenshots show the
-    swipes were rubber-band bounces (Settings was already centred), so the
-    variable-blur A/B on a real card change is still open.
+    are 0 fence gate / 0 `CRASH backboardd`. A `vblur=0` diagnostic boot made
+    rubber-band swipes read 73-74 fps, but on the same boot a real swipe that
+    moved to the centred Settings card still read 55 fps, so variable blur is
+    ruled out as the carousel cause and the remaining cost is the CA/GPU
+    composite outside `eagl`'s submits.

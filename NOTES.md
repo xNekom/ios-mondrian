@@ -645,14 +645,17 @@ its fixed snapshot image view: later force walks read 0.2-1.0 ms (mode 3
 settled switcher reads 55-57 frames/s (16-25 ms gaps, 12 submits a frame,
 2.0 ms inside, ~4.4 ms GL calls) at 43-51 C level 0: the remaining cost is
 outside eagl's submits. A `vblur=0` boot read 73-74 frames/s on rubber-band
-swipes with no card change, so a real card-change A/B of variable blur is
-still open. 0666 fixes the
-IOPMrootDomain idle sentinel but with `keepawake=0 autolock=30` the phone
-still did not lock in 70 s at 42.8 C level 0. The idle report's
-`_idleTimerPolicyAggregator` selector is absent because this SpringBoard's
-name is `idleTimerPolicyAggregator`; the binary also has
-`SBIdleTimerGlobalCoordinator` and `SBDashBoardIdleTimerProvider` to
-report next.
+swipes, but a real card-change swipe on the same boot still read 55 fps, so
+variable blur is ruled out. Auto-lock now fires: `SBTelephonyManager`
+(`updateSpringBoard`/`updateCalls`/`handleCallControlFailure:`) resets the
+idle timer every second, the `LayoutMonitorDidUpdateDisplayLayout` re-sets the
+300 s Auto descriptor (`MCFeatureAutoLockTime` nil; `SBLockScreenAutoLockTime`
+is ignored), and the hook for `mondrianautolock=N` clamps it to N, skips
+duplicate Auto descriptors and drops telephony resets. With `keepawake=0
+autolock=30` the ring reaches brightness 0, `SBDashBoardScreenOff` and `LOCK:
+ui 1` at 30 s, but wake still leaves `fps 0` after `panel wake (touch)`/`panel
+on (dcs)` (home key does not wake; power key toggles `panel blank (power
+key)`). The wake path of phase 2.5 is still open; daily keeps `keepawake=1`.
 
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open
