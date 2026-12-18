@@ -5789,12 +5789,133 @@ mondrian_ca_count(void)
 	}
 }
 
+#define MONDRIAN_CLOCK_OFFSET_FILE \
+	"/private/var/mobile/Library/Preferences/mondrian-clock-offset"
+
+static int
+mondrian_clock_read_offset(int64_t *out)
+{
+	FILE *f = fopen(MONDRIAN_CLOCK_OFFSET_FILE, "r");
+	long long v = 0;
+
+	if (f == NULL) {
+		return 0;
+	}
+	if (fscanf(f, "%lld", &v) != 1) {
+		fclose(f);
+		return 0;
+	}
+	fclose(f);
+	if (v < -10000000000LL || v > 10000000000LL) {
+		return 0;
+	}
+	*out = (int64_t)v;
+	return 1;
+}
+
+static void
+mondrian_clock_write_offset(int64_t off)
+{
+	char tmp[256];
+	FILE *f;
+
+	snprintf(tmp, sizeof(tmp), "%s.tmp", MONDRIAN_CLOCK_OFFSET_FILE);
+	f = fopen(tmp, "w");
+	if (f == NULL) {
+		return;
+	}
+	fprintf(f, "%lld\n", (long long)off);
+	fclose(f);
+	(void)rename(tmp, MONDRIAN_CLOCK_OFFSET_FILE);
+}
+
+/*
+ * Clock persistence (plan 2.3). The PMK8350 RTC ticks seconds but the AP can
+ * only read it; the kernel exposes its raw value as kern.mondrian_rtc and a
+ * validated wall-clock setter as kern.mondrian_clock. Keep offset = wall - rtc
+ * in the app container and apply rtc + offset on the first pass after boot,
+ * which overrides the fixed mondriantime build stamp. Any later NTP or host
+ * `rtc set` change is saved on the next pass.
+ */
+static void *
+mondrian_clock_sync(void *unused)
+{
+	int64_t off = 0;
+	int have = 0, have_off = 0, applied = 0, said = 0;
+
+	(void)unused;
+	for (;;) {
+		uint64_t rtc = 0;
+		size_t sz = sizeof(rtc);
+
+		if (sysctlbyname("kern.mondrian_rtc", &rtc, &sz, NULL, 0) == 0 &&
+		    rtc != 0 && rtc < 0xffffffffULL) {
+			struct timeval tv;
+			int64_t now;
+
+			if (!have) {
+				have = 1;
+				if (mondrian_clock_read_offset(&off)) {
+					have_off = 1;
+					applied = 1;
+				}
+			}
+			gettimeofday(&tv, NULL);
+			now = (int64_t)tv.tv_sec;
+			if (applied) {
+				int64_t target = (int64_t)rtc + off;
+
+				applied = 0;
+				if (target >= 1577836800LL &&
+				    target < 4102444800LL &&
+				    (now > target + 2 || now < target - 2)) {
+					uint64_t val = (uint64_t)target;
+
+					if (sysctlbyname("kern.mondrian_clock", NULL,
+					    NULL, &val, sizeof(val)) == 0) {
+						if (said++ < 8) {
+							say("MONDRIAN CLOCK: set %llu"
+							    " from rtc %llu + offset %lld\n",
+							    val, rtc, off);
+						}
+						gettimeofday(&tv, NULL);
+						now = (int64_t)tv.tv_sec;
+					}
+				}
+			}
+			if (now >= 1577836800LL && now < 4102444800LL) {
+				int64_t cur = now - (int64_t)rtc;
+				int64_t diff = cur - off;
+
+				if (diff < 0) {
+					diff = -diff;
+				}
+				if (!have_off || diff > 2) {
+					mondrian_clock_write_offset(cur);
+					if (said++ < 8) {
+						say("MONDRIAN CLOCK: saved offset"
+						    " %lld (wall %lld rtc %llu)\n",
+						    cur, now, rtc);
+					}
+					off = cur;
+					have_off = 1;
+				}
+			}
+		}
+		sleep(5);
+	}
+	return NULL;
+}
+
 static void
 start_heartbeat(void)
 {
 	pthread_t thread;
 
 	mondrian_main_thread = mach_thread_self();
+	if (getprogname() != NULL && strcmp(getprogname(), "SpringBoard") == 0) {
+		(void)pthread_create(&thread, NULL, mondrian_clock_sync, NULL);
+	}
 	/*
 	 * The heartbeat (30 log lines a process in the first minute) and the
 	 * display-link probe (two CADisplayLinks, 120 Hz and 60 Hz, on the main
