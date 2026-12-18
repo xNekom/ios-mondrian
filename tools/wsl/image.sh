@@ -42,7 +42,7 @@ if [ -z "${PREV_ARGS+x}" ]; then
 else
 	PREV="$PREV_ARGS"
 fi
-CM="${PREFIX_ARGS:+$PREFIX_ARGS }$CM $PREV ${EXTRA_ARGS:-}"
+CM="${PREFIX_ARGS:+$PREFIX_ARGS }$CM${PREV:+ $PREV}${EXTRA_ARGS:+ $EXTRA_ARGS}"
 # The PMK8350 RTC has never been set and the port has no RTC driver, so the
 # kernel gets its date from `mondriantime=<seconds since 1970>`
 # (xnu/patches-mondrian/0118). tools/phone-deploy.sh stamps it on the flash
