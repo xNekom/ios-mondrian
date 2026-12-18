@@ -354,6 +354,8 @@ struct eagl {
 	unsigned fetch_program_count;
 	bool program_reads_picture;     /* the program in use is one of those (flush_before_draw()) */
 	int fetch_run;                  /* previous draw read the picture (coalesced submits) */
+	GLuint dirty_fb[64];            /* framebuffers drawn into since the last submit */
+	unsigned dirty_fb_count;
 	unsigned plain_said;
 };
 
@@ -2005,6 +2007,7 @@ frame_end(struct eagl *e, bool finished)
 	e->fetch_flush_us = e->fetch_flush_n = e->fetch_flush_max = 0;
 	bzero(e->fetch_cause, sizeof(e->fetch_cause));
 	e->fetch_run = 0;
+	e->dirty_fb_count = 0;
 }
 
 #ifndef GL_BLEND
@@ -3974,6 +3977,10 @@ static int narrow_writes = 0;
  */
 static int coalesce_reads = 1;
 static int texture_written_submit = 1;
+/* Mode 10: a picture-read submit only when its own framebuffer was drawn into
+ * since the last submit. An earlier non-reading draw to another target does
+ * not need to be in memory for this draw's gl_LastFragData. */
+static int read_only_dirty_fb;
 
 /*
  * What each of those submits costs at the boundary: every glFlush below is a
@@ -3989,6 +3996,7 @@ flush_for(struct eagl *e, unsigned cause)
 	uint64_t took;
 
 	glFlush();
+	e->dirty_fb_count = 0;
 	took = now_us() - began;
 	if (took > e->fetch_flush_max) {
 		e->fetch_flush_max = took;
@@ -4028,6 +4036,36 @@ samples_written_texture(struct eagl *e)
 	return false;
 }
 
+/*
+ * The framebuffers drawn into since the last submit. Any flush submits all
+ * pending draws, so it clears the list; each draw adds the framebuffer it is
+ * about to render into. The picture-read rule in mode 10 only needs this
+ * draw's own target to have earlier draws in memory.
+ */
+static void
+dirty_mark(struct eagl *e)
+{
+	for (unsigned i = 0; i < e->dirty_fb_count; i++) {
+		if (e->dirty_fb[i] == e->framebuffer) {
+			return;
+		}
+	}
+	if (e->dirty_fb_count < sizeof(e->dirty_fb) / sizeof(e->dirty_fb[0])) {
+		e->dirty_fb[e->dirty_fb_count++] = e->framebuffer;
+	}
+}
+
+static bool
+framebuffer_dirty(struct eagl *e)
+{
+	for (unsigned i = 0; i < e->dirty_fb_count; i++) {
+		if (e->dirty_fb[i] == e->framebuffer) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void
 flush_before_draw(struct eagl *e)
 {
@@ -4058,7 +4096,8 @@ flush_before_draw(struct eagl *e)
 			e->written_count = 0;
 			e->fetch_flushes++;
 		} else if (program_read_submit &&
-		    (!coalesce_reads || e->fetch_run == 0)) {
+		    (!coalesce_reads || e->fetch_run == 0) &&
+		    (!read_only_dirty_fb || framebuffer_dirty(e))) {
 			flush_for(e, 0);
 			e->written_count = 0;
 			e->fetch_flushes++;
@@ -4134,7 +4173,8 @@ flush_stats_reset(struct eagl *e)
 static void
 flush_mode_poll(struct eagl *e)
 {
-	char first = 0;
+	char text[16];
+	ssize_t got;
 	int fd, mode = -1;
 
 	fd = open("/private/var/vm/mondrian-gl-flush", O_RDONLY);
@@ -4142,8 +4182,10 @@ flush_mode_poll(struct eagl *e)
 		flush_mode = -1;
 		return;
 	}
-	if (read(fd, &first, 1) == 1 && first >= '0' && first <= '9') {
-		mode = first - '0';
+	got = read(fd, text, sizeof(text) - 1);
+	if (got > 0) {
+		text[got] = '\0';
+		mode = atoi(text);
 	}
 	close(fd);
 	if (mode < 0 || mode == flush_mode) {
@@ -4166,6 +4208,7 @@ flush_mode_poll(struct eagl *e)
 	 *   7  picture-read submit + written-texture, no fetch flush
 	 *   8  the uncoalesced picture-read submit (runtime A/B)
 	 *   9  no picture-read submit, no written-texture submit, fetch flush
+	 *   10 picture-read submit only if the draw's own framebuffer was drawn into
 	 */
 	flush_draws = 2;
 	program_read_submit = 0;
@@ -4173,6 +4216,7 @@ flush_mode_poll(struct eagl *e)
 	coalesce_reads = 1;
 	texture_written_submit = 1;
 	fetch_flush_on = 1;
+	read_only_dirty_fb = 0;
 	switch (mode) {
 	case 0:
 		program_read_submit = 1;
@@ -4206,11 +4250,16 @@ flush_mode_poll(struct eagl *e)
 		program_read_submit = 1;
 		coalesce_reads = 0;
 		break;
+	case 10:
+		program_read_submit = 1;
+		read_only_dirty_fb = 1;
+		break;
 	default:
 		texture_written_submit = 0;
 		break;
 	}
 	e->written_count = 0;
+	e->dirty_fb_count = 0;
 	flush_stats_reset(e);
 	say("mondrian-gl: flush mode %d (%s), profile counters reset\n", mode,
 	    mode == 0 ? "default" :
@@ -4222,6 +4271,7 @@ flush_mode_poll(struct eagl *e)
 	    mode == 6 ? "narrow textures" :
 	    mode == 7 ? "no fetch flush" :
 	    mode == 8 ? "uncoalesced picture-read submit" :
+	    mode == 10 ? "picture-read submit only for a dirty framebuffer" :
 	    "written textures off");
 
 }
@@ -4707,6 +4757,7 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 	flush_before_draw(e);
 	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
+		dirty_mark(e);
 		glDrawArrays(mode, first, count);
 		group_draw_end(e, enabled);
 	} else {
@@ -4714,6 +4765,7 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 		if (plain && e->reads_picture) {
 			fetch_flush(e);                 /* (before the draw, not after it: see fetch_flush()) */
 		}
+		dirty_mark(e);
 		glDrawArrays(mode, first, count);
 		if (plain) {
 			plain_draw_end(e, enabled);
@@ -4803,6 +4855,7 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 	flush_before_draw(e);
 	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
+		dirty_mark(e);
 		glDrawElements(mode, count, type, indices);
 		group_draw_end(e, enabled);
 	} else {
@@ -4810,6 +4863,7 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 		if (plain && e->reads_picture) {
 			fetch_flush(e);
 		}
+		dirty_mark(e);
 		glDrawElements(mode, count, type, indices);
 		if (plain) {
 			plain_draw_end(e, enabled);
@@ -5165,6 +5219,7 @@ my_glDrawArraysInstancedEXT(void *context, GLenum mode, GLint first, GLsizei cou
 	flush_before_draw(e);
 	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
+		dirty_mark(e);
 		glDrawArraysInstancedEXT(mode, first, count, instances);
 		group_draw_end(e, enabled);
 	} else {
@@ -5172,6 +5227,7 @@ my_glDrawArraysInstancedEXT(void *context, GLenum mode, GLint first, GLsizei cou
 		if (plain && e->reads_picture) {
 			fetch_flush(e);
 		}
+		dirty_mark(e);
 		glDrawArraysInstancedEXT(mode, first, count, instances);
 		if (plain) {
 			plain_draw_end(e, enabled);
@@ -5215,6 +5271,7 @@ my_glDrawElementsInstancedEXT(void *context, GLenum mode, GLsizei count, GLenum 
 	flush_before_draw(e);
 	written_mark_draw(e);
 	if (group_draw_begin(e, enabled)) {
+		dirty_mark(e);
 		glDrawElementsInstancedEXT(mode, count, type, indices, instances);
 		group_draw_end(e, enabled);
 	} else {
@@ -5222,6 +5279,7 @@ my_glDrawElementsInstancedEXT(void *context, GLenum mode, GLsizei count, GLenum 
 		if (plain && e->reads_picture) {
 			fetch_flush(e);
 		}
+		dirty_mark(e);
 		glDrawElementsInstancedEXT(mode, count, type, indices, instances);
 		if (plain) {
 			plain_draw_end(e, enabled);
