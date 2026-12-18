@@ -1,0 +1,44 @@
+xnu 0675: skip the per-frame surface cache clean by default
+
+A same-kernel A/B with mondrianfb_fps=1 mjank=1: with the per-frame
+mondrian_fb_clean() (dc civac over each surface's lines) active, swipes read
+clean avg 507-614 us, copy avg 2.28-3.16 ms and 68-110 fps; with the clean
+skipped (mondrianfb_nocoh=1) clean is 0, copy avg 1.65-1.70 ms and the same
+swipes reach 114-119 fps (0 fence gate / 0 CRASH). Home, swipe and Settings
+screenshots are unchanged (pixel mean diff 0.03 on the home screen), so the
+surfaces on this port reach DRAM without the explicit clean. Make the clean
+off by default and keep mondrianfb_nocoh=0 as the A/B switch that turns it
+back on.
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -258,10 +258,14 @@
+  */
+ static int mondrian_fb_probe;
+ /*
+- * mondrianfb_nocoh=1 turns the clean below off, for the boot that shows what
+- * the copy sees without it.
++ * The cache clean before each copy cost 507-614 us of a ~2.3-3.2 ms copy at
++ * 110-119 fps. A same-kernel A/B (fps=1, mjank=1) with the clean off showed
++ * clean avg 0, copy avg 1.65-1.70 ms and 114-119 fps against 101-110, with
++ * home, swipe and Settings captures unchanged; the surfaces are written
++ * through the coherent CPU path here. Off by default; mondrianfb_nocoh=0
++ * turns the clean back on for the boot that wants the old path.
+  */
+-static int mondrian_fb_coherent = 1;
++static int mondrian_fb_coherent;
+ /*
+  * mondrianfb_nocopy=N: skip the panel copy for N seconds out of every ten.
+  * The copy is 2.8 ms of the 16.7 a frame has, so the question "would the
+@@ -1849,9 +1853,8 @@
+ 	{
+ 		int nocoh = 0;
+ 
+-		if (PE_parse_boot_argn("mondrianfb_nocoh", &nocoh, sizeof(nocoh)) &&
+-		    nocoh != 0) {
+-			mondrian_fb_coherent = 0;
++		if (PE_parse_boot_argn("mondrianfb_nocoh", &nocoh, sizeof(nocoh))) {
++			mondrian_fb_coherent = nocoh == 0;
+ 		}
+ 	}
+ 	(void)PE_parse_boot_argn("mfs", &mondrian_fb_scan, sizeof(mondrian_fb_scan));
