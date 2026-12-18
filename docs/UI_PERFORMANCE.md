@@ -2904,7 +2904,10 @@ stayed at the thermal-capped row 12/20 (2246 MHz) while the phone was at
 2 decaying to row 0/1 (787-921 MHz), domain 1 at rows 1-3 (768-998 MHz) and
 domain 0 following the background daemons at rows 7-12 (1132-1670 MHz);
 `thermal` read **36.5 C level 0** with `d0 9/14 1324 MHz d1 1/17 768 MHz
-d2 1/20 921 MHz`, and HTTPS still answered `status 200 bytes 577`.
+d2 1/20 921 MHz`, and HTTPS still answered `status 200 bytes 577`. During a
+Settings drag the ring now shows domain 2 at rows 17-18 (2822-2918 MHz) and
+domain 1 at rows 7-10 (1440-1651 MHz), where the X2 had been capped at row
+12 (2246 MHz).
 
 ### 3. The frame path is marginal
 
@@ -3877,7 +3880,13 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     fetch flush; 2.5 ms inside submits, 3.7 ms GL calls, 1.1 ms outside).
     Runtime flush modes 5 (no picture-read, narrow marks) and 6
     (picture-read + narrow marks) measured 26 and 30 submits a frame
-    against 22 for mode 0, so mode 0 stays. A single `RLT1` swipe is clamped
+    against 22 for mode 0, so mode 0 stays. A same-boot Settings scroll A/B
+    with runtime mode 10 (picture-read submit only when the draw's own
+    framebuffer was drawn into since the last submit; `dirty_fb` in
+    `eagl.c`) measured 18 submits a frame and 2401 us in GL calls for mode 0
+    against 16 submits and 2322 us for mode 10 (`program reads the picture`
+    5 -> 4, texture-written 12 -> 11, fetch 1); it stays an experiment until
+    the blur/switcher captures are checked on glass. A single `RLT1` swipe is clamped
     to 240 steps (about 1.92 s of touch), so a 20 s drag has to repeat
     shorter swipes. Idle on the same boot reads `fps 0`, `hz 60`, `kick
     0/0`, `gpuperf 2` and about 62 C level 0 after test activity; heat
