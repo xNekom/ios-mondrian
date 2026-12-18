@@ -1218,6 +1218,21 @@ and they stay in the ring after the gesture).
   a boot stage where the panel never left the logo, so no CA present had armed
   this timer.
 
+- **Auto-lock still does not fire with keepawake off (measured 2026-12-18).**
+  A test boot with `mondriankeepawake=0 mondrianautolock=30
+  mondrianfb_blank=0` logged `MONDRIAN PREF: auto-lock set to 30 s`, the
+  idle-timer hooks installed, `MONDRIAN UI: idle timer left armed
+  (mondriankeepawake=0)` and `MONDRIAN IDLE: no _idleTimerPolicyAggregator`.
+  The lock screen unlocked after boot and more than 100 s with no input later
+  produced no `panel blank`/`panel off`, no `MONDRIAN LOCK` change and no idle
+  lock. On the next boot the preference read `SBLockScreenAutoLockTime = 30`,
+  so the preference is not the blocker; SpringBoard's iOS 16 idle timer never
+  proposes locking on this port and the `_idleTimerPolicyAggregator` selector
+  is absent from `SBLockScreenManager`. Next: find the idle-timer provider /
+  policy path in iOS 16 SpringBoard and drive the existing panel blank/wake
+  (DCS `0x28`/`0x10`) from it. The daily image was restored with
+  `mondriankeepawake=1` afterwards.
+
 - **An app launch that times out freezes the compositor.** Measured chain, all
   in the ring: SpringBoard's launch thread waits on an `os_unfair_lock` inside
   `-[FBProcess bootstrapLock:]`, entered from
