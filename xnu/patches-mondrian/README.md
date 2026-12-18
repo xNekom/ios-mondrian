@@ -87,6 +87,7 @@ engages its long-press gestures for our HID button service
 | `0660` | sleep the ath11k bundle worker 4 ms when idle instead of 1 ms (~850 wakes/s before) while the busy path still spins without sleeping, and print `bundle_status` every 2000 loops instead of 500 |
 | `0661` | map each core to its EPSS domain by the ADT core number (`reg` Aff1<<8) instead of topology `cluster_id`, which `0347` collapses to the P/E type: domain 2 (X2) had no core and stayed at the thermal row 12/20 (2246 MHz) while domain 1 averaged A710s with the X2; each cluster now follows its own busy fraction and the X2 decays to row 0 when idle |
 | `0662` | point the Wi-Fi endpoint's MSI at a reserved scratch page at the top of the DMA arena instead of `BUNDLE_IOVA`, whose first allocation is `hal->rdp`: MSI writes were overwriting `rdp[0]` (REO2SW1's head pointer) with vector numbers, making the driver sweep stale REO descriptors (`invalid buf_id`, `invalid msdu len`, `msdu_done` drops) |
+| `0663` | free every GPU buffer in `freeAll()` (advancing an index while `bufferFree()` swap-removed entries left about half the array leaked on client close) and raise the per-client GPU buffer table from 8192 to 32768 with a 131072-slot hash, so a boot's GPU working set no longer hits `gem_new refused (buffer count)` and crashes `libOSMesa` under backboardd during repeated Control Center open/close |
 
 `0085` is the IOSurface + IOMobileFramebuffer pair. Each patch's symptom and
 the trap behind it are in `NOTES.md`. The series count in "Applying it" below is

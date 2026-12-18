@@ -3923,13 +3923,24 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     flush rule: at the same moment `MONDRIAN MEM` showed 6853 live GPU
     buffers (537 MiB), and after the respring the `mem` histogram read 10083
     live buffers / 662 MiB (5355 between 64 KiB and 1 MiB, 4694 below
-    64 KiB), so the 64 KiB freedreno heap blocks and their backing BOs
-    accumulate much faster than expected. Raising the limit alone only moves
-    the wall; the buffer retention needs fixing. As an immediate A/B for the
-    transitions, `/private/var/vm/mondrian-gl-flush` was switched to mode 12
-    (mode 11 plus the dirty-framebuffer rule, plain fetch flush kept on; 11
-    submits and 2172-2182 us GL calls in the measured A/B) without a
-    rebuild; the user check of that mode is pending.
+    64 KiB). The 8192 limit was simply below a boot's working set, which
+    already read 8007 buffers / 621 MiB right after a fresh boot; and
+    `freeAll()` advanced an index while `bufferFree()` swap-removed entries
+    and decremented `fBufferCount`, so a closing client freed only about half
+    its array and leaked the rest (respringing left 10083 buffers / 662 MiB
+    live). `0663` frees slot 0 until the array is empty and raises the
+    per-client table to 32768 buffers (131072 hash slots). Verified on a
+    fresh boot: 15 synthetic Control Center open/close cycles produced zero
+    `gem_new refused` lines and no backboardd crash (4857 buffers / 461 MiB
+    after the loop), and respringing SpringBoard dropped the count from 4857
+    to 169 buffers (83 MiB). Switching the runtime to mode 12 (mode 11 plus
+    the dirty-framebuffer rule, plain fetch flush kept on; 11 submits and
+    2172-2182 us GL calls in the measured A/B) did not remove the user's
+    switcher-preview or app-open/close glitches and lag on the phone, so
+    those transitions are not explained by mode 13's flush rules; the launch
+    zoom is still the 6-7 full-screen layer composite (42 ms/frame measured
+    on 2026-12-09, 18 submits / 3.9 ms inside and 5.7 ms GL calls per frame
+    in the mode-12 profile) and the snapshot/live-portal handoff stays open.
 
     **Idle logging and hook overhead removed (measured 2026-12-18).** The
     living ring was filling at 2.1-3.4 KB/s while the screen was still, and
