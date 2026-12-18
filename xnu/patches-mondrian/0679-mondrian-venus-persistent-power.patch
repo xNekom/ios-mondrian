@@ -1,0 +1,95 @@
+xnu 0679: keep Venus powered across userland decode sessions
+
+After 0678 the second Safari/avplay session reaches PAS auth_and_reset and
+resets the phone: a full PIL_SHUTDOWN between sessions leaves the port unable
+to re-authenticate (the donor venusd defaults its idle timeout to 0 for the
+same reason). Keep Venus power, SMMU, firmware and HFI system init up across
+sessions in the streaming worker; each userland session only opens and closes
+its HFI session.
+diff --git a/bsd/dev/mondrian_venus.c b/bsd/dev/mondrian_venus.c
+index f115673..e230ee1 100644
+--- a/bsd/dev/mondrian_venus.c
++++ b/bsd/dev/mondrian_venus.c
+@@ -448,6 +448,7 @@ struct mv_geom {
+ #define MV_AU_SLOT_SIZE (VENUS_BS_SIZE / 2u)
+ 
+ static int venus_server_mode;
++static int venus_server_up;
+ static volatile uint32_t mv_sess_active, mv_sess_req, mv_sess_stop;
+ static volatile uint32_t mv_hw_ready, mv_eos, mv_eos_done, mv_sess_error;
+ static volatile uint32_t mv_open_codec, mv_open_w, mv_open_h;
+@@ -3812,27 +3813,33 @@ venus_server_session(void)
+     int power_up = 0, hfi_open = 0, rc = -1;
+ 
+     bzero(&sc, sizeof(sc));
+-    if (venus_server_wait_fw(&source)) {
+-        goto out;
+-    }
+-    if (venus_core == 0 && venus_map_windows()) {
+-        goto out;
+-    }
+-    venus_log("server: power on");
+-    if (venus_power_on()) {
+-        goto out;
+-    }
+-    power_up = 1;
+-    if (venus_smmu_program()) {
+-        goto out;
+-    }
+-    if (venus_load_firmware(&source)) {
+-        goto out;
+-    }
+-    venus_queue_init();
+-    if (venus_uc_setup() || venus_ctrl_init() || venus_hfi_sys_init() ||
+-        venus_hfi_image_version()) {
+-        goto out;
++    if (!venus_server_up) {
++        if (venus_server_wait_fw(&source)) {
++            goto out;
++        }
++        if (venus_core == 0 && venus_map_windows()) {
++            goto out;
++        }
++        venus_log("server: power on");
++        if (venus_power_on()) {
++            goto out;
++        }
++        power_up = 1;
++        if (venus_smmu_program()) {
++            goto out;
++        }
++        if (venus_load_firmware(&source)) {
++            goto out;
++        }
++        venus_queue_init();
++        if (venus_uc_setup() || venus_ctrl_init() || venus_hfi_sys_init() ||
++            venus_hfi_image_version()) {
++            goto out;
++        }
++        venus_server_up = 1;
++        venus_log("server: Venus powered and firmware loaded");
++    } else {
++        venus_log("server: reusing powered Venus");
+     }
+     if (venus_server_hfi_open()) {
+         goto out;
+@@ -4275,6 +4282,19 @@ out:
+         (void)venus_hfi_drain(VENUS_HFI_SESSION_ID, VENUS_HFI_CMD_CLOSE,
+             500);
+     }
++    if (venus_server_up) {
++        /*
++         * 0679: keep power, SMMU and firmware up across userland sessions.
++         * A second PAS auth_and_reset after a full PIL_SHUTDOWN resets the
++         * phone (measured 2026-12-18; the donor venusd never full-downs for
++         * idleness). Each session only opens and closes its HFI session.
++         */
++        venus_log("server: leaving Venus powered for the next session");
++        venus_smmu_fault_dump();
++        mv_hw_ready = 0;
++        (void)next_in;
++        return rc;
++    }
+     if (rc == 0 || venus_pas_accepted) {
+         args[0] = VENUS_PAS_ID;
+         args[1] = 0;
