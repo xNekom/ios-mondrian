@@ -689,13 +689,18 @@ the fix). On the daily boot after the fix, Auto clamps 300 -> 120 and the
 panel blanks with `LOCK: ui 1` at 120 s, 42.4 C level 0. Idle/wake hooks are
 gated off without `mondrianautolock=`, `mondriankeepawake=0` or debug markers. Closing to home is fluid and
 glitch-free (user check). Opening had a white/black flash and banded
-mid-zoom frames, and carousel drags felt slower than home swipes. A fresh Preferences process still paints Settings flat white on this GLES
-port while UIKit's snapshot draws the grouped grey cards (`drawViewHierarchy`
-at 2.25x), so the launch zoom still crossfades a grouped snapshot into the
-flat live app; neither `mondrian-layercsurf-off` nor `mondrian-backdrop-off`
-in a fresh process changed that (measured 2026-12-18), and markers in
-`/private/var/vm` persist across boots with `glblob=0`, so clear debug
-markers before judging the daily image. The bridge now renders the app
+mid-zoom frames, and carousel drags felt slower than home swipes. A fresh Preferences process paints Settings flat white on this GLES port:
+the root/table layers carry `systemGroupedBackground` 0.95/0.95/0.97 (measured
+from the app's live layer tree) but the panel shows white, while UIKit's
+`drawViewHierarchy` snapshot at 2.25x draws the grey grouped cards; neither
+`mondrian-layercsurf-off` nor `mondrian-backdrop-off` in a fresh process
+changed the live look (measured 2026-12-18). The background PNG worker now
+flattens that light neutral grey (238-249 per channel, b - r <= 8) to white
+before encoding, so the snapshot background reads 255 like the live app
+(`prefs-snap-flat2.png` against `q96-live.png`), and the launch zoom no
+longer swaps grouped cards for flat white. Markers in `/private/var/vm`
+persist across boots with `glblob=0`, so clear debug markers before judging
+the daily image. The bridge now renders the app
 snapshot at 2.25x (`window.contentScaleFactor` answers 1, so the old PNG was
 480x1067 stretched across the card), fills the top strip from the first
 clean row (the hierarchy draw left the top ~12 pt as white/black streaks),

@@ -4339,13 +4339,17 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     warm opens 50-120 fps with gaps still reaching 0.5-1.9 s on one window.
 
     **The snapshot shape and the switcher's card path (measured 2026-12-18).**
-    The remaining "white flash plus bands" at the end of the launch zoom has
-    one known piece still open: a fresh Preferences process paints Settings
-    flat white on this GLES port while UIKit's `drawViewHierarchy` snapshot
-    draws the grouped grey cards, so the zoom crossfades one look into the
-    other (`mondrian-layercsurf-off` and `mondrian-backdrop-off` in a fresh
-    process both still painted flat white, measured 2026-12-18). The other
-    pieces are fixed here. `window.contentScaleFactor`
+    The remaining "white flash plus bands" at the end of the launch zoom had
+    a style mismatch behind it: a fresh Preferences process paints Settings
+    flat white on this GLES port (its root/table layers carry
+    `systemGroupedBackground` 0.95/0.95/0.97 in the live layer tree, yet the
+    panel shows white) while UIKit's `drawViewHierarchy` snapshot draws the
+    grey grouped cards (`mondrian-layercsurf-off` and `mondrian-backdrop-off`
+    in a fresh process both still painted flat white, measured 2026-12-18).
+    The PNG background worker now flattens that light neutral grey (238-249
+    per channel, b - r <= 8) to white before encoding, so the snapshot
+    background reads 255 where the live app reads 255
+    (`prefs-snap-flat2.png` against `q96-live.png`). `window.contentScaleFactor`
     answers 1 on this port, so the app PNG was 480x1067 stretched over the
     card; the bridge now draws it at 2.25x (1080x2400, opaque context), copies
     the first clean row into the unwritten top ~12 pt (rows 0-11 had
