@@ -61,6 +61,16 @@ static unsigned bridge_made;
 static unsigned bridge_hits;
 static unsigned bridge_empty;
 static bool bridge_log_started;
+static long long bridge_dbg_load_us;
+
+static long long
+bridge_now_us(void)
+{
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	return (long long)tv.tv_sec * 1000000LL + (long long)tv.tv_usec;
+}
 
 static void bridge_snapshot_hooks(void);
 static void bridge_fbs_hooks(void);
@@ -1388,7 +1398,9 @@ bridge_load_app_image(const char *bid)
 	unsigned i;
 	id path, image;
 	CGImageRef cg, filled;
+	long long load_start;
 
+	bridge_dbg_load_us = 0;
 	if (bid == NULL || bid[0] == '\0' || ui == Nil || str == Nil) {
 		return NULL;
 	}
@@ -1406,6 +1418,7 @@ bridge_load_app_image(const char *bid)
 			return bridge_app_snaps[i].image;
 		}
 	}
+	load_start = bridge_now_us();
 	path = ((id (*)(id, SEL, const char *))objc_msgSend)(
 	    ((id (*)(id, SEL))objc_msgSend)((id)str,
 	    sel_registerName("alloc")),
@@ -1431,6 +1444,15 @@ bridge_load_app_image(const char *bid)
 	}
 	bridge_remember_app_image(bid, filled, mtime);
 	CGImageRelease(filled);
+	bridge_dbg_load_us = bridge_now_us() - load_start;
+	if (bridge_dbg_load_us >= 500 &&
+	    bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
+		char dl[200];
+
+		snprintf(dl, sizeof(dl), "SWLIVE load %s %lld us",
+		    bid, bridge_dbg_load_us);
+		bridge_chain_line(dl);
+	}
 	for (i = 0; i < BRIDGE_SNAP_SLOTS; i++) {
 		if (bridge_app_snaps[i].image != NULL &&
 		    strcmp(bridge_app_snaps[i].bid, bid) == 0) {
@@ -2841,6 +2863,152 @@ bridge_tree_dump(id view, int depth, int *budget)
 	}
 }
 
+/*
+ * The five class searches a switcher page used to need were five separate
+ * recursive scans of its subtree, and the timer ran the whole page walk every
+ * 500 ms for the first three seconds of a switcher open - exactly when the
+ * user starts dragging between cards, and heavy enough that the walk had to
+ * be throttled later. Collect the parts in one pass, and remember a page's
+ * fixed snapshot image view so a settled page costs one property read.
+ */
+typedef struct {
+	id live;
+	id snap;
+	id liveRoot;
+	id shadow;
+	bool sceneInLive;
+} bridge_page_parts;
+
+static void
+bridge_collect_parts(id view, int depth, bool inLive,
+    bridge_page_parts *p)
+{
+	NSArray *kids;
+	unsigned n, i;
+	const char *cn;
+
+	if (view == nil || depth > 24) {
+		return;
+	}
+	cn = object_getClassName(view);
+	if (cn != NULL) {
+		if (p->live == nil &&
+		    strstr(cn, "SBDeviceApplicationSceneView") != NULL) {
+			p->live = view;
+		}
+		if (p->snap == nil &&
+		    strstr(cn, "SBAppSwitcherReusableSnapshotView") != NULL) {
+			p->snap = view;
+		}
+		if (p->liveRoot == nil &&
+		    strstr(cn, "SBHitTestExtendedView") != NULL) {
+			p->liveRoot = view;
+			inLive = true;
+		}
+		if (inLive &&
+		    strstr(cn, "SBDeviceApplicationSceneView") != NULL) {
+			p->sceneInLive = true;
+		}
+		if (p->shadow == nil &&
+		    strstr(cn, "SBAppSwitcherPageShadowView") != NULL) {
+			p->shadow = view;
+		}
+	}
+	if (![view respondsToSelector:sel_registerName("subviews")]) {
+		return;
+	}
+	kids = ((id (*)(id, SEL))objc_msgSend)(view,
+	    sel_registerName("subviews"));
+	n = kids != nil ? (unsigned)[kids count] : 0;
+	for (i = 0; i < n; i++) {
+		bridge_collect_parts([kids objectAtIndex:i], depth + 1,
+		    inLive, p);
+	}
+}
+
+#define BRIDGE_PGCACHE 8
+struct bridge_page_cache {
+	id snap;
+	id iv;
+	CGImageRef src;
+};
+
+static struct bridge_page_cache bridge_page_cache[BRIDGE_PGCACHE];
+
+static void
+bridge_page_cache_clear(void)
+{
+	unsigned i;
+
+	for (i = 0; i < BRIDGE_PGCACHE; i++) {
+		bridge_page_cache[i].snap = nil;
+		bridge_page_cache[i].iv = nil;
+		bridge_page_cache[i].src = NULL;
+	}
+}
+
+static bool
+bridge_page_cache_ok(id snap, CGImageRef src)
+{
+	unsigned i;
+
+	if (snap == nil || src == NULL) {
+		return false;
+	}
+	for (i = 0; i < BRIDGE_PGCACHE; i++) {
+		struct bridge_page_cache *e = &bridge_page_cache[i];
+		id image;
+		CGImageRef cg;
+
+		if (e->snap != snap || e->src != src || e->iv == nil) {
+			continue;
+		}
+		if (((BOOL (*)(id, SEL))objc_msgSend)(e->iv,
+		    sel_registerName("isHidden"))) {
+			return false;
+		}
+		if (![e->iv respondsToSelector:sel_registerName("image")]) {
+			return false;
+		}
+		image = ((id (*)(id, SEL))objc_msgSend)(e->iv,
+		    sel_registerName("image"));
+		if (image == nil || ![image respondsToSelector:
+		    sel_registerName("CGImage")]) {
+			return false;
+		}
+		cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(image,
+		    sel_registerName("CGImage"));
+		return cg == src;
+	}
+	return false;
+}
+
+static void
+bridge_page_cache_put(id snap, id iv, CGImageRef src)
+{
+	unsigned i;
+	unsigned slot = 0;
+
+	if (snap == nil || iv == nil || src == NULL) {
+		return;
+	}
+	for (i = 0; i < BRIDGE_PGCACHE; i++) {
+		if (bridge_page_cache[i].snap == snap) {
+			slot = i;
+			goto store;
+		}
+		if (bridge_page_cache[i].snap == nil) {
+			slot = i;
+			goto store;
+		}
+	}
+	slot = (unsigned)((unsigned long)snap % BRIDGE_PGCACHE);
+store:
+	bridge_page_cache[slot].snap = snap;
+	bridge_page_cache[slot].iv = iv;
+	bridge_page_cache[slot].src = src;
+}
+
 static void
 bridge_switcher_walk(id view, int depth, int mode)
 {
@@ -2854,9 +3022,17 @@ bridge_switcher_walk(id view, int depth, int mode)
 	cn = object_getClassName(view);
 	if (cn != NULL && strstr(cn, "SBAppSwitcherPageView") != NULL) {
 		static int dumped;
-		id live = bridge_find_view(view,
-		    "SBDeviceApplicationSceneView", 0);
+		bridge_page_parts parts;
+		id live, snap, liveRoot, shadow;
+		bool ready = false;
+		bool cache_hit = false;
 
+		memset(&parts, 0, sizeof(parts));
+		bridge_collect_parts(view, 0, false, &parts);
+		live = parts.live;
+		snap = parts.snap;
+		liveRoot = parts.liveRoot;
+		shadow = parts.shadow;
 		if (!dumped && mode != 0 &&
 		    bridge_file_on("/private/var/vm/mondrian-swlive-dump")) {
 			int budget = 120;
@@ -2866,11 +3042,6 @@ bridge_switcher_walk(id view, int depth, int mode)
 			bridge_tree_dump(view, 0, &budget);
 			bridge_chain_line("BRTREE end");
 		}
-		id snap = bridge_find_view(view,
-		    "SBAppSwitcherReusableSnapshotView", 0);
-		id liveRoot = bridge_find_view(view,
-		    "SBHitTestExtendedView", 0);
-		bool ready = false;
 
 		/*
 		 * The card's shadow view (SBAppSwitcherPageShadowView -> SBFView)
@@ -2884,9 +3055,6 @@ bridge_switcher_walk(id view, int depth, int mode)
 		 * mondrian-card-shadow puts it back for an A/B.
 		 */
 		{
-			id shadow = bridge_find_view(view,
-			    "SBAppSwitcherPageShadowView", 0);
-
 			if (shadow != nil && !((BOOL (*)(id, SEL))objc_msgSend)(
 			    shadow, sel_registerName("isHidden")) &&
 			    !bridge_file_on(
@@ -2920,10 +3088,25 @@ bridge_switcher_walk(id view, int depth, int mode)
 		 * presentation makes the snapshot (child above the portal)
 		 * cover the black portal for the whole gesture. */
 		if ((mode == 1 || mode == 2 || mode == 4) && snap != nil) {
-			if (bridge_fix_snapshot_image(view, snap)) {
+			char bid[96];
+			CGImageRef src = NULL;
+
+			bridge_card_bid(view, bid, sizeof(bid));
+			if (bid[0] == '\0') {
+				bridge_card_bid(snap, bid, sizeof(bid));
+			}
+			if (bid[0] != '\0') {
+				src = bridge_app_image_for(bid);
+			}
+			if (bridge_page_cache_ok(snap, src)) {
 				ready = true;
-			} else if (bridge_snapshot_ready(snap)) {
-				ready = true;
+				cache_hit = true;
+			} else {
+				if (bridge_fix_snapshot_image(view, snap)) {
+					ready = true;
+				} else if (bridge_snapshot_ready(snap)) {
+					ready = true;
+				}
 			}
 		}
 
@@ -2934,7 +3117,7 @@ bridge_switcher_walk(id view, int depth, int mode)
 			    sel_registerName("isHidden"));
 			CGFloat sa = ((CGFloat (*)(id, SEL))objc_msgSend)(snap,
 			    sel_registerName("alpha"));
-			bool pic = bridge_snapshot_ready(snap);
+			bool pic = ready || bridge_snapshot_ready(snap);
 			int state = (mode << 9) | ((int)pic << 8) |
 			    ((int)lh << 4) | ((int)(sa * 10.0f) & 0xf);
 
@@ -2950,8 +3133,7 @@ bridge_switcher_walk(id view, int depth, int mode)
 			}
 		}
 		if (live != nil && snap != nil && liveRoot != nil &&
-		    bridge_find_view(liveRoot,
-		    "SBDeviceApplicationSceneView", 0) != nil) {
+		    parts.sceneInLive) {
 			BOOL hidden = ((BOOL (*)(id, SEL))objc_msgSend)(
 			    liveRoot, sel_registerName("isHidden"));
 
@@ -3008,7 +3190,29 @@ bridge_switcher_walk(id view, int depth, int mode)
 				node = ((id (*)(id, SEL))objc_msgSend)(node,
 				    sel_registerName("superview"));
 			}
-			bridge_snapshot_reveal(snap, 0);
+			if (!cache_hit) {
+				char bid[96];
+				CGImageRef src = NULL;
+				id iv;
+
+				bridge_snapshot_reveal(snap, 0);
+				bridge_card_bid(view, bid, sizeof(bid));
+				if (bid[0] == '\0') {
+					bridge_card_bid(snap, bid, sizeof(bid));
+				}
+				if (bid[0] != '\0') {
+					src = bridge_app_image_for(bid);
+				}
+				iv = bridge_find_view(snap,
+				    "SBSwitcherSnapshotImageView", 0);
+				if (iv == nil) {
+					iv = bridge_find_view(snap,
+					    "UIImageView", 0);
+				}
+				if (src != NULL) {
+					bridge_page_cache_put(snap, iv, src);
+				}
+			}
 		}
 		return;
 	}
@@ -3036,6 +3240,10 @@ bridge_switcher_live_fix(void)
 	unsigned n, i;
 	static int last_presented = -1;
 	static unsigned open_ticks;
+	long long fix_start = bridge_now_us();
+	long long walk_us = 0;
+	long long fix_us;
+	bool mode_changed = false;
 
 	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") != 0) {
 		bridge_switcher_force = 0;
@@ -3158,6 +3366,7 @@ bridge_switcher_live_fix(void)
 			    (long long)tv.tv_sec,
 			    (long long)tv.tv_usec / 1000,
 			    (double)win_alpha, tx != nil ? 1 : 0);
+			mode_changed = true;
 			last_mode = mode;
 			if (bridge_file_on(
 			    "/private/var/vm/mondrian-swlive-dump")) {
@@ -3208,10 +3417,14 @@ bridge_switcher_live_fix(void)
 			}
 		}
 	}
+	if (mode == 0) {
+		bridge_page_cache_clear();
+	}
 	for (i = 0; i < n; i++) {
 		id w = [(NSArray *)wins objectAtIndex:i];
 		const char *cn = object_getClassName(w);
 		BOOL hidden;
+		long long wt;
 
 		if (cn == NULL || strstr(cn, "Switcher") == NULL) {
 			continue;
@@ -3219,8 +3432,21 @@ bridge_switcher_live_fix(void)
 		hidden = ((BOOL (*)(id, SEL))objc_msgSend)(w,
 		    sel_registerName("isHidden"));
 		if (!hidden || mode == 0) {
+			wt = bridge_now_us();
 			bridge_switcher_walk(w, 0, mode);
+			walk_us += bridge_now_us() - wt;
 		}
+	}
+	fix_us = bridge_now_us() - fix_start;
+	if (bridge_file_on("/private/var/vm/mondrian-swlive-dump") &&
+	    (force || mode_changed || fix_us >= 1500)) {
+		char tl[200];
+
+		snprintf(tl, sizeof(tl),
+		    "SWLIVE timing mode=%d force=%d total=%lld walk=%lld "
+		    "load=%lld us", mode, force, fix_us, walk_us,
+		    bridge_dbg_load_us);
+		bridge_chain_line(tl);
 	}
 }
 
