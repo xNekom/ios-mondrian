@@ -4039,6 +4039,52 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     it for an A/B. The user confirmed the glitch is gone after this boot;
     the UI is still laggy, which remains open.
 
+    **Lag after the switcher fix: GPU idle ramp and P-cluster clocks (measured
+    2026-12-18, diagnostic image with `mondrianfb_fps=1 mjank=1` and
+    `gpusubtime=1`).** With the GPU at the active OPP (900 MHz) synthetic home
+    swipes read `present 112 intf +105 tick 17 94 9 0` (panel 90-96/120, copy
+    avg ~2.3-4 ms, gap max 17-32 ms) and Settings scroll `present 114-115`/
+    `panel 107-111/120`; idle is `fps 0 hz 60 kick 0/0`. The idle vote drops
+    the GPU to 285 MHz after two 250 ms windows at <= 24 presented frames a
+    second (0644), and the wake waited for a finger down or two more windows:
+    during that ramp the mjank log read 16-32 ms per `gp submit` (fence pairs
+    `10145...11606`), `gpusubtime` split the slow calls as sync 17-87 us
+    against total 16-32 ms, so the time is in `mondrian_gpu_uc_submit`/the
+    fence queue and not `bufferSync`. The same boot's swaps stalled 40-100 ms
+    and the panel logged `panel 20/120` while the GPU climbed back. In
+    addition the 0661 governor used a cluster-average busy fraction with a
+    1/4-weight EMA; the A710 domain (three cores) sat near rows 6-10
+    (1324-1651 MHz) while a single render thread was the critical path, and
+    the X2 domain 1651-1996 MHz. `0664` votes the active GPU OPP from the
+    submit path as soon as work arrives after the idle vote (atomic 0/1/2
+    state shared with the framebuffer tick) and `0665` runs the governor at
+    100 Hz, follows the busiest core of the two performance domains, sets a
+    rising load at once and holds them at the top while a finger is down or
+    a frame was submitted or presented in the last 200 ms (10 ms tick,
+    `mondrian_cpufreq_active()` from `mondrian_gpu_uc_submit` and
+    `mondrian_gpu_note_present`), keeping the A510 cluster on its average
+    and smoothing, with a time-based 50 ms one-row decay. The first build
+    with both patches logged `active vote 13 (900 MHz) acked (submit)` on
+    the first frame after the idle vote and read `present 118` /
+    `tick 7 106 7 0` / `gap 8315/20151 us` on a home swipe at
+    2342-2995 MHz (against `present 112` before), but its fast attack also
+    pinned the A510 domain at row 13 while idle; the adjusted 0665 keeps the
+    A510 on the old smoothing. A continuous 1.8 s swipe on that earlier
+    build still read `present 108`, panel 101-106/120, 18 submits and
+    4989 us GL with d1/d2 at 1401-1651 MHz: the render thread migrates
+    across the P cores, so per-domain busy fractions each saw only part of
+    it. With the 200 ms frame-active hold and the A510 fix, two continuous
+    1.8 s home swipes at 40.4 C idle read `present` 104-111, panel
+    90-110/120, `fps 105-111`, tick 20-33 empty, `copy avg 2.3-2.8 ms`,
+    `gpuwait 0.26-0.58 ms`, gap max 20-27 ms, with d1/d2 at 2342-2995 MHz
+    while frames arrived and the A510 at row 1-3; the 112-cycle ceiling
+    remains eagl's ~5 ms GL frame (18 submits) plus the ~2.3 ms panel copy,
+    so 120 Hz on the home screen still needs fewer submits or a cheaper
+    frame. These diagnostic runs also drove
+    the SoC to 76-84 C and 0635 capped the clocks (level 1-3) within seconds
+    of continuous synthetic swipes, so short bursts at 42 C idle are required
+    to measure the governor without the thermal cap.
+
     **Idle logging and hook overhead removed (measured 2026-12-18).** The
     living ring was filling at 2.1-3.4 KB/s while the screen was still, and
     `MONDRIAN DRM: map handle` alone was 782 of the last 3000 lines: every

@@ -594,6 +594,27 @@ an old cached entry returns control status 8 (NOT_FOUND) in a loop. A
 `kAssociate` set therefore starts a fresh hardware scan first and joins from
 its results.
 
+**Fluidity after the switcher fix (measured 2026-12-18).** At the active GPU
+OPP (900 MHz) a synthetic home swipe presents 112/120 (`panel` 90-96/120),
+Settings scroll 114-115 (`panel` 107-111/120), idle `fps 0 hz 60 kick 0/0`.
+The idle vote (0644) drops the GPU to index 2 (285 MHz) after 500 ms at <= 24
+frames/s and the wake waited for a finger down or two presentation windows:
+the ramp logged 16-32 ms `gp submit` calls (sync only 17-87 us) and 40-100 ms
+swap gaps, with the panel at 20/120. `0664` wakes the active OPP from the
+submission path at once. `0665` runs the EPSS governor at 100 Hz with a
+time-based 50 ms one-row decay, follows the busiest core of the two
+performance domains (A710 and X2), sets a rising load immediately and holds
+them at the top while a finger is down or a frame was submitted/presented in
+the last 200 ms; the A510 domain keeps the average and smoothing because a
+fast attack there pinned it at row 13 (1804 MHz) while idle. At 40.4 C idle,
+two continuous 1.8 s home swipes read `present` 104-111 and `fps` 105-111
+with d1/d2 at 2342-2995 MHz while frames arrived; the remaining limit is
+eagl's ~5 ms GL frame (18 submits) plus the ~2.3 ms panel copy, not the
+clocks. Diagnostic loops of
+continuous swipes raise the SoC to 76-84 C and trigger the 0635 stepped caps
+(level 1-3), so measure short bursts from ~42 C idle. The runtime flush mode
+is 13 (the compiled default).
+
 **`SWLIVE` hides the live portal only on the presented switcher and reveals
 the snapshot earlier.** `SBMainSwitcherWindow` is visible during the app-open
 transition too; hiding the `SBHitTestExtendedView` live portal there leaves
