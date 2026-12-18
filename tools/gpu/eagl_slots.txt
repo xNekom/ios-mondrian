@@ -168,7 +168,7 @@
 0x12e0  glUniform2f
 0x12e8  glUniform3f
 0x12f0  glUniform4f
-0x12f8  glUniform1i
+0x12f8  glUniform1i                            hand  MONDIAN_GL_UNIFORM_1I
 0x1300  glUniform2i
 0x1308  glUniform3i
 0x1310  glUniform4i

@@ -258,6 +258,18 @@ struct image {
 	GLsizei width, height;
 };
 
+#define EAGL_SAMPLER_PROGRAMS   128
+#define EAGL_SAMPLER_UNITS      8
+
+/* One CoreAnimation program's sampler uniforms and the units they read. */
+struct eagl_sampler_program {
+	GLuint program;
+	uint8_t count;
+	bool unknown;                   /* an array or more than 8 samplers: all bound units */
+	GLint loc[EAGL_SAMPLER_UNITS];
+	int unit[EAGL_SAMPLER_UNITS];
+};
+
 struct eagl {
 	void *table[SLOTS];             /* [0] is the context itself: what every entry gets as its first argument */
 	id object;                      /* the EAGLContext */
@@ -356,6 +368,9 @@ struct eagl {
 	int fetch_run;                  /* previous draw read the picture (coalesced submits) */
 	GLuint dirty_fb[64];            /* framebuffers drawn into since the last submit */
 	unsigned dirty_fb_count;
+	struct eagl_sampler_program sampler_programs[EAGL_SAMPLER_PROGRAMS];
+	unsigned sampler_program_count;
+	struct eagl_sampler_program *samplers;  /* the one in use, NULL when not tracked */
 	unsigned plain_said;
 };
 
@@ -3932,10 +3947,18 @@ group_draw_end(struct eagl *e, const GLint enabled[4])
  * submission wrote. On this driver that read came back with pixels of another tile -- fragments
  * of other icons inside the blurred glass, changing while the glass moved -- until the batch was
  * ended before it: what the earlier draws wrote is then in memory, not only in the colour cache
- * the read does not see. One submit per run of such draws. On by default; glfbflush=0 turns it
- * off for the runtime experiments (mode 1 also disables it).
+ * the read does not see. One submit per run of such draws. Off in the compiled default since
+ * 2026-12-18 (the program-read submit with the dirty-framebuffer and sampled-unit checks keeps
+ * the pieces ordered); glfbflush=1 or runtime mode 0 arms it per boot.
  */
-static int fetch_flush_on = 1;
+/*
+ * Compiled default since 2026-12-18: the plain picture-read fetch flush is off;
+ * the picture-read submit (with dirty-framebuffer and sampled-unit checks) is
+ * the one that keeps the vibrant/blur pieces ordered. Runtime mode 0 (a
+ * mondrian-gl-flush file holding "0") restores the old fetch flush and all-unit
+ * checks without a rebuild.
+ */
+static int fetch_flush_on = 0;
 static unsigned fetch_flushes_told;
 
 /*
@@ -3980,7 +4003,11 @@ static int texture_written_submit = 1;
 /* Mode 10: a picture-read submit only when its own framebuffer was drawn into
  * since the last submit. An earlier non-reading draw to another target does
  * not need to be in memory for this draw's gl_LastFragData. */
-static int read_only_dirty_fb;
+static int read_only_dirty_fb = 1;
+/* The texture-written hazard checks only the units the current program's
+ * active sampler uniforms actually use (all bound units otherwise). Part of
+ * the compiled default since 2026-12-18; runtime mode 0 turns both off. */
+static int only_sampled_textures = 1;
 
 /*
  * What each of those submits costs at the boundary: every glFlush below is a
@@ -4017,14 +4044,17 @@ flush_for(struct eagl *e, unsigned cause)
  * (the Calendar icon / media button / switcher preview glitches of
  * 2026-12-17).
  */
+static uint32_t sampled_units(struct eagl *e);
+
 static bool
 samples_written_texture(struct eagl *e)
 {
 	if (!texture_written_submit) {
 		return false;
 	}
+	uint32_t units = only_sampled_textures ? sampled_units(e) : 0xff;
 	for (unsigned i = 0; i < 8; i++) {
-		if (e->bound[i] == 0) {
+		if (e->bound[i] == 0 || !(units & (1u << i))) {
 			continue;
 		}
 		for (unsigned k = 0; k < e->written_count; k++) {
@@ -4209,6 +4239,9 @@ flush_mode_poll(struct eagl *e)
 	 *   8  the uncoalesced picture-read submit (runtime A/B)
 	 *   9  no picture-read submit, no written-texture submit, fetch flush
 	 *   10 picture-read submit only if the draw's own framebuffer was drawn into
+	 *   11 only the texture units the current program samples are checked
+	 *   12 mode 11 plus the mode 10 dirty-framebuffer picture-read rule
+	 *   13 mode 12 with the plain picture-read fetch flush off
 	 */
 	flush_draws = 2;
 	program_read_submit = 0;
@@ -4217,9 +4250,13 @@ flush_mode_poll(struct eagl *e)
 	texture_written_submit = 1;
 	fetch_flush_on = 1;
 	read_only_dirty_fb = 0;
+	only_sampled_textures = 0;
 	switch (mode) {
 	case 0:
 		program_read_submit = 1;
+		fetch_flush_on = 1;
+		read_only_dirty_fb = 0;
+		only_sampled_textures = 0;
 		break;
 	case 1:
 		fetch_flush_on = 0;
@@ -4254,6 +4291,21 @@ flush_mode_poll(struct eagl *e)
 		program_read_submit = 1;
 		read_only_dirty_fb = 1;
 		break;
+	case 11:
+		program_read_submit = 1;
+		only_sampled_textures = 1;
+		break;
+	case 12:
+		program_read_submit = 1;
+		read_only_dirty_fb = 1;
+		only_sampled_textures = 1;
+		break;
+	case 13:
+		program_read_submit = 1;
+		read_only_dirty_fb = 1;
+		only_sampled_textures = 1;
+		fetch_flush_on = 0;
+		break;
 	default:
 		texture_written_submit = 0;
 		break;
@@ -4272,6 +4324,9 @@ flush_mode_poll(struct eagl *e)
 	    mode == 7 ? "no fetch flush" :
 	    mode == 8 ? "uncoalesced picture-read submit" :
 	    mode == 10 ? "picture-read submit only for a dirty framebuffer" :
+	    mode == 11 ? "written textures only on sampled units" :
+	    mode == 12 ? "dirty framebuffer and sampled units" :
+	    mode == 13 ? "mode 12 without fetch flush" :
 	    "written textures off");
 
 }
@@ -4284,6 +4339,9 @@ fetch_flush(struct eagl *e)
 	}
 	e->picture_read = true;
 	if (!fetch_flush_on) {
+		return;
+	}
+	if (read_only_dirty_fb && !framebuffer_dirty(e)) {
 		return;
 	}
 	flush_for(e, 3);
@@ -4628,6 +4686,97 @@ plain_draw_end(struct eagl *e, const GLint enabled[4])
 	}
 }
 
+static bool
+sampler_type(GLenum type)
+{
+	/* GL_SAMPLER_2D, _3D, _CUBE, _2D_SHADOW, _2D_ARRAY and the integer forms */
+	return type == 0x8b5e || type == 0x8b5f || type == 0x8b60 || type == 0x8b62 ||
+	    type == 0x8dc1 || type == 0x8dc4 || type == 0x8dc5 ||
+	    (type >= 0x8dca && type <= 0x8dd7);
+}
+
+static struct eagl_sampler_program *
+sampler_program_of(struct eagl *e, GLuint program)
+{
+	struct eagl_sampler_program *sp;
+
+	for (unsigned i = 0; i < e->sampler_program_count; i++) {
+		if (e->sampler_programs[i].program == program) {
+			return &e->sampler_programs[i];
+		}
+	}
+	if (program == 0 || e->sampler_program_count >= EAGL_SAMPLER_PROGRAMS) {
+		return NULL;
+	}
+	sp = &e->sampler_programs[e->sampler_program_count++];
+	memset(sp, 0, sizeof(*sp));
+	sp->program = program;
+	GLint uniforms = 0;
+	glGetProgramiv(program, 0x8b86, &uniforms);       /* GL_ACTIVE_UNIFORMS */
+	for (GLint i = 0; i < uniforms && i < 96; i++) {
+		GLchar name[96];
+		GLsizei length = 0, size = 0;
+		GLenum type = 0;
+		glGetActiveUniform(program, (GLuint)i, sizeof(name), &length, &size, &type, name);
+		if (!sampler_type(type)) {
+			continue;
+		}
+		if (size > 1 || sp->count >= EAGL_SAMPLER_UNITS) {
+			sp->unknown = true;
+			break;
+		}
+		GLint loc = glGetUniformLocation(program, name);
+		if (loc >= 0) {
+			sp->loc[sp->count] = loc;
+			sp->unit[sp->count] = 0;              /* GL's default sampler value */
+			sp->count++;
+		}
+	}
+	return sp;
+}
+
+static uint32_t
+sampled_units(struct eagl *e)
+{
+	struct eagl_sampler_program *sp = e->samplers;
+
+	if (sp == NULL) {
+		/* CoreAnimation's no-program filters we draw ourselves read units 0 and 1. */
+		return e->program == 0 ? 0x03 : 0xff;
+	}
+	if (sp->unknown) {
+		return 0xff;
+	}
+	uint32_t mask = 0;
+	for (uint8_t i = 0; i < sp->count; i++) {
+		if (sp->unit[i] >= 0 && sp->unit[i] < EAGL_SAMPLER_UNITS) {
+			mask |= 1u << sp->unit[i];
+		}
+	}
+	return mask;
+}
+
+static void
+my_glUniform1i(void *context, GLint location, GLint x)
+{
+	struct eagl *e = eagl_resolve(context);
+
+	EAGL_ENTER(e, MONDIAN_GL_UNIFORM_1I);
+	if (eagl_tracing) {
+		eagl_trace("glUniform1i(%d, %d)\n", location, x);
+	}
+	if (e->samplers != NULL && !e->samplers->unknown) {
+		for (uint8_t i = 0; i < e->samplers->count; i++) {
+			if (e->samplers->loc[i] == location) {
+				e->samplers->unit[i] = x;
+				break;
+			}
+		}
+	}
+	glUniform1i(location, x);
+	EAGL_LEAVE(e, MONDIAN_GL_UNIFORM_1I);
+}
+
 static void
 my_glUseProgram(void *context, GLuint program)
 {
@@ -4638,6 +4787,7 @@ my_glUseProgram(void *context, GLuint program)
 		eagl_trace("glUseProgram(%u)\n", program);
 	}
 	e->program = program;
+	e->samplers = sampler_program_of(e, program);
 	e->program_reads_picture = false;
 	for (unsigned i = 0; i < e->fetch_program_count; i++) {
 		if (e->fetch_programs[i] == program) {
@@ -6210,7 +6360,8 @@ install(void)
 		trace_lit = strstr(arguments, "gltrace_lit=1") != NULL;
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		fetch_offered = fetch_switch() && strstr(arguments, "glfetch=0") == NULL;
-		fetch_flush_on = strstr(arguments, "glfbflush=0") == NULL;
+		/* Off by default since 2026-12-18 (mode 13); glfbflush=1 arms it. */
+		fetch_flush_on = strstr(arguments, "glfbflush=1") != NULL;
 		if ((argument = strstr(arguments, "glflushdraws=")) != NULL) {
 			int draws = (int)strtoul(argument + 13, NULL, 10);
 

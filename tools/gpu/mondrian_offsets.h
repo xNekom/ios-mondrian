@@ -104,6 +104,7 @@
 #define MONDIAN_GL_COMPILE_SHADER               0x12a8
 #define MONDIAN_GL_LINK_PROGRAM                 0x12c0
 #define MONDIAN_GL_USE_PROGRAM                  0x12c8
+#define MONDIAN_GL_UNIFORM_1I                   0x12f8
 #define MONDIAN_GL_UNIFORM_MATRIX_4FV           0x1368
 #define MONDIAN_GL_BIND_FRAMEBUFFER             0x1508
 #define MONDIAN_GL_DELETE_FRAMEBUFFERS          0x1510
