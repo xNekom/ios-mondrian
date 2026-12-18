@@ -9432,6 +9432,29 @@ mondrian_idle_reset(id self, SEL cmd, id reason)
 	}
 }
 
+#define MONDRIAN_AUTOLOCK_DEFAULT 120
+
+/*
+ * The seconds the Auto idle descriptor is clamped to. A diagnostic boot can
+ * name its own with `mondrianautolock=N`; a daily boot with
+ * `mondriankeepawake=0` and no token gets the 120 s default (the provider's
+ * own 300 s default never fired because the telephony resets and duplicate
+ * layout proposals re-armed it; docs/UI_PERFORMANCE.md).
+ */
+static int
+mondrian_autolock_seconds(void)
+{
+	int seconds = boot_arg_int("mondrianautolock=", 0);
+
+	if (seconds > 0) {
+		return seconds;
+	}
+	if (boot_arg_set("mondriankeepawake=0")) {
+		return MONDRIAN_AUTOLOCK_DEFAULT;
+	}
+	return 0;
+}
+
 static void
 mondrian_idle_start(id self, SEL cmd)
 {
@@ -9471,7 +9494,7 @@ mondrian_idle_setdesc(id self, SEL cmd, id descriptor, id reason)
 		mondrian_idle_bt("setdesc");
 	}
 	if (descriptor != nil) {
-		int seconds = boot_arg_int("mondrianautolock=", 0);
+		int seconds = mondrian_autolock_seconds();
 
 		if (seconds > 0 && [descriptor respondsToSelector:
 		    sel_registerName("totalInterval")]) {
@@ -9539,6 +9562,26 @@ mondrian_idle_setdesc(id self, SEL cmd, id descriptor, id reason)
 static int mondrian_bl_connect(void);
 static io_connect_t mondrian_bl_conn;
 
+/*
+ * Selector 102 on the framebuffer user client: 0 asks the kernel to switch
+ * the panel off with DCS 0x28 and keep the frame in its own RAM; 1 wakes it
+ * (DCS 0x29) without waiting for a CoreAnimation present. This is the same
+ * path the power key uses, called from the SpringBoard idle/wake hooks so an
+ * iOS auto-lock really powers the panel down instead of leaving it scanning
+ * a black frame at 120 Hz (measured 2026-12-18: no panel blank lines in a
+ * 20-cycle keepawake=0 autolock soak).
+ */
+static void
+mondrian_panel_light_user(int on)
+{
+	uint64_t in = on ? 1 : 0;
+
+	if (mondrian_bl_connect()) {
+		IOConnectCallScalarMethod(mondrian_bl_conn, 102, &in, 1,
+		    NULL, NULL);
+	}
+}
+
 static void
 mondrian_wake_main(void *unused)
 {
@@ -9562,6 +9605,7 @@ mondrian_wake_main(void *unused)
 	}
 	if (!on && [bc respondsToSelector:
 	    sel_registerName("turnOnScreenFullyWithBacklightSource:")]) {
+		mondrian_panel_light_user(1);
 		((void (*)(id, SEL, long))objc_msgSend)(bc,
 		    sel_registerName("turnOnScreenFullyWithBacklightSource:"),
 		    1L);
@@ -9569,10 +9613,44 @@ mondrian_wake_main(void *unused)
 	}
 }
 
+/*
+ * Keep the panel power in step with SpringBoard's backlight from the main
+ * thread, so an idle lock blanks the panel with DCS 0x28 and a wake brings
+ * it back with 0x29. Only transitions are sent.
+ */
+static void
+mondrian_panel_sync(void *unused)
+{
+	static int last = -1;
+	Class bc_cls = objc_getClass("SBBacklightController");
+	id bc;
+	BOOL on = YES;
+
+	(void)unused;
+	if (bc_cls == Nil ||
+	    ![(id)bc_cls respondsToSelector:sel_registerName("sharedInstance")]) {
+		return;
+	}
+	bc = ((id (*)(id, SEL))objc_msgSend)((id)bc_cls,
+	    sel_registerName("sharedInstance"));
+	if (bc == nil) {
+		return;
+	}
+	if ([bc respondsToSelector:sel_registerName("screenIsOn")]) {
+		on = ((BOOL (*)(id, SEL))objc_msgSend)(bc,
+		    sel_registerName("screenIsOn"));
+	}
+	if ((int)on != last) {
+		last = (int)on;
+		mondrian_panel_light_user((int)on);
+	}
+}
+
 static void *
 mondrian_wake_poll(void *unused)
 {
 	uint64_t last = 0;
+	unsigned tick = 0;
 
 	(void)unused;
 	for (;;) {
@@ -9589,6 +9667,10 @@ mondrian_wake_poll(void *unused)
 				dispatch_async_f(dispatch_get_main_queue(), NULL,
 				    mondrian_wake_main);
 			}
+		}
+		if (++tick % 4 == 0) {
+			dispatch_async_f(dispatch_get_main_queue(), NULL,
+			    mondrian_panel_sync);
 		}
 		usleep(50000);
 	}
@@ -9886,7 +9968,7 @@ mondrian_idle_hooks(void)
 	Method m;
 
 	if (idle_on < 0) {
-		idle_on = boot_arg_int("mondrianautolock=", 0) > 0 ||
+		idle_on = mondrian_autolock_seconds() > 0 ||
 		    mondrian_file_on("/private/var/vm/mondrian-idledbg");
 	}
 	if (idle_on == 0) {
@@ -11979,11 +12061,321 @@ mondrian_hide_replica_for_launch(id view)
 	return 0;
 }
 
+/*
+ * Diagnostic only (gated by /private/var/vm/mondrian-launchdump): summarise
+ * the rows of a full-screen surface so the launch log shows whether the
+ * launch snapshot is white, black, magenta or banded.
+ */
+static void
+mondrian_surface_rows(IOSurfaceRef s, char *out, size_t len)
+{
+	static const int pc[5] = { 5, 25, 50, 75, 95 };
+	uint32_t seed = 0;
+	size_t w = IOSurfaceGetWidth(s), h = IOSurfaceGetHeight(s);
+	size_t row = IOSurfaceGetBytesPerRow(s);
+	const uint8_t *base, *p;
+	size_t used = 0;
+	int r, k;
+
+	out[0] = '\0';
+	if (w < 8 || h < 8 || row < w * 4 ||
+	    IOSurfaceLock(s, kIOSurfaceLockReadOnly, &seed) != 0) {
+		return;
+	}
+	base = IOSurfaceGetBaseAddress(s);
+	if (base == NULL) {
+		IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, &seed);
+		return;
+	}
+	for (r = 0; r < 5 && used + 24 < len; r++) {
+		size_t y = (h * (size_t)pc[r]) / 100;
+		unsigned rb = 0, gb = 0, bb = 0;
+		int n = 0;
+
+		p = base + y * row;
+		for (k = 0; k < 16; k++) {
+			size_t x = (w * (size_t)k) / 16 + w / 32;
+			const uint8_t *px = p + x * 4;
+
+			bb += px[0];
+			gb += px[1];
+			rb += px[2];
+			n++;
+		}
+		if (n > 0) {
+			used += (size_t)snprintf(out + used, len - used,
+			    "y%d=%02x%02x%02x ", pc[r],
+			    (rb / (unsigned)n) & 0xff,
+			    (gb / (unsigned)n) & 0xff,
+			    (bb / (unsigned)n) & 0xff);
+		}
+	}
+	IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, &seed);
+}
+
+/*
+ * True when the surface has no picture yet: every sampled pixel is black.
+ * The launch zoom's SBFullscreenZoomView snapshot is a 1440x3200 surface that
+ * still reads 000000 at +400 ms after setContents (measured 2026-12-18), so
+ * during the zoom the placeholder is a black sheet that covers the home
+ * screen and flashes before the app's own window draws. Hiding that view
+ * keeps the home screen behind the zoom until the app draws; the poll below
+ * restores it if the surface ever gets content.
+ */
+static int
+mondrian_surface_any_content(IOSurfaceRef s)
+{
+	uint32_t seed = 0;
+	size_t w, h, row;
+	const uint8_t *base;
+	int r, k, any = 0;
+
+	if (s == NULL) {
+		return 0;
+	}
+	w = IOSurfaceGetWidth(s);
+	h = IOSurfaceGetHeight(s);
+	row = IOSurfaceGetBytesPerRow(s);
+	if (w < 8 || h < 8 || row < w * 4) {
+		return 0;
+	}
+	if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, &seed) != 0) {
+		return 0;
+	}
+	base = IOSurfaceGetBaseAddress(s);
+	if (base != NULL) {
+		for (r = 0; r < 4 && !any; r++) {
+			size_t y = (h * (size_t)(20 + r * 20)) / 100;
+			const uint8_t *p = base + y * row;
+
+			for (k = 0; k < 4 && !any; k++) {
+				size_t x = (w * (size_t)(10 + k * 25)) / 100;
+				const uint8_t *px = p + x * 4;
+
+				if (px[0] > 12 || px[1] > 12 || px[2] > 12) {
+					any = 1;
+				}
+			}
+		}
+	}
+	IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, &seed);
+	return any;
+}
+
+struct mondrian_black_hold {
+	id view;
+	IOSurfaceRef surface;
+};
+static struct mondrian_black_hold mondrian_black_holds[4];
+
+static int
+mondrian_black_hold_find(id view)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		if (mondrian_black_holds[i].view == view) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void
+mondrian_black_hold_drop(int i)
+{
+	id view = mondrian_black_holds[i].view;
+	IOSurfaceRef s = mondrian_black_holds[i].surface;
+
+	mondrian_black_holds[i].view = nil;
+	mondrian_black_holds[i].surface = NULL;
+	if (s != NULL) {
+		CFRelease(s);
+	}
+	if (view != nil) {
+		[view release];
+	}
+}
+
+static void
+mondrian_black_hold_check(void)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		id view = mondrian_black_holds[i].view;
+
+		if (view == nil) {
+			continue;
+		}
+		if (mondrian_surface_any_content(mondrian_black_holds[i].surface)) {
+			if ([view respondsToSelector:sel_registerName("setHidden:")]) {
+				((void (*)(id, SEL, BOOL))objc_msgSend)(view,
+				    sel_registerName("setHidden:"), NO);
+			}
+			say("MONDRIAN LAUNCH: black zoom snapshot got content, shown\n");
+			mondrian_black_hold_drop(i);
+		} else if (mondrian_send(view, "superview") == nil) {
+			mondrian_black_hold_drop(i);
+		}
+	}
+}
+
+static void
+mondrian_launch_chain_text(id view, char *buf, size_t len)
+{
+	id node = view;
+	int depth;
+	size_t used = 0;
+
+	buf[0] = '\0';
+	for (depth = 0; node != nil && depth < 12 && used + 48 < len;
+	    depth++) {
+		const char *cn = object_getClassName(node);
+		int n = snprintf(buf + used, len - used, "%s%s",
+		    depth == 0 ? "" : " > ", cn != NULL ? cn : "?");
+
+		if (n < 0) {
+			break;
+		}
+		used += (size_t)n;
+		if (![node respondsToSelector:sel_registerName("superview")]) {
+			break;
+		}
+		node = ((id (*)(id, SEL))objc_msgSend)(node,
+		    sel_registerName("superview"));
+	}
+}
+
 static void
 mondrian_layer_set_contents(id self, SEL _cmd, id contents)
 {
 	CGImageRef fixed = NULL;
 	int owns = 0;
+
+	if (contents != nil &&
+	    access("/private/var/vm/mondrian-launchdump", F_OK) == 0) {
+		CFTypeID tid = CFGetTypeID((CFTypeRef)contents);
+
+		if (tid == CGImageGetTypeID() ||
+		    tid == IOSurfaceGetTypeID()) {
+			size_t w = tid == CGImageGetTypeID() ?
+			    CGImageGetWidth((CGImageRef)contents) :
+			    IOSurfaceGetWidth((IOSurfaceRef)contents);
+			size_t h = tid == CGImageGetTypeID() ?
+			    CGImageGetHeight((CGImageRef)contents) :
+			    IOSurfaceGetHeight((IOSurfaceRef)contents);
+
+			if (w >= 640 && h >= 1000) {
+				static unsigned lset;
+				id delegate = mondrian_send(self, "delegate");
+				char chain[420];
+				char line[640];
+
+				mondrian_launch_chain_text(delegate, chain,
+				    sizeof(chain));
+				if (lset++ < 80) {
+					char rows[160];
+
+					rows[0] = '\0';
+					if (tid == IOSurfaceGetTypeID()) {
+						mondrian_surface_rows(
+						    (IOSurfaceRef)contents, rows,
+						    sizeof(rows));
+					}
+					snprintf(line, sizeof(line),
+					    "MONDRIAN LSET: %s %zux%zu layer %s "
+					    "delegate %s %schain %s\n",
+					    tid == CGImageGetTypeID() ?
+					    "image" : "surface", w, h,
+					    object_getClassName(self),
+					    delegate != nil ?
+					    object_getClassName(delegate) : "nil",
+					    rows, chain);
+					say(line);
+				}
+				if (tid == IOSurfaceGetTypeID() && w >= 1000 &&
+				    h >= 1800 && lset < 20) {
+					IOSurfaceRef held_s = (IOSurfaceRef)contents;
+					int ms[4] = { 60, 140, 250, 400 };
+					int k;
+
+					CFRetain(held_s);
+					for (k = 0; k < 4; k++) {
+						int delay_ms = ms[k];
+						int last = (k == 3);
+
+						dispatch_after(dispatch_time(
+						    DISPATCH_TIME_NOW,
+						    (int64_t)delay_ms * NSEC_PER_MSEC),
+						    dispatch_get_main_queue(), ^{
+							char rr[160];
+							char ll[300];
+
+							rr[0] = '\0';
+							mondrian_surface_rows(held_s,
+							    rr, sizeof(rr));
+							snprintf(ll, sizeof(ll),
+							    "MONDRIAN SNAP-T: %dms %zux%zu %s\n",
+							    delay_ms,
+							    IOSurfaceGetWidth(held_s),
+							    IOSurfaceGetHeight(held_s),
+							    rr);
+							say(ll);
+							if (last) {
+								CFRelease(held_s);
+							}
+						});
+					}
+				}
+				if (delegate != nil && lset < 40) {
+					id held = [(id)delegate retain];
+
+					dispatch_after(dispatch_time(
+					    DISPATCH_TIME_NOW,
+					    150 * NSEC_PER_MSEC),
+					    dispatch_get_main_queue(), ^{
+						char lc[420];
+						char ll[640];
+						int hid = 0;
+						double al = -1.0;
+						CGRect fr = CGRectZero;
+
+						if ([held respondsToSelector:
+						    sel_registerName("isHidden")]) {
+							hid = (int)((BOOL (*)(id, SEL))
+							    objc_msgSend)(held,
+							    sel_registerName("isHidden"));
+						}
+						if ([held respondsToSelector:
+						    sel_registerName("alpha")]) {
+							al = (double)((CGFloat (*)(id, SEL))
+							    objc_msgSend)(held,
+							    sel_registerName("alpha"));
+						}
+						if ([held respondsToSelector:
+						    sel_registerName("frame")]) {
+							fr = ((CGRect (*)(id, SEL))
+							    objc_msgSend)(held,
+							    sel_registerName("frame"));
+						}
+						mondrian_launch_chain_text(held,
+						    lc, sizeof(lc));
+						snprintf(ll, sizeof(ll),
+						    "MONDRIAN LSET-LATE: %s "
+						    "%.0fx%.0f hidden %d alpha %.2f "
+						    "chain %s\n",
+						    object_getClassName(held),
+						    (double)fr.size.width,
+						    (double)fr.size.height,
+						    hid, al, lc);
+						say(ll);
+						[held release];
+					});
+				}
+			}
+		}
+	}
 
 	/*
 	 * The launch animation shows the wallpaper's poster replica behind the
@@ -12139,6 +12531,84 @@ sup_done:
 			CGColorRelease(background);
 		}
 		return;
+	}
+	/*
+	 * The launch zoom's full-screen snapshot arrives as an all-black
+	 * 1440x3200 IOSurface on a UIImageView inside SBFullscreenZoomView.
+	 * Hide it (unless the A/B marker asks to show it) until it has a
+	 * picture, so the zoom does not flash black over the home screen.
+	 */
+	if (fixed == NULL && contents != nil &&
+	    CFGetTypeID((CFTypeRef)contents) == IOSurfaceGetTypeID() &&
+	    getprogname() != NULL &&
+	    strcmp(getprogname(), "SpringBoard") == 0) {
+		size_t sw = IOSurfaceGetWidth((IOSurfaceRef)contents);
+		size_t sh = IOSurfaceGetHeight((IOSurfaceRef)contents);
+
+		if (sw >= 1000 && sh >= 1800) {
+			id bd = mondrian_send(self, "delegate");
+			const char *bn = bd != nil ?
+			    object_getClassName(bd) : NULL;
+
+			if (bd != nil && bn != NULL &&
+			    strcmp(bn, "UIImageView") == 0) {
+				int held = mondrian_black_hold_find(bd);
+
+				if (held >= 0) {
+					if (mondrian_surface_any_content(
+					    (IOSurfaceRef)contents)) {
+						if ([bd respondsToSelector:
+						    sel_registerName("setHidden:")]) {
+							((void (*)(id, SEL, BOOL))
+							    objc_msgSend)(bd,
+							    sel_registerName("setHidden:"),
+							    NO);
+						}
+						mondrian_black_hold_drop(held);
+					}
+				} else if (!mondrian_surface_any_content(
+				    (IOSurfaceRef)contents) &&
+				    !mondrian_file_on(
+				    "/private/var/vm/mondrian-black-zoom-show") &&
+				    [bd respondsToSelector:
+				    sel_registerName("setHidden:")]) {
+					int slot;
+
+					for (slot = 0; slot < 4; slot++) {
+						if (mondrian_black_holds[slot].view ==
+						    nil) {
+							break;
+						}
+					}
+					if (slot < 4) {
+						int ms;
+
+						((void (*)(id, SEL, BOOL))
+						    objc_msgSend)(bd,
+						    sel_registerName("setHidden:"),
+						    YES);
+						mondrian_black_holds[slot].view =
+						    [bd retain];
+						mondrian_black_holds[slot].surface =
+						    (IOSurfaceRef)contents;
+						CFRetain(contents);
+						say("MONDRIAN LAUNCH: hid black zoom"
+						    " snapshot\n");
+						for (ms = 100; ms <= 800;
+						    ms += 100) {
+							dispatch_after(dispatch_time(
+							    DISPATCH_TIME_NOW,
+							    (int64_t)ms *
+							    NSEC_PER_MSEC),
+							    dispatch_get_main_queue(),
+							    ^{
+								mondrian_black_hold_check();
+							});
+						}
+					}
+				}
+			}
+		}
 	}
 	if (fixed == NULL && contents != nil &&
 	    CFGetTypeID((CFTypeRef)contents) == CGImageGetTypeID() &&

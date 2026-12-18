@@ -1,0 +1,58 @@
+xnu 0668: expose panel light control for the SpringBoard idle/wake hooks
+
+The auto-lock soak (keepawake=0, autolock=15) completed 20/20 cycles but the
+ring had no panel blank/wake lines: SpringBoard turned the backlight to 0 and
+stopped CoreAnimation while the panel kept scanning a black frame at 120 Hz.
+The driver already switches the panel off with DCS 0x28 and back on with 0x29
+for the power key and its own timer, but an iOS idle lock never reaches those
+paths. Add IOMobileFramebuffer selector 102: input 0 asks the tick to blank
+the panel through the existing request path, input 1 cancels the hold and
+arms the DCS display-on write so a wake does not need a new present. Hook
+side: SpringBoard follows its backlight state and sends the selector on each
+transition, and the input waker sends the on value before it turns the screen
+back on (tools/mondrian-ui-hook.m).
+
+diff --git a/iokit/Kernel/arm/MondrianFramebuffer.cpp b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+--- a/iokit/Kernel/arm/MondrianFramebuffer.cpp
++++ b/iokit/Kernel/arm/MondrianFramebuffer.cpp
+@@ -171,6 +171,13 @@
+ 	 */
+ 	kMondrianFBGetInputCount           = 101,
+ 	/*
++	 * Panel power from the SpringBoard idle/wake hooks. Input 0 asks the
++	 * tick to switch the panel off with DCS 0x28 and keep the frame in
++	 * its own RAM (the power-key request path); input 1 cancels the hold
++	 * and arms DCS 0x29 so a wake needs no new present.
++	 */
++	kMondrianFBSetPanelLight           = 102,
++	/*
+ 	 * A level in 0..4095 (the panel's 12-bit DBV), the optional format
+ 	 * byte and the DCS command; 0x51 is "write display brightness".
+ 	 * The write leaves on the next vsync, so a slider costs one packet
+@@ -3958,6 +3965,26 @@
+ 		out[0] = fFB->fInputEvents;
+ 		outCount = 1;
+ 		break;
++	case kMondrianFBSetPanelLight:
++		if (args->scalarInputCount < 1) {
++			ret = kIOReturnBadArgument;
++			break;
++		}
++		if (args->scalarInput[0] != 0) {
++			fFB->fHoldBlank = false;
++			fFB->fBlankRequest = false;
++			if (fFB->fBlanked) {
++				fFB->fBlanked = false;
++				fFB->fBlankFirstPresent = 0;
++				fFB->fBlankPresents = 0;
++				fFB->fWakeArmedTicks = 0;
++				fFB->fPanelOnPending = true;
++				IOLog("MONDRIAN FB: panel on (user)\n");
++			}
++		} else if (!fFB->fBlanked) {
++			fFB->fBlankRequest = true;
++		}
++		break;
+ 	case kMondrianFBSetVSyncNotifications:
+ 		/*
+ 		 * setVSyncNotifications(functionAddress, userData): 0 disables.
