@@ -3907,6 +3907,30 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     0/0`, `gpuperf 2` and about 62 C level 0 after test activity; heat
     reduction remains open (`docs/MONDIAN_POWER.md`).
 
+    **User check of mode 13 and the repeated-Control-Center crash (measured
+    2026-12-18).** On the phone, mode 13's blur and home-page swipes are
+    fluid with no static glitches (home-page swipes still leave fluidity on
+    the table), but the app-switcher preview still glitches, the switcher is
+    less fluid than the rest of the UI, and opening an app and returning home
+    glitches and drags. Opening and closing Control Center several times
+    made the UI respring: a synthetic loop of ten top-right open / bottom-up
+    close swipes reproduced it in the same boot. The kernel log shows the
+    direct cause: `MondrianGPU: gem_new 0x8000 refused (buffer count) ...
+    bufs 8192` from backboardd, immediately followed by `CRASH backboardd
+    sig 11` (`far` inside `mondrian-gl.dylib`, through `flush_for` and
+    libOSMesa `glFlush`), exit status 0xb, and the launchd respring. It is
+    the per-client GPU buffer limit of `0654` being reached, not a mode-13
+    flush rule: at the same moment `MONDRIAN MEM` showed 6853 live GPU
+    buffers (537 MiB), and after the respring the `mem` histogram read 10083
+    live buffers / 662 MiB (5355 between 64 KiB and 1 MiB, 4694 below
+    64 KiB), so the 64 KiB freedreno heap blocks and their backing BOs
+    accumulate much faster than expected. Raising the limit alone only moves
+    the wall; the buffer retention needs fixing. As an immediate A/B for the
+    transitions, `/private/var/vm/mondrian-gl-flush` was switched to mode 12
+    (mode 11 plus the dirty-framebuffer rule, plain fetch flush kept on; 11
+    submits and 2172-2182 us GL calls in the measured A/B) without a
+    rebuild; the user check of that mode is pending.
+
     **Idle logging and hook overhead removed (measured 2026-12-18).** The
     living ring was filling at 2.1-3.4 KB/s while the screen was still, and
     `MONDRIAN DRM: map handle` alone was 782 of the last 3000 lines: every
