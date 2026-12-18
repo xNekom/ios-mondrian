@@ -465,7 +465,7 @@ main(int argc, char **argv)
 	 * holds, and re-set whatever moved. That separates "the set never took"
 	 * from "something reset it afterwards".
 	 */
-	if (hold) {
+	if (hold && access("/private/var/vm/mondrian-sound-bridge", F_OK) != 0) {
 		int i;
 
 		for (i = 0; i < 8; i++) {
@@ -611,7 +611,7 @@ main(int argc, char **argv)
 			 * start, which is how a stale tone-c kept sounding.
 			 */
 			{
-				FILE *pf = fopen("/private/var/vm/mondrian-sound-req",
+				FILE *pf = fopen("/private/var/tmp/mondrian-sound-req",
 				    "r");
 
 				if (pf != NULL) {
@@ -629,7 +629,7 @@ main(int argc, char **argv)
 			for (;;) {
 				char line[160] = "";
 				struct timespec ts = { 0, 50 * 1000 * 1000 };
-				FILE *sf = fopen("/private/var/vm/mondrian-sound-req",
+				FILE *sf = fopen("/private/var/tmp/mondrian-sound-req",
 				    "r");
 
 				if (sf != NULL) {

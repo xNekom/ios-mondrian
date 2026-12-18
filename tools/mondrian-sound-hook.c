@@ -3,12 +3,14 @@
  *
  * AudioServicesPlaySystemSound renders nothing on this port (measured
  * 2026-12-12, docs/MONDIAN_AUDIO.md), so the call becomes a request for the
- * hold aggregate to play a sound through the CPU audio path: write the WAV path
- * into /private/var/vm/mondrian-sound-req, which `mondrian-audio-aggregate
- * hold` polls. A dyld __interpose tuple is used instead of patching the
- * function's entry: the shared-cache page refuses to become writable
- * (mach_vm_protect answers 2, KERN_PROTECTION_FAILURE).
+ * hold aggregate to play a sound through the audio path: write the WAV path
+ * into /private/var/tmp/mondrian-sound-req, which `mondrian-audio-aggregate
+ * hold` polls (writable by uid 501; /private/var/vm is root-only). A dyld
+ * __interpose tuple is used instead of patching the function's entry: the
+ * shared-cache page refuses to become writable (mach_vm_protect answers 2,
+ * KERN_PROTECTION_FAILURE).
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,26 +36,27 @@ mondrian_sound_request(uint32_t id)
 		return;
 	}
 	last_ns = now;
-	fd = open("/private/var/vm/mondrian-sound-req",
+	fd = open("/private/var/tmp/mondrian-sound-req",
 	    O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd >= 0) {
 		static const char req[] = "/private/var/vm/mondrian-click.wav\n";
 
 		(void)write(fd, req, sizeof(req) - 1);
 		close(fd);
-		/*
-		 * The process's stdout is not the ring, so the line goes to
-		 * /dev/console explicitly: that is how the caller sees the
-		 * interposer fire.
-		 */
-		{
-			int c = open("/dev/console", O_WRONLY);
+	}
+	/*
+	 * The process's stdout is not the ring, so the line goes to /dev/console
+	 * explicitly: that is how the caller sees the interposer fire or why
+	 * the request could not be written.
+	 */
+	{
+		int c = open("/dev/console", O_WRONLY);
 
-			if (c >= 0) {
-				dprintf(c, "MONDRIAN SND: id %u -> click\n",
-				    (unsigned)id);
-				close(c);
-			}
+		if (c >= 0) {
+			dprintf(c, "MONDRIAN SND: id %u -> click%s (%s)\n",
+			    (unsigned)id, fd >= 0 ? "" : " FAILED",
+			    fd >= 0 ? "ok" : strerror(errno));
+			close(c);
 		}
 	}
 }
@@ -65,8 +68,8 @@ struct mondrian_interpose {
 
 __attribute__((used, section("__DATA,__interpose")))
 static const struct mondrian_interpose mondrian_sound_interpose = {
-	{ (const void *)mondrian_sound_request,
-	  (const void *)AudioServicesPlaySystemSound },
+	(const void *)mondrian_sound_request,
+	(const void *)AudioServicesPlaySystemSound,
 };
 
 /*
@@ -86,6 +89,6 @@ mondrian_sound_request_complete(uint32_t id, void (^completion)(void))
 
 __attribute__((used, section("__DATA,__interpose")))
 static const struct mondrian_interpose mondrian_sound_complete_interpose = {
-	{ (const void *)mondrian_sound_request_complete,
-	  (const void *)AudioServicesPlaySystemSoundWithCompletion },
+	(const void *)mondrian_sound_request_complete,
+	(const void *)AudioServicesPlaySystemSoundWithCompletion,
 };

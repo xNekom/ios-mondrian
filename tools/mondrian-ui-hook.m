@@ -12,6 +12,7 @@
 #import <mach-o/dyld.h>
 #import <sys/sysctl.h>
 #import <stdlib.h>
+#import <errno.h>
 #import <signal.h>
 #import <pwd.h>
 #import <grp.h>
@@ -17125,22 +17126,76 @@ install_screen_size_hooks(void)
  * not load it. The loaded dylib writes /private/var/vm/mondrian-sound-req, and
  * `mondrian-audio-aggregate hold` plays the click the file names.
  */
+/*
+ * The system-sound interposer must sit in this image: dyld processes an
+ * __interpose tuple when the image is loaded, so a dylib dlopen'd later did
+ * not rebind AudioServicesPlaySystemSound call sites already bound at launch.
+ * The marker gates only the request side; without it the original symbol runs.
+ */
+extern void AudioServicesPlaySystemSound(uint32_t id);
+extern void AudioServicesPlaySystemSoundWithCompletion(uint32_t id,
+    void (^completion)(void));
+
+struct mondrian_snd_tuple {
+	const void *replacement;
+	const void *replacee;
+};
+
+static void
+mondrian_snd_request(uint32_t id)
+{
+	if (mondrian_file_on("/private/var/vm/mondrian-sound-hook.on")) {
+		int fd = open("/private/var/tmp/mondrian-sound-req",
+		    O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		int ok = fd >= 0;
+
+		if (ok) {
+			static const char req[] =
+			    "/private/var/vm/mondrian-click.wav\n";
+
+			(void)write(fd, req, sizeof(req) - 1);
+			close(fd);
+		}
+		mondrian_probe_fmt("MONDRIAN SND: id %u -> click %s (%d)\n",
+		    (unsigned)id, ok ? "ok" : "FAILED", ok ? 0 : errno);
+	}
+}
+
+static void
+mondrian_snd_interpose(uint32_t id)
+{
+	/*
+	 * Do not call the original through dlsym(RTLD_NEXT): inside an
+	 * __interpose replacement that resolves back to this function and
+	 * recurses until the stack overflows. The original is a no-op here.
+	 */
+	mondrian_snd_request(id);
+}
+
+static void
+mondrian_snd_interpose_complete(uint32_t id, void (^completion)(void))
+{
+	mondrian_snd_request(id);
+	if (completion != NULL) {
+		completion();
+	}
+}
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct mondrian_snd_tuple mondrian_snd_interpose_tuple = {
+	(const void *)mondrian_snd_interpose,
+	(const void *)AudioServicesPlaySystemSound,
+};
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct mondrian_snd_tuple mondrian_snd_complete_interpose_tuple = {
+	(const void *)mondrian_snd_interpose_complete,
+	(const void *)AudioServicesPlaySystemSoundWithCompletion,
+};
+
 static void
 mondrian_sound_bridge_install(void)
 {
-	void *lib;
-
-	/*
-	 * Off unless asked for: a marker file arms it for one boot. The first
-	 * session with it loaded ended in a SpringBoard crash loop (sig 6, same
-	 * shape as the pre-existing AegirPoster one, cause not isolated), so the
-	 * default boot must not depend on it.
-	 */
-	if (access("/private/var/vm/mondrian-sound-hook.on", R_OK) != 0) {
-		return;
-	}
-	lib = dlopen("/private/var/vm/mondrian-sound-hook.dylib", RTLD_NOW);
-	mondrian_probe_fmt("MONDRIAN SND: interposer %p\n", lib);
 }
 
 /*
