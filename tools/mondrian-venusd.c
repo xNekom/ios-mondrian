@@ -122,7 +122,10 @@ frame_read_full(void *buf, size_t len)
 			return -1;
 		}
 		if (n == 0) {
-			return done == 0 ? 0 : -1;
+			/* EOS done: the kernel read returns 0 bytes. Returning 0
+			 * here would leave the previous header in h and resend the
+			 * last frame in a tight loop. */
+			return -1;
 		}
 		done += (size_t)n;
 	}
