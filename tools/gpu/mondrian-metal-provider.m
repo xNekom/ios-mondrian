@@ -304,6 +304,18 @@ mondrian_metal_loaded(void)
 		setenv("NMB_LOG_STDERR", "1", 1);
 		setenv("NATIVE_METAL_ABORT_PROBE", "1", 1);
 		mondrian_metal_logging = 1;
+	}
+	/*
+	 * NanoUniverse takes its renderer's device from its own sharedDevice
+	 * class, which is nil on this port: its first uniform buffer insert is
+	 * nil and AegirPoster aborts in a launch loop. Replace the renderer's
+	 * device with this port's unconditionally (the matching dealloc skip
+	 * that avoids its teardown trap lives in mondrian-inject.dylib); the
+	 * logging/journal trigger above is no longer needed for the hook.
+	 * /private/var/vm/mondrian-wp-keep-device restores the old failure for
+	 * an A/B.
+	 */
+	if (access("/private/var/vm/mondrian-wp-keep-device", F_OK) != 0) {
 		_dyld_register_func_for_add_image(mondrian_image_added);
 		mondrian_metal_watch_aegir();
 	}
@@ -453,14 +465,18 @@ mondrian_aegir_init(id self, SEL _cmd, id first, id second, id third)
 			id device = object_getIvar(result, ivar);
 			id ours = mondrian_layer_device();
 
-			mondrian_metal_say(
-			    "mondrian-metal: AegirRenderer device %s (%s)\n",
-			    device != nil ? class_getName(object_getClass(device)) : "nil",
-			    device != nil ? [[device name] UTF8String] : "-");
+			if (mondrian_metal_logging) {
+				mondrian_metal_say(
+				    "mondrian-metal: AegirRenderer device %s (%s)\n",
+				    device != nil ? class_getName(object_getClass(device)) : "nil",
+				    device != nil ? [[device name] UTF8String] : "-");
+			}
 			if (device != ours) {
 				object_setIvarWithStrongDefault(result, ivar, ours);
-				mondrian_metal_say(
-				    "mondrian-metal: AegirRenderer device replaced\n");
+				if (mondrian_metal_logging) {
+					mondrian_metal_say(
+					    "mondrian-metal: AegirRenderer device replaced\n");
+				}
 				/*
 				 * The teardown trap is an objc_release in NanoUniverse's
 				 * dealloc; one extra reference keeps this port's device out
@@ -501,9 +517,6 @@ mondrian_image_added(const struct mach_header *header, intptr_t slide)
 	Dl_info info;
 
 	(void)slide;
-	if (mondrian_metal_logging == 0) {
-		return;
-	}
 	memset(&info, 0, sizeof(info));
 	if (dladdr(header, &info) && info.dli_fname != NULL &&
 	    strstr(info.dli_fname, "NanoUniverse") != NULL) {

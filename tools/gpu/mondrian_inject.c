@@ -568,6 +568,53 @@ pui_install(void)
 	}
 }
 
+/*
+ * AegirPoster's Astronomy poster view traps in -[NUNIAstronomyVistaView
+ * dealloc] once its renderer's device is replaced (measured 2026-12-16: a
+ * SIGTRAP in NanoUniverse's teardown, and the extension then loops on
+ * check-in timeouts). Skipping that dealloc lets the poster check in and stay
+ * up; /private/var/vm/mondrian-wp-keep-dealloc restores the original for an
+ * A/B. Hook the class when NanoUniverse loads, silently (no per-dealloc log).
+ */
+static void (*wp_orig_dealloc)(id, SEL);
+static int wp_dealloc_hooked;
+
+static void
+wp_dealloc(id self, SEL _cmd)
+{
+	if (access("/private/var/vm/mondrian-wp-keep-dealloc", F_OK) == 0) {
+		wp_orig_dealloc(self, _cmd);
+	}
+}
+
+static void
+wp_image_added(const struct mach_header *header, intptr_t slide)
+{
+	Method *methods;
+	unsigned int count = 0, i;
+	Class cls;
+
+	(void)header;
+	(void)slide;
+	if (wp_dealloc_hooked) {
+		return;
+	}
+	cls = objc_getClass("NUNIAstronomyVistaView");
+	if (cls == Nil) {
+		return;
+	}
+	methods = class_copyMethodList(cls, &count);
+	for (i = 0; i < count; i++) {
+		if (strcmp(sel_getName(method_getName(methods[i])), "dealloc") == 0) {
+			wp_orig_dealloc = (void *)method_getImplementation(methods[i]);
+			method_setImplementation(methods[i], (IMP)wp_dealloc);
+			wp_dealloc_hooked = 1;
+			break;
+		}
+	}
+	free(methods);
+}
+
 __attribute__((constructor)) static void
 mondrian_inject(void)
 {
@@ -592,6 +639,10 @@ mondrian_inject(void)
 		return;
 	}
 	say("mondrian-gl: interposer armed in %s\n", name);
+	if (strstr(name, "Poster") != NULL) {
+		_dyld_register_func_for_add_image(wp_image_added);
+		wp_image_added(NULL, 0);
+	}
 	/*
 	 * What a poster extension can actually reach in its own address space.
 	 * The interposer only renders for a process that asks for an

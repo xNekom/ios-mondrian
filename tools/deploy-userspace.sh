@@ -16,6 +16,8 @@
 #                            silently falls back to Mesa GLES
 #   mondrian-ui-hook.dylib   the UI hook (the kernel's own copy needs a writable
 #                            /private/var/vm, which this unit has never had)
+#   mondrian-gl.dylib        the CoreAnimation GLES library (eagl.c over Mesa)
+#   mondrian-inject.dylib    the GL injector (also /usr/libexec for the hook)
 #   mondrian-sound-player    the one-shot aggregate player spawned on
 #                            AudioServicesPlaySystemSound requests
 #   mondrian-click.wav       the system-sound click it renders
@@ -39,6 +41,8 @@ cd "$here/.."
 M2V_DYLIB=${M2V_DYLIB:-out/m2v/out/libmondrianmetal.dylib}
 TURNIP=${TURNIP:-out/mesa-turnip/stage/libvulkan_freedreno.dylib}
 HOOK=${HOOK:-out/mondrian-ui-hook.dylib}
+GL=${GL:-out/gpu/mondrian-gl.dylib}
+INJECT=${INJECT:-out/gpu/mondrian-inject.dylib}
 SND_PLAYER=${SND_PLAYER:-out/mondrian-audio-aggregate}
 CLICK=${CLICK:-out/mondrian-click.wav}
 WALL=${WALL:-out/wallpaper.png}
@@ -76,6 +80,9 @@ PY
 push /private/var/vm/libmondrianmetal.dylib "$M2V_DYLIB" "mondrian-metal: loaded"
 push /private/var/vm/libvulkan_freedreno.dylib "$TURNIP" "Turnip"
 push /private/var/vm/mondrian-ui-hook.dylib "$HOOK" "MONDRIAN"
+push /private/var/vm/mondrian-gl.dylib "$GL" "mondrian-gl"
+push /private/var/vm/mondrian-inject.dylib "$INJECT" "mondrian-gl"
+push /usr/libexec/mondrian-inject.dylib "$INJECT" "mondrian-gl"
 push /private/var/vm/mondrian-sound-player "$SND_PLAYER" "MONDRIAN"
 push /private/var/vm/mondrian-click.wav "$CLICK" "RIFF"
 push /private/var/vm/mondrian-wallpaper.png "$WALL" "IHDR"
