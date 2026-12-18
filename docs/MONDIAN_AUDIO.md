@@ -34,16 +34,23 @@ mediaserverd` (SIGKILL by SpringBoard) still appears once per boot and is not
 this crash. `tools/mondrian-vad-restore.c` accepts
 `/private/var/vm/mondrian-vad-park` to move the plug-in back for recovery.
 With the `__interpose` tuple inside `mondrian-ui-hook.m` (an `__interpose`
-dylib dlopen'd later did not rebind calls already bound at launch), the marker
-`/private/var/vm/mondrian-sound-hook.on`, and the bridge (`mondrian-audio-
-aggregate hold` with `/private/var/vm/mondrian-sound-bridge`), a
-`AudioServicesPlaySystemSound(1104)` call now logs `MONDRIAN SND: id 1104 ->
-click ok (0)`, writes `/private/var/tmp/mondrian-sound-req` (uid 501 cannot
-write `/private/var/vm`), and the bridge logs `MONDRIAN AGG: system sound 1104
-sent`, `MONDRIAN AGG: bridge ioproc 0 start 0`, `MONDRIAN ADSP: client: start
-io 2 at 48000 Hz (node 48000 Hz)`, `client: write 1024 frames` and `audio node:
-PCM 256 frames` with no `CRASH mediaserverd`. It remains off by default
-because the held aggregate costs ~53% of a core.
+dylib dlopen'd later did not rebind calls already bound at launch),
+`AudioServicesPlaySystemSound(1104)` reaches the node on the daily boot
+through a one-shot player and no held aggregate (measured 2026-12-18). The
+hook writes `1104 <monotonic-ns>` to `/private/var/tmp/mondrian-sound-req`
+(uid 501 cannot write `/private/var/vm`); SpringBoard's 10 Hz watcher spawns
+`/private/var/vm/mondrian-sound-player play /private/var/vm/mondrian-click.wav`,
+which creates the aggregate, starts IO and exits. Ring: `MONDRIAN SND: id 1104
+-> click ok`, `MONDRIAN AGG: play ...`, `client: start io 2 at 48000 Hz`,
+`start -> 0 (+95..128 ms)`, `first frames (+121 ms)`, `played 2880 frames, peak
+19221 (+145 ms)`, `audio node: PCM 256 frames peak 32768`, `stop -> 0`,
+`played pid ... status 0x0`. A second 1104 in the same boot plays again, and
+there are 0 `CRASH mediaserverd`. Without `/private/var/vm/mondrian-sound-debug`
+the player's stdout goes to `/dev/null` and only the kernel `start io`/`PCM`
+lines appear; idle cost is the 100 ms file poll and no audio client (thermal
+40.4 C level 0 after the test). `tools/deploy-userspace.sh` pushes the player
+and click. The held `mondrian-audio-aggregate hold` bridge remains diagnostic
+only because it costs ~53% of a core.
 
 **System sounds do not reach the HAL (measured 2026-12-11).** With the aggregate
 held, `'dOut'` and `'sOut'` on the system object both name it
@@ -92,7 +99,8 @@ cluster at row 12/20; killing it dropped the temperature from 59.9 to 56.0 C in
 13 s. The hook now spawns the hold client only when
 `/private/var/vm/mondrian-audio-hold` exists, and the client's default `hold`
 path sleeps in `pause()` instead of starting the bridge; create the marker
-before boot for an audio experiment.
+before boot for an audio experiment. The daily system-sound path is the
+one-shot player above and never starts this hold client.
 
 **The bridge's player half works; `peak 0` was a DSP-only metric (measured
 2026-12-12).** With `/private/var/vm/mondrian-sound-bridge` present,
@@ -149,13 +157,14 @@ is not an `AudioServicesPlaySystemSound` call in the hooked processes, and
 `com.apple.preferences.sounds.plist` does not exist on this root to say whether
 the setting is even on.
 
-**The interposer is off by default.** The first session with the separate
-dylib loaded ended in a SpringBoard crash loop (`CRASH SpringBoard sig 6`, 140
-crashes, black screen); deleting the dylib and rebooting brought the UI back,
-and the signature matched the pre-existing AegirPoster one. The marker
-`/private/var/vm/mondrian-sound-hook.on` still gates the request side and
-`/private/var/vm/mondrian-sound-bridge` gates the aggregate bridge, so a
-default boot never depends on it.
+**The interposer is always in the UI hook; the player file enables it.** The
+first session with the separate dylib loaded ended in a SpringBoard crash loop
+(`CRASH SpringBoard sig 6`, 140 crashes, black screen); deleting the dylib and
+rebooting brought the UI back, and the signature matched the pre-existing
+AegirPoster one. The interpose tuple now lives in `tools/mondrian-ui-hook.m`
+and has booted without that loop (measured 2026-12-18); its replacement only
+writes a request when `/private/var/vm/mondrian-sound-player` exists, so the
+deployed player turns system sounds on and removing it turns them off.
 
 **AegirPoster crash-loops on the current root (measured 2026-12-12).** The ring
 carries repeated `CRASH AegirPoster[...] sig 6` with the same `pc 0x1d2b5f198`

@@ -281,8 +281,8 @@ the header's timestamp and `MONDRIAN GLBLOB ... -> 0` before trusting a hook cha
 
 Current blockers, in order:
 
-1. **Audio: the DSP graph is the default path; system sounds never start
-   I/O and `mediaserverd` crashes twice per boot.** The speaker path is
+1. **Audio: the DSP graph is the default path; system sounds play through a
+   one-shot aggregate and `mediaserverd` stays up.** The speaker path is
    proven on both paths: with `adspkeepgraph=1` the DSP graph plays, and the
    CPU path with `mondrianaudioprobe=2` plays a WAV through the aggregate
    (369465 frames, both AW88261 at `0x0311`, user-confirmed audible;
@@ -294,13 +294,18 @@ Current blockers, in order:
    idle reading unchanged for 14 min. `0643` rate-limits the graph's `gpr rx`
    flood so an idle graph no longer writes ~100 lines a second to the ring and
    UFS. With VirtualAudio live (2026-12-18, top of the audio doc), AudioQueue/AVPlayer
-   play and `AudioServicesPlaySystemSound(1104)` through the UI-hook
-   `__interpose` plus the `mondrian-audio-aggregate hold` bridge logs
-   `MONDRIAN SND: id 1104 -> click ok`, `client: start io 2 at 48000 Hz` and
-   `PCM 256 frames` with 0 crashes. The bridge stays off by default because the
-   held aggregate costs ~53% of a core; a cheaper daily path and the LPASS SWR
-   master for the microphone and haptics DAC remain open
-   (`docs/REFERENCE_FINDINGS.md`).
+   play and `AudioServicesPlaySystemSound(1104)` reaches the node on the daily
+   boot: the UI-hook `__interpose` writes `1104 <ns>` to
+   `/private/var/tmp/mondrian-sound-req`, SpringBoard's 10 Hz watcher spawns
+   the one-shot `/private/var/vm/mondrian-sound-player play .../mondrian-click.wav`,
+   and the ring shows `MONDRIAN SND: id 1104 -> click ok`, `client: start io 2
+   at 48000 Hz`, `start -> 0 (+95..128 ms)`, `first frames (+121 ms)`, `PCM 256
+   frames peak 32768`, `stop -> 0` and 0 `CRASH mediaserverd`; a repeat 1104 in
+   the same boot plays again and a quiet boot logs only the kernel lines. Idle
+   cost is the file poll, no held aggregate (the old hold bridge costs ~53% of
+   a core and stays diagnostic); thermal 40.4 C level 0 after the test. An ear
+   check of the click and the LPASS SWR master for the microphone and haptics
+   DAC remain open (`docs/REFERENCE_FINDINGS.md`).
 2. **Wi-Fi: Settings lists networks and joins WPA2-PSK; the system surface
    works.** `0636` publishes the Apple80211 user client and ioctl handler and
    reports class-6 KEV events; with the ADT `wlan` node in `tools/mkadt.py`
