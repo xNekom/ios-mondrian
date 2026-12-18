@@ -1,0 +1,63 @@
+xnu 0662: keep the Wi-Fi MSI target off the REO ring head pointer
+
+`0615` pointed the endpoint's MSI writes at BUNDLE_IOVA, the arena's first
+page. The first DMA allocation in that arena is ath11k_hal_srng_init()'s rdp
+array, so rdp[0] - the REO2SW1 destination ring head pointer that
+ath11k_hal_srng_access_begin() reads - was overwritten on every Wi-Fi
+interrupt with the MSI data (the vector number). Measured 2026-12-18 with
+debug prints in hal.c: rdp[0] read 5, 15, 21, 14... while the ring held more
+than 20 fresh descriptors (a real HP of 2240 appeared once between MSI
+writes); the driver then believed the ring had wrapped, walked it through
+stale descriptors and logged invalid buf_id, invalid msdu len and msdu_done
+drops. Reserve the last page of the arena for the MSI target:
+bundle_dma_alloc() stops one page short of the end and bundle_msi_target()
+points the endpoint there, so the ignored MSI writes land on a scratch page
+no ring or buffer uses.
+
+diff --git a/bsd/dev/mondrian_wifi_bundle.c b/bsd/dev/mondrian_wifi_bundle.c
+--- a/bsd/dev/mondrian_wifi_bundle.c
++++ b/bsd/dev/mondrian_wifi_bundle.c
+@@ -75,6 +75,13 @@
+ #define BUNDLE_ARENA_MAX	(32UL * 1024 * 1024)
+ #define BUNDLE_ARENA_MIN	(8UL * 1024 * 1024)
+ #define BUNDLE_FW_SCRATCH	(8UL * 1024 * 1024)
++/*
++ * One page at the top of the arena is reserved for the endpoint's MSI writes.
++ * They used to land on BUNDLE_IOVA, the arena's first page, which is hal->rdp
++ * (REO2SW1's head pointer word): every Wi-Fi interrupt overwrote HP with the
++ * MSI vector number and the driver swept the ring through stale descriptors.
++ */
++#define BUNDLE_MSI_SCRATCH	0x1000u
+ 
+ static vm_offset_t bundle_arena;
+ static vm_size_t bundle_arena_bytes;
+@@ -287,7 +294,8 @@
+ 			    bundle_arena_used, aligned - bundle_arena_used, 0);
+ 			bundle_arena_used = aligned;
+ 		}
+-		if (bundle_arena_used + need > bundle_arena_bytes ||
++		if (bundle_arena_used + need >
++		    bundle_arena_bytes - BUNDLE_MSI_SCRATCH ||
+ 		    bundle_dma_nblocks >= BUNDLE_DMA_BLOCKS) {
+ 			BUNDLE_LOG("dma arena exhausted n=0x%lx used=0x%x of 0x%lx",
+ 			    (unsigned long)n, bundle_arena_used,
+@@ -531,11 +539,16 @@
+ bundle_msi_target(uint32_t *lo, uint32_t *hi, uint32_t *data)
+ {
+ 
+-	if (bundle_arena == 0) {
++	if (bundle_arena == 0 || bundle_arena_bytes <= BUNDLE_MSI_SCRATCH) {
+ 		return -1;
+ 	}
+-	*lo = (uint32_t)BUNDLE_IOVA;
+-	*hi = (uint32_t)(BUNDLE_IOVA >> 32);
++	{
++		uint64_t msi = BUNDLE_IOVA + bundle_arena_bytes -
++		    BUNDLE_MSI_SCRATCH;
++
++		*lo = (uint32_t)msi;
++		*hi = (uint32_t)(msi >> 32);
++	}
+ 	*data = 0;
+ 	return 0;
+ }
