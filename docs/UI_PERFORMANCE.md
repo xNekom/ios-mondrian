@@ -3982,7 +3982,21 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     coalescing rule is the culprit, otherwise the snapshot/live-portal
     handoff and the display double buffer are next. Static captures of the
     home screen, Settings and Control Center are clean in mode 0, so the
-    artefacts are confined to transitions. The same build
+    artefacts are confined to transitions. The user reported the flicker
+    persisting in mode 8 as well, and a boot with `mondrianfb_dbuf=0`
+    (single buffer, `double buffer 0 front 0xb8000000 draw 0xb8000000`) also
+    still flickered: every `eagl` flush rule and the display double buffer
+    are ruled out. In `tools/mondrian-layer-bridge.m`, `bridge_switcher_walk`
+    was then found to treat `mode == 2` (an active gesture transaction,
+    documented right above as "leave the portal alone while a gesture
+    transaction is active; only hand off on the settled switcher (mode 1)")
+    like the settled switcher (`mode != 0`): during an interactive app
+    close/drag it hid the live portal and swapped in the snapshot mid-gesture,
+    the flicker and bands reported for app open/close. The handoff now runs
+    only for `mode == 1` (mode 0 still restores the hidden portal; mode 2
+    changes nothing), built and pushed to `/private/var/vm/mondrian-layer-bridge.dylib`
+    (read back sha256 `fd6092c9…`). The daily image was restored (`dbuf=1`,
+    mode 12) with the new bridge. The same build
     re-tested mode 4 (no picture-read submit): home/close frames fell to
     **5-7 submits/frame** (0 picture-read, 4 texture-written, 1 fetch) with
     2.1-2.9 ms inside submits, but a static Control Center capture in mode 4
