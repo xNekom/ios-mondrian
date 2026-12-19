@@ -72,6 +72,6 @@ timeout 120 $R screen "$OUT/$LABEL-off.png" >/dev/null 2>&1 || true
 for phase in on off; do
 	echo "== $phase"
 	strings "$OUT/ring-$LABEL-$phase.txt" | grep -a -E \
-		'mondrian-gl: scissor blit|mondrian-gl: submits:|mondrian-gl: after [0-9]+ frames|MONDRIAN FB: fps' |
-		tail -8
+		'mondrian-gl: scissor blit|mondrian-gl: submits:|mondrian-gl: after [0-9]+ frames|frames ended on big cores|MONDRIAN FB: fps' |
+		tail -10
 done
