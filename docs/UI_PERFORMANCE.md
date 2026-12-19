@@ -3344,7 +3344,10 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
   eight panel rows over the ring about 30 times a second and counts the
   changes: that is the frame rate the eye gets. `fps` counts swaps, `present`
   counts the driver's own presents and `mondrian-gl: rate` only sees frames
-  that end in the GL shim's flush, so each answers a narrower question. The row
+  that end in the GL shim's flush, so each answers a narrower question;
+  `panel n/120` is what actually reaches the glass, and `gap avg/max` measures
+  between `swap()` calls, not between frames on the panel. `mondrianfb_verbose`
+  delays the tick and must not be used to measure fluidity. The row
   sampler counts only what moves: a still screen reads 0 while the compositor
   is healthy, so pair it with two `screen` captures and diff them (PIL is in
   the WSL image) before calling a boot frozen. It also under-reads a *small*

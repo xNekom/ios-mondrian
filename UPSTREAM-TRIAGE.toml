@@ -124,7 +124,7 @@ repo = "FoXLinne/UniXNU_marble"
 url = "https://github.com/FoXLinne/UniXNU_marble"
 watermark = "609784c452"
 verdict = "read-only"
-note = "Checked 2026-12-15: head is 2026-12-14 docs(usb) commits; the Ath12kWifi tree (shim, ath11k transport, build) is vendored locally from the pre-2026-12-13 import. Checked again 2026-12-16: MarbleScanout (d2e8c2b40d71) reads the bootloader's pipe registers, needs display SIDs 0x2800/0x2c00 bypassed, triple-buffers in the splash carve-out and flips via SSPP_SRC0 + CTL_FLUSH; device-verified, BSD-2-Clause-Patent. No import."
+note = "Checked 2026-12-15: head is 2026-12-14 docs(usb) commits; the Ath12kWifi tree (shim, ath11k transport, build) is vendored locally from the pre-2026-12-13 import. Checked again 2026-12-16: MarbleScanout (d2e8c2b40d71) reads the bootloader's pipe registers, needs display SIDs 0x2800/0x2c00 bypassed, triple-buffers in the splash carve-out and flips via SSPP_SRC0 + CTL_FLUSH; device-verified, BSD-2-Clause-Patent. No import. The os27 branch is unreviewed."
 
 [[donor]]
 repo = "DenialOfGravity/ios-redfin"
@@ -145,7 +145,7 @@ repo = "UniXNU/metal2vulkan"
 url = "https://github.com/UniXNU/metal2vulkan"
 watermark = "73e93d83979c"
 verdict = "read-only"
-note = "Checked 2026-12-16: zero-copy in-place linear textures with VK_EXT_attachment_feedback_loop_layout; GPL-2.0+ OR LGPL-3.0+ (check SPDX before any import)."
+note = "Checked 2026-12-16: zero-copy in-place linear textures with VK_EXT_attachment_feedback_loop_layout; GPL-2.0+ OR LGPL-3.0+ (check SPDX before any import). The 73e93d83979c mark is not on master."
 
 [[donor]]
 repo = "FoXLinne/NativeMetal"
@@ -194,7 +194,7 @@ repo = "qiumochen/UniXNU-zizhan"
 url = "https://github.com/qiumochen/UniXNU-zizhan"
 watermark = "a86119ac24dae4382ca654f8fc3ca8330d6656c1"
 verdict = "read-only"
-note = "Checked 2026-12-16 (Phase 85). Device-verified answers read, no code imported: zero-copy DPU flip with SwapWait (PongAdrenoScanout.cpp), HFI decode sequence after SETTINGS_CHANGE (ZizhanVpuDecodePlan.h), battery manager over PMIC GLINK (PongBattery.cpp), Apple80211 surface (PongWifiNet.cpp), suspend-to-idle (ZizhanSleep, 952 mW), SWR microphone (ZizhanMicCodec), SLPI sensors. Haptics never leave SoundWire mode. Licences: BSD-2-Clause-Patent (protocol facts from GPL mainline are facts only)."
+note = "Checked 2026-12-16 (Phase 85). Device-verified answers read, no code imported: zero-copy DPU flip with SwapWait (PongAdrenoScanout.cpp), HFI decode sequence after SETTINGS_CHANGE (ZizhanVpuDecodePlan.h), battery manager over PMIC GLINK (PongBattery.cpp), Apple80211 surface (PongWifiNet.cpp), suspend-to-idle (ZizhanSleep, 952 mW), SWR microphone (ZizhanMicCodec), SLPI sensors. Haptics never leave SoundWire mode. Licences: BSD-2-Clause-Patent (protocol facts from GPL mainline are facts only). Zizhan is the Xiaomi MIX Fold 2 (SM8475 with Xiaomi firmware); newer review mark f3678249."
 
 [[donor]]
 repo = "YinCQL/UniXNU-picasso"
@@ -223,6 +223,27 @@ url = "https://github.com/Chengdong-Yu/pong-wifi"
 watermark = "d2e33ca6e0"
 verdict = "read-only"
 note = "Checked 2026-12-15: single 2026-11-02 import commit; superseded as a source by the zizhan tree."
+
+[[donor]]
+repo = "lty2ytl31/linux-mondrian"
+url = "https://github.com/lty2ytl31/linux-mondrian"
+watermark = "5655859f"
+verdict = "read-only"
+note = "Debian on this same phone (SM8475): speakers, earpiece, microphones, haptics, BT A2DP, s2idle, sensors and GNSS work, so its device facts guide the remaining bring-up. GPL, facts only, no code import."
+
+[[donor]]
+repo = "coreycusick/ios-guacamole"
+url = "https://github.com/coreycusick/ios-guacamole"
+watermark = "2026-12-17"
+verdict = "read-only"
+note = "Archived. Camera/haptics/A2DP reference; check its README/NOTICE before any reuse."
+
+[[donor]]
+repo = "breezeczz/NativeIOA2Audio"
+url = "https://github.com/breezeczz/NativeIOA2Audio"
+watermark = "2026-12-17"
+verdict = "read-only"
+note = "Read as a reference for kernel-published IOAudio2 devices (plan 3.3); BSD-2-Clause-Patent. No code imported yet."
 
 [[donor]]
 repo = "torvalds/linux"
