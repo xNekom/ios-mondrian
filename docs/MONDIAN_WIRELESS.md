@@ -330,7 +330,11 @@ each completion accordingly. Measured with `mondrianbt=1`: `vsc e2/0d
 answered`, zero `CRASH bluetoothd`, and the daemon answers scans past the
 command; the first daemon is later reaped by the hook's one-shot cleanup
 (SpringBoard SIGKILL) and its replacement also answers `0xfce2/0x0d` without
-crashing. The 30-minute scan/pairing run and A2DP are still open.
+crashing. A 30-minute screen-on scan run with `mendrianbt=1` (2026-12-19) kept
+`bluetoothd` pid 293 from start to end: 0 new `exec`/`exit`/`CRASH bluetoothd`,
+`vsc e2/0d answered` once, inquiry active (`ext name` for the LG TV), thermal
+40.4-40.8 C level 0; Windows-initiated pairing returned `AlreadyPaired`.
+A2DP and paired-device persistence remain open.
 
 The load thread runs that reset, the 6 MiB AMSS read, the SMMU map and the BHI
 writes in sequence; `0430`/`0431` carry the BHIE stage and the live
@@ -1859,8 +1863,9 @@ DIGIFIBRA-PLUS-hTKk in Settings: the saved keychain auto-joined
 `wifi connect_done result=0`, DHCP `192.168.1.191`, `wifi link=1 ... freq 5180
 rssi -40 tx 6.0 Mbps`, HTTPS `https://example.com status 200 bytes 577`, zero
 invalid RX warnings in `out/ring-wifi-join.txt`, thermal 39.7 C level 0. Still
-open: live group rekey, the firmware crash trigger (`MHI_CB_EE_RDDM`) and
-sleep/wake retention.
+open: live group rekey, the firmware crash trigger (`MHI_CB_EE_RDDM`; `0683`
+dumps the context bank FSR/FAR/FSYNR, GFSR, S2CR pair, MHI status and the last
+16 WMI command ids when EXECENV reads RDDM) and sleep/wake retention.
 
 ## What is next
 
@@ -1868,16 +1873,17 @@ Wi-Fi, in order:
 - Prove a live group rekey with the `0632` handler (short AP GTK interval).
 - Sleep/wake retention still waits for a suspend path; the saved-network
   keychain entry now survives reboots and Wi-Fi toggles.
-- Find the firmware crash trigger (`MHI_CB_EE_RDDM`); recovery already works
-  twice in one boot and the watchdog dumps a stuck worker.
+- Find the firmware crash trigger (`MHI_CB_EE_RDDM`); `0683` records the SMMU
+  syndrome and last WMI commands when EXECENV enters RDDM, recovery already
+  works twice in one boot, and the watchdog dumps a stuck worker.
 - Replace the 1 ms polled IRQ delivery with the PARF MSI route (SPI 140,
   INTID 172) for interrupt-driven operation and power save.
 
 Bluetooth: the controller, RAM patch/NVM and transport (`0386`, `0388`, `0399`)
-work, and PC-initiated pairing completes. `bluetoothd` still dies twice per
-boot with `sig 6` after HCI traffic; `ios-apollo` records the fixes for this
-family (BlueTool `deepsleep` answers 0, `0x204a`/`0xfcxx` answered locally,
-`transport-speed` as 4-byte data, the empty `+0x60` slot, periodic paired-device
-sync), and `UniXNU/QcaBluetooth` adds volatile root keys and the switch-then-
-download ordering for 921600+ baud. A2DP waits for those fixes and an audio
+work, and PC-initiated pairing completes. `0677` stops the `bluetoothd`
+`sig 6` from the `0xfce2/0x0d` payload and a 30-minute screen-on scan run kept
+one daemon (pid 293) without a crash (2026-12-19). Persistence of paired
+devices needs the hook's CFPreferences sync (`ios-apollo` records the voucher
+fixes and `UniXNU/QcaBluetooth` adds volatile root keys and the switch-then-
+download ordering for 921600+ baud). A2DP still waits for those and an audio
 route (`MONDRIAN TONE ... route` is empty). Do not plan on AWDL/AirDrop.

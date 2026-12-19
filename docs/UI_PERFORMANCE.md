@@ -4481,10 +4481,30 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     `mondrian-wp-keep-dealloc`): a clean daily boot logs one `exec AegirPoster`
     with 0 poster crashes and only the driverkitd crash, the poster stays
     running, the locked idle ring grows 0.66 KB/s and reads 40.8 C level 0
-    (41.2 C after waking to the home screen). All bring-up markers left in
-    `/private/var/vm` were removed (`mondrian-gpu-log`, `mondrian-gl-flush`,
-    `mondrian-wp-*`, `mondrian-hap*`, `mondrian-inspect`, old haptic/probe
-    binaries); a daily boot must not carry them.
+    (41.2 C after waking to the home screen).
+
+    **AegirPoster's CLKUI resource manager had a nil device and its atlas
+    retried to the jetsam limit (measured 2026-12-19).** Tracing `CLKUIResourceManager`
+    and `CLKUIMetalAtlas` in the poster showed `-bind:slot:` called with a nil
+    encoder and `+[CLKUIMetalResourceManager sharedDevice]` returning nil, so
+    `+[CLKUIMetalAtlas _createMTLTextureWithBacking:device:encoder:]` saw a nil
+    device, returned nil and left the atlas texture ivar nil. Every retry of
+    the same 720x1600 mipmapped atlas grew the process footprint from 34 MiB
+    to 212 MiB; at `os_proc_available_memory` = 0,
+    `ensureMemoryAvailable:` returned NO and the eviction walk ran in the
+    render path (47 spindump samples in `CLKUIResourceManager`; AegirPoster
+    stayed above 80% CPU, elevating the screen-on idle reading to 56-65 C).
+    `tools/gpu/mondrian_inject.c` now wraps `+sharedDevice`: it keeps the
+    original result when non-nil and otherwise returns this port's bridged
+    device from `MTLCreateSystemDefaultDevice`. A clean daily boot with the
+    home screen on logs one `exec AegirPoster`, 0 poster crashes, 0
+    burning-CPU reports and 39.3-40.0 C level 0, and the atlas loads its
+    textures once.
+
+    All bring-up markers left in `/private/var/vm` were removed
+    (`mondrian-gpu-log`, `mondrian-gl-flush`, `mondrian-wp-*`,
+    `mondrian-hap*`, `mondrian-inspect`, old haptic/probe binaries); a daily
+    boot must not carry them.
 
     **The app-open zoom hid the live switcher page under the snapshot
     (measured 2026-12-19).** With `mondrianfb_fps=1 mjank=1 glframes=1` on the

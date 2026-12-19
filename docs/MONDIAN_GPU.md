@@ -2383,7 +2383,12 @@ trigger and `tools/gpu/mondrian_inject.c` skips
 `-[NUNIAstronomyVistaView dealloc]` (opt-outs `/private/var/vm/
 mondrian-wp-keep-device` and `mondrian-wp-keep-dealloc`), which ends the
 poster boot crash loop: a clean daily boot logs one `exec AegirPoster`, 0
-poster crashes and the process stays running (2026-12-18). What remains is
+poster crashes and the process stays running (2026-12-18). The CLKUI resource
+manager's `+sharedDevice` was also nil there, so the atlas bind path could not
+create or store its texture and retried until the jetsam limit (screen-on idle
+56-65 C); `tools/gpu/mondrian_inject.c` now returns the bridged device from
+`+sharedDevice` when the original answer is nil (2026-12-19,
+`docs/UI_PERFORMANCE.md` item 15). What remains is
 the starfield/Unity previews drawing nothing visible. A cold
 power cycle, a deleted `/private/var/tmp/m2v` and a fresh Settings -> Wallpaper
 -> Astronomy still end in `extension check-in timeout` (31 in the session), and
