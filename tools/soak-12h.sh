@@ -65,7 +65,9 @@ crash = collections.Counter()
 new = []
 seen = set()
 if os.path.exists(seen_path):
-    seen = set(open(seen_path, errors='replace').read().splitlines())
+    for s in open(seen_path, errors='replace'):
+        if s.strip():
+            seen.add(s.split()[0])
 for l in lines:
     if l.startswith('CRASH ') and len(l.split()) > 1:
         crash[l.split()[1].split('[')[0]] += 1
