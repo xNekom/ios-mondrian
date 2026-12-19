@@ -1764,6 +1764,22 @@ staying at stage 9. The initial WPA2 join was re-verified on the `0632` kernel
 board-time watch saw none), so the new branch is read-verified only; measure
 it with a short AP GTK interval when the router allows it.
 
+**The RDDM path is now reproducible and observed (measured 2026-12-19).**
+`0684` adds `nw_wifi_force_fw_hang()` (the donor's `ath11k_wmi_force_fw_hang_cmd`
+with `ATH11K_WMI_FW_HANG_ASSERT_TYPE`, via `tools/wifi/fix-force-hang.py`) and
+calls the board dump from the `MHI_CB_EE_RDDM` callback (via
+`tools/wifi/fix-rddm-dump.py`); the board worker calls it once when
+`/private/var/vm/mondrian-wifi-force-hang` exists (a diagnostic trigger that
+must be removed after the run). Writing that file while the saved network was
+linked (`wifi link=1`) logged `wifi force_fw_hang trigger -> 0`, then
+`firmware crashed: MHI_CB_EE_RDDM`, `RDDM callback: dump SMMU and WMI history`,
+`RDDM smmu cb sctlr 27 fsr 400 far 8200e1 fsynr 1a053c gfsr 0 s2cr 49/49 mhi
+ff05`, and 16 `RDDM wmi[...]` ids ending `0x5008 0x3a003 0x5009 0x5009 0x6004
+0x6013 0x7008 0x6013 0x7008 0x1d008`; `reset_work` queued and entered,
+reloaded `amss.bin`, and the link returned to 1 with frames growing. The polled
+EXECENV copy in `0683` can miss the short RDDM window, which is why the
+callback carries the dump.
+
 **The Apple80211 surface and Settings/Wi-Fi join work in `0636` (2026-12-17).**
 Two pieces were needed beyond the driver. `com.apple.wifid`'s launchd plist
 has `_LimitLoadToDeviceTree = ['wlan', 'marconi-wifi']`; launchd tests it with
@@ -1863,9 +1879,10 @@ DIGIFIBRA-PLUS-hTKk in Settings: the saved keychain auto-joined
 `wifi connect_done result=0`, DHCP `192.168.1.191`, `wifi link=1 ... freq 5180
 rssi -40 tx 6.0 Mbps`, HTTPS `https://example.com status 200 bytes 577`, zero
 invalid RX warnings in `out/ring-wifi-join.txt`, thermal 39.7 C level 0. Still
-open: live group rekey, the firmware crash trigger (`MHI_CB_EE_RDDM`; `0683`
-dumps the context bank FSR/FAR/FSYNR, GFSR, S2CR pair, MHI status and the last
-16 WMI command ids when EXECENV reads RDDM) and sleep/wake retention.
+open: live group rekey and sleep/wake retention. The RDDM recovery path is
+verified with the `0684` force-hang trigger (the diagnostic file
+`/private/var/vm/mondrian-wifi-force-hang` is removed afterwards), and the
+`MHI_CB_EE_RDDM` callback logs the SMMU syndrome and WMI history.
 
 ## What is next
 
@@ -1873,9 +1890,9 @@ Wi-Fi, in order:
 - Prove a live group rekey with the `0632` handler (short AP GTK interval).
 - Sleep/wake retention still waits for a suspend path; the saved-network
   keychain entry now survives reboots and Wi-Fi toggles.
-- Find the firmware crash trigger (`MHI_CB_EE_RDDM`); `0683` records the SMMU
-  syndrome and last WMI commands when EXECENV enters RDDM, recovery already
-  works twice in one boot, and the watchdog dumps a stuck worker.
+- The RDDM path is proven with `0684`'s diagnostic force-hang trigger and the
+  callback dump; the next Wi-Fi reliability item is the live GTK rekey and
+  sleep/wake retention.
 - Replace the 1 ms polled IRQ delivery with the PARF MSI route (SPI 140,
   INTID 172) for interrupt-driven operation and power save.
 

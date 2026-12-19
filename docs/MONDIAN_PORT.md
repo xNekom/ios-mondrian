@@ -226,7 +226,11 @@ partitions and its own `userdata`. `--set-active=a` boots iOS and
 `--set-active=b` boots Android; the details are in "Dual boot" below.
 
 Repeated volatile `fastboot boot` runs — including failures and panics — touch
-no partition, and `fastboot --set-active` only marks state.
+no partition, and `fastboot --set-active` only marks state. Host userspace
+cycles in `tools/wsl/cycle-userspace.sh` re-run `fastboot --set-active=a`
+before rebooting to reset ABL's seven-boot retry budget; marking the boot
+successful in the GPT attributes (plan 2.4 option A) awaits approval and a
+GPT backup.
 
 Never written — an irreversible brick: `xbl`, `xbl_config`, `abl`, `tz`,
 `hyp`, `uefi*`/`uefisecapp`, `modem*`, `persist`, and every other low-level
@@ -328,7 +332,7 @@ measurement date.
 | System sounds | partial | `1104` reaches the node on the daily boot via the UI-hook `__interpose` and a one-shot player spawned by a SpringBoard file watcher: `start io 2 at 48000 Hz` in +95..128 ms, first frames +121 ms, `PCM 256 frames`, 0 crashes, repeat works, idle cost is the poll only, 40.4 C level 0 | `docs/MONDIAN_AUDIO.md` | ear check of the click |
 | Microphone / receiver | blocked | needs the LPASS SWR master and WCD938x | `docs/MONDIAN_AUDIO.md` | SWR master, then capture graph |
 | Haptics | blocked | `0x4e=0xe0` (SoundWire); SPMI silent to the hand | `docs/MONDIAN_POWER.md` | SWR haptics DAC stream |
-| Wi-Fi | works / partial | `0636` Apple80211 surface + ADT `wlan` node: wifid scans and joins WPA2-PSK, DHCP/ARP/TCP/DNS and HTTPS 200 measured; `0650` keychain keeps the saved password across reboot and toggle; `0659`/`0660` cap the bundle log and idle loop; mutex re-entry fixed; `0662` moves the MSI target off the REO head pointer, removing the malformed RX MSDU/`invalid buf_id` storm; static route with `PrimaryRank Last` works and falls back to USB; latest daily boot auto-joined the saved network, DHCP `192.168.1.191`, HTTPS 200 bytes 577, 0 RX warnings at 39.7 C level 0; `0683` records SMMU FSR/FAR/FSYNR, GFSR, S2CR and the last 16 WMI ids when `EXECENV` reads RDDM | `docs/MONDIAN_WIRELESS.md` | live group rekey, `MHI_CB_EE_RDDM` crash trigger, sleep/wake retention |
+| Wi-Fi | works / partial | `0636` Apple80211 surface + ADT `wlan` node: wifid scans and joins WPA2-PSK, DHCP/ARP/TCP/DNS and HTTPS 200 measured; `0650` keychain keeps the saved password across reboot and toggle; `0659`/`0660` cap the bundle log and idle loop; mutex re-entry fixed; `0662` moves the MSI target off the REO head pointer, removing the malformed RX MSDU/`invalid buf_id` storm; static route with `PrimaryRank Last` works and falls back to USB; latest daily boot auto-joined the saved network, DHCP `192.168.1.191`, HTTPS 200 bytes 577, 0 RX warnings at 39.7 C level 0; `0683`/`0684` add the RDDM telemetry and a diagnostic WMI force-hang trigger: measured `firmware crashed: MHI_CB_EE_RDDM`, SMMU `fsr 400 far 8200e1`, 16 WMI ids, `reset_work` reloading `amss.bin` and the link returning to 1 with frames growing (2026-12-19) | `docs/MONDIAN_WIRELESS.md` | live group rekey, sleep/wake retention |
 | Bluetooth | partial | LE scan and PC-initiated pairing; `0677` gives VSC `0xfce2/0x0d` 8 data bytes and `0x2d` 4, ending the `bluetoothd` SIGABRT after `0xfce2/0x0d` (measured: `vsc e2/0d answered`, 0 `CRASH bluetoothd`, replacement daemon scans on); 30-minute screen-on scan run (2026-12-19) kept `bluetoothd` pid 293 with 0 exec/exit/crash and inquiry active, 40.4-40.8 C; Windows pairing `AlreadyPaired`; paired-device persistence and A2DP open | `docs/MONDIAN_WIRELESS.md` | apollo daemon fixes, higher baud |
 | Sleep / wake | broken | no suspend, no wake sources | `docs/MONDIAN_POWER.md` | IOPM idle overflow fix, then suspend plan |
 | Battery / charging | works (read) | `0669` serves `PMIC_RTR_ADSP_APPS` with 4x1 KiB intents: 28-byte enable answered, properties 4/7/9/13/16/17/18/status/USB answer in 1-7 ms; real 100%, 4444 mV, current ±mA, 38.9 C, 22 cycles, design 5160/full 4746 mAh; VADC stays as fallback | `docs/MONDIAN_POWER.md` | charger control (property SET), user plug/unplug check |
@@ -378,12 +382,12 @@ measurement date.
    the saved password across reboot and toggle, `0659`/`0660` keep the ring
    quiet, the nested-mutex halt is fixed, and `0662` removes the malformed
    RX MSDU/REO storm by moving the MSI target off `rdp[0]` (zero warnings
-   in recent daily rings). Open: live GTK group rekey, the firmware crash
-   trigger (`MHI_CB_EE_RDDM`; `0683` dumps the SMMU syndrome and WMI history
-   when it happens) and sleep/wake retention. Bluetooth `0677` ends the
-   `bluetoothd` VSC abort, and the 30-minute scan run kept one `bluetoothd`
-   pid without a crash; A2DP and paired-device persistence remain open.
-   Details in `docs/MONDIAN_WIRELESS.md` and `NOTES.md`.
+   in recent daily rings). The `MHI_CB_EE_RDDM` recovery and telemetry are now
+   proven with `0684`'s diagnostic WMI force-hang trigger and callback dump;
+   live GTK group rekey and sleep/wake retention remain open. Bluetooth `0677`
+   ends the `bluetoothd` VSC abort, and the 30-minute scan run kept one
+   `bluetoothd` pid without a crash; A2DP and paired-device persistence remain
+   open. Details in `docs/MONDIAN_WIRELESS.md` and `NOTES.md`.
 6. **F5 — energy.** Blocked: the battery percentage comes from the
    `battfix` cmdline mapping and PMIC GLINK fuel-gauge queries get no
    replies. There is no suspend path (no `IOPlatformSleepAction`, no

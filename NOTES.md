@@ -19,6 +19,10 @@ implementation and is not re-described here: `xnu/patches/` is its record.
 - **Fastboot, and the only way back to it.** `fastboot devices` answers in the
   bootloader's fastboot (power + volume down); fastbootd refuses `fastboot boot`.
   ABL allows seven `slot-unbootable:b:yes`; `fastboot set_active b` resets them.
+  `tools/wsl/cycle-userspace.sh` now runs `fastboot --set-active=a` before its
+  reboot, so host userspace cycles reset the retry budget instead of falling
+  back to Android on `boot_b` after seven boots; marking the boot successful in
+  the GPT (plan 2.4 option A) still needs approval and a GPT backup.
   From iOS the ring's `reboot` writes the BCB with raw blocks, then the PMK8350
   restart reason on its own thread, then PSCI; `hardreset` is that minus the
   HFS sync. ABL reads the reason, so a BCB alone boots the active slot, and a
@@ -357,10 +361,14 @@ Current blockers, in order:
    `wifi connect_done result=0`, DHCP `192.168.1.191`, `wifi link=1 freq 5180
    rssi -40`, `/private/var/vm/mondrian-http` `https://example.com status 200
    bytes 577`, 0 invalid RX warnings in `out/ring-wifi-join.txt`, 39.7 C
-   level 0. Open: live GTK group rekey, the firmware crash trigger
-   (`MHI_CB_EE_RDDM`; `0683` logs the context bank FSR/FAR/FSYNR, GFSR, S2CR
-   pair, MHI status and last 16 WMI ids when EXECENV reads RDDM), and
-   sleep/wake retention.
+   level 0. `0684` adds `nw_wifi_force_fw_hang()` (`WMI_FORCE_FW_HANG_CMDID`
+   ASSERT) behind `/private/var/vm/mondrian-wifi-force-hang` and calls
+   `mondrian_wifi_rddm_dump()` from the `MHI_CB_EE_RDDM` callback (the polled
+   0683 copy stays as a safety net). Measured 2026-12-19: trigger returned 0,
+   `firmware crashed: MHI_CB_EE_RDDM`, `RDDM smmu cb sctlr 27 fsr 400 far
+   8200e1 fsynr 1a053c gfsr 0 s2cr 49/49 mhi ff05`, 16 WMI ids ending in
+   `0x1d008`; `reset_work` reloaded `amss.bin` and the link returned to 1 with
+   frames growing. Open: live GTK group rekey and sleep/wake retention.
 3. **UI: frames now reach the panel in full; the renderer and idle heat
    are the open fronts.** Measured 2026-12-18 on the 0675 daily kernel
    (`mondrianfb_fps=1 mjank=1` diagnostic): at rest `fps 0 hz 60 kick 0/0
