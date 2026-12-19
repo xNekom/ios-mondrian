@@ -1979,7 +1979,8 @@ frame_end(struct eagl *e, bool finished)
 	{
 		uint64_t cpu;
 		__asm__ volatile ("mrs %0, TPIDR_EL0" : "=r"(cpu));     /* the mondrian kernel keeps the CPU number there */
-		if ((cpu & 0xff) < 4) {
+		/* SM8475: CPUs 0-3 are the little Cortex-A510, 4-7 the big X3/A715. */
+		if ((cpu & 0xff) >= 4) {
 			e->frames_on_p++;
 		} else {
 			e->frames_on_e++;
