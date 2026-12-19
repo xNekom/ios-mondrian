@@ -1,0 +1,56 @@
+xnu 0683: log SMMU FSR/FAR and the last WMI commands at RDDM
+
+The MHI_CB_EE_RDDM crash trigger is still open and the previous 35-minute
+soak left no per-context SMMU syndrome or WMI history at the point the
+firmware entered RDDM. When the board worker sees EXECENV=3 for the second
+poll, dump the WLAN SMMU context bank's SCTLR/FSR/FAR/FSYNR, GFSR, S2CR
+pair and MHI status, and the last 16 WMI command ids recorded by the donor
+hook (tools/wifi/fix-wmi-history.py in ath11k_wmi_cmd_send). This is
+diagnostic only; the recovery path is unchanged.
+
+--- a/bsd/dev/mondrian_wifi_bundle.c
++++ b/bsd/dev/mondrian_wifi_bundle.c
+@@ -62,6 +62,8 @@
+ extern int mondrian_wifi_smmu_fault(uint32_t *sctlr,
+     uint32_t *fsr, uint32_t *far, uint32_t *fsynr, uint32_t *gfsr,
+     uint32_t *s2cr, uint32_t *s2cr2);
++extern unsigned int nw_wmi_history[16];
++extern unsigned int nw_wmi_history_n;
+ /* W1/W4 already mapped these; mapping a page twice hangs the worker. */
+ extern vm_offset_t mondrian_wifi_bar_window(void);
+ extern vm_offset_t mondrian_wifi_cfg_window(void);
+@@ -3667,8 +3669,34 @@
+ 				}
+ 				if (bundle_execenv() == 3) {
+ 					if (++rddm == 2) {
++						uint32_t sctlr = 0, fsr = 0, far = 0;
++						uint32_t fsynr = 0, gfsr = 0;
++						uint32_t s2cr = 0, s2cr2 = 0;
++						uint32_t mhistatus = 0;
++						unsigned k, wn = nw_wmi_history_n;
++
+ 						BUNDLE_LOG("firmware in RDDM; "
+ 						    "still pumping for recovery");
++						(void)mondrian_mmio_try_rd32(
++						    bundle_bar + 0x48, &mhistatus);
++						if (mondrian_wifi_smmu_fault(
++						    &sctlr, &fsr, &far, &fsynr,
++						    &gfsr, &s2cr, &s2cr2) == 0)
++							BUNDLE_LOG("RDDM smmu cb "
++							    "sctlr %x fsr %x far %x "
++							    "fsynr %x gfsr %x "
++							    "s2cr %x/%x mhi %x",
++							    sctlr, fsr, far, fsynr,
++							    gfsr, s2cr, s2cr2,
++							    mhistatus);
++						else
++							BUNDLE_LOG("RDDM smmu read "
++							    "failed mhi %x",
++							    mhistatus);
++						for (k = 0; k < 16 && k < wn; k++)
++							BUNDLE_LOG("RDDM wmi[%u]=0x%x",
++							    k, nw_wmi_history[
++							    (wn - 16 + k) & 15]);
+ 					}
+ 				} else {
+ 					rddm = 0;
