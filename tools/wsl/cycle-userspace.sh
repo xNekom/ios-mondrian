@@ -78,6 +78,16 @@ for _ in $(seq 1 40); do
 	fi
 	if "$FB" devices 2>/dev/null | grep -q fastboot; then
 		if [ "$asked" = 0 ]; then
+			# Re-activating boot_a clears ABL's retry budget and the
+			# unbootable flag; without it the seventh host cycle falls
+			# back to Android on boot_b (the kernel never marks the
+			# boot successful). `--set-active=a` writes no partition.
+			if timeout 60 "$FB" --set-active=a >/dev/null 2>&1; then
+				echo "   slot a re-activated"
+			else
+				echo "cycle-userspace: fastboot --set-active=a failed" >&2
+				exit 1
+			fi
 			"$FB" reboot >/dev/null 2>&1
 			asked=1
 			sleep 5
