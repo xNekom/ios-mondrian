@@ -48,6 +48,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>
+#include <dispatch/dispatch.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <mach/mach.h>
@@ -615,6 +616,101 @@ wp_image_added(const struct mach_header *header, intptr_t slide)
 	free(methods);
 }
 
+/*
+ * ClockKitUI's CLKUIResourceManager takes its Metal device in -init and
+ * returns it from +sharedDevice. In AegirPoster that ivar is nil (measured
+ * 2026-12-19): -[CLKUIMetalAtlas bind:slot:] runs with a nil encoder, falls
+ * back to +sharedDevice, gets nil, so it never creates or stores its texture
+ * and retries on every call. Each retry grows the process footprint until it
+ * reaches its jetsam limit; then CLKUIResourceManager's eviction runs every
+ * frame and pins AegirPoster at ~80% CPU while the screen is on (56-65 C).
+ * Restore the device the resource manager was meant to hold: +sharedDevice
+ * keeps its original result when non-nil and otherwise returns this port's
+ * bridged device (MTLCreateSystemDefaultDevice is interposed by the
+ * provider). Hooking the class method works whether the manager was already
+ * built without a device or the device is requested before its first bind.
+ */
+static id (*rm_orig_shared_device)(id, SEL);
+static id rm_fallback_device;
+static int rm_shared_device_hooked;
+static int rm_fallback_reported;
+
+static id
+rm_shared_device(id self, SEL _cmd)
+{
+	id device = nil;
+
+	if (rm_orig_shared_device != NULL) {
+		device = rm_orig_shared_device(self, _cmd);
+	}
+	if (device == nil) {
+		if (rm_fallback_device == nil) {
+			void *sym = dlsym(RTLD_DEFAULT,
+			    "MTLCreateSystemDefaultDevice");
+
+			if (sym != NULL) {
+				rm_fallback_device =
+				    ((id (*)(void))sym)();
+			}
+		}
+		device = rm_fallback_device;
+		if (device != nil && !rm_fallback_reported) {
+			rm_fallback_reported = 1;
+			say("mondrian-gl: CLKUI sharedDevice was nil, using %s\n",
+			    class_getName(object_getClass(device)));
+		}
+	}
+	return device;
+}
+
+static void
+rm_shared_device_hook(void)
+{
+	Class cls;
+	Method method;
+
+	if (rm_shared_device_hooked) {
+		return;
+	}
+	cls = objc_getClass("CLKUIMetalResourceManager");
+	if (cls == Nil) {
+		return;
+	}
+	method = class_getClassMethod(cls, sel_registerName("sharedDevice"));
+	if (method == NULL) {
+		return;
+	}
+	rm_orig_shared_device = (void *)method_getImplementation(method);
+	method_setImplementation(method, (IMP)rm_shared_device);
+	rm_shared_device_hooked = 1;
+}
+
+static void
+poster_image_added(const struct mach_header *header, intptr_t slide)
+{
+	wp_image_added(header, slide);
+	rm_shared_device_hook();
+}
+
+static void
+poster_retry(void *unused)
+{
+	static const int delays_ms[] = { 100, 300, 800, 1500 };
+	static unsigned next;
+	unsigned k;
+
+	(void)unused;
+	rm_shared_device_hook();
+	if (rm_shared_device_hooked ||
+	    next >= sizeof(delays_ms) / sizeof(delays_ms[0])) {
+		return;
+	}
+	k = next++;
+	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW,
+	    (int64_t)delays_ms[k] * NSEC_PER_MSEC),
+	    dispatch_get_main_queue(), NULL, poster_retry);
+}
+
 __attribute__((constructor)) static void
 mondrian_inject(void)
 {
@@ -640,8 +736,12 @@ mondrian_inject(void)
 	}
 	say("mondrian-gl: interposer armed in %s\n", name);
 	if (strstr(name, "Poster") != NULL) {
-		_dyld_register_func_for_add_image(wp_image_added);
+		_dyld_register_func_for_add_image(poster_image_added);
 		wp_image_added(NULL, 0);
+		rm_shared_device_hook();
+		if (!rm_shared_device_hooked) {
+			poster_retry(NULL);
+		}
 	}
 	/*
 	 * What a poster extension can actually reach in its own address space.
