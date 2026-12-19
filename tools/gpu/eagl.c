@@ -253,6 +253,8 @@ struct image {
 	uint64_t sum;                   /* ... and what it added up to */
 	unsigned quiet;                 /* ... how many sums in a row came out the same */
 	bool sub_ok;                    /* ... refilled with glTexSubImage2D (until that fails) */
+	bool dirty_box;                 /* glblitbox: writes since the last blit, one union rectangle */
+	GLint dirty[4];                 /* x0, y0, x1, y1 (exclusive) in framebuffer pixels */
 	GLenum to, internal, format, type;
 	uint32_t plane, seed;
 	GLsizei width, height;
@@ -450,6 +452,12 @@ static int icon_order = 1;
  */
 static int blit_targets = 1;
 /*
+ * /private/var/vm/mondrian-gl-blitbox holding 1: blit only the union of the
+ * scissor/viewport rectangles drawn into a mirrored target since the last
+ * blit, instead of the whole canvas. Off by default until the on-glass A/B.
+ */
+static int blit_box_on;
+/*
  * A frame that is handed to the display must have been drawn. The display's driver waits for
  * the GPU itself before it puts a surface on the panel, on a thread of its own, and says so in
  * the registry ("MondrianWaitsForGPU"); the window server is then at its next frame meanwhile.
@@ -503,6 +511,7 @@ fetch_switch(void)
 
 #define GL_SCISSOR_TEST                 0x0c11
 #define GL_SCISSOR_BOX                  0x0c10
+#define GL_VIEWPORT                     0x0ba2
 #define GL_COLOR_CLEAR_VALUE            0x0c22
 
 static const char *eagl_slot_name(unsigned offset);
@@ -514,6 +523,7 @@ static void fetch_flush(struct eagl *e);
 static void flush_for(struct eagl *e, unsigned cause);
 static int flush_draws;
 static void flush_mode_poll(struct eagl *e);
+static void blitbox_poll(void);
 
 static void
 eagl_enter(struct eagl *e, unsigned offset)
@@ -1478,6 +1488,46 @@ surface_to_texture(struct eagl *e, struct image *image)
 	e->upload_bytes += row * (size_t)image->height;
 }
 
+static void
+image_dirty_add(struct image *image, GLint x0, GLint y0, GLint x1, GLint y1)
+{
+	if (x0 < 0) {
+		x0 = 0;
+	}
+	if (y0 < 0) {
+		y0 = 0;
+	}
+	if (x1 > image->width) {
+		x1 = image->width;
+	}
+	if (y1 > image->height) {
+		y1 = image->height;
+	}
+	if (x0 >= x1 || y0 >= y1) {
+		return;
+	}
+	if (!image->dirty_box) {
+		image->dirty[0] = x0;
+		image->dirty[1] = y0;
+		image->dirty[2] = x1;
+		image->dirty[3] = y1;
+		image->dirty_box = true;
+		return;
+	}
+	if (x0 < image->dirty[0]) {
+		image->dirty[0] = x0;
+	}
+	if (y0 < image->dirty[1]) {
+		image->dirty[1] = y0;
+	}
+	if (x1 > image->dirty[2]) {
+		image->dirty[2] = x1;
+	}
+	if (y1 > image->dirty[3]) {
+		image->dirty[3] = y1;
+	}
+}
+
 /* What has been drawn into a texture, into its IOSurface, unless it is there (frame_end() waits for it). */
 static void
 target_to_surface(struct eagl *e, struct image *image)
@@ -1503,8 +1553,17 @@ target_to_surface(struct eagl *e, struct image *image)
 		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->texture, 0);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->writer);
 		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->mirror, 0);
-		glBlitFramebuffer(0, 0, image->width, image->height, 0, image->invert ? image->height : 0, image->width,
-		    image->invert ? 0 : image->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		if (blit_box_on && image->dirty_box) {
+			GLint x0 = image->dirty[0], y0 = image->dirty[1], x1 = image->dirty[2], y1 = image->dirty[3];
+			GLint dy0 = image->invert ? image->height - y1 : y0;
+			GLint dy1 = image->invert ? image->height - y0 : y1;
+
+			glBlitFramebuffer(x0, y0, x1, y1, x0, dy0, x1, dy1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		} else {
+			glBlitFramebuffer(0, 0, image->width, image->height, 0, image->invert ? image->height : 0, image->width,
+			    image->invert ? 0 : image->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		}
+		image->dirty_box = false;
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
 		if (IOSurfaceLock(surface, 0, NULL) == 0) {
@@ -1863,6 +1922,7 @@ frame_end(struct eagl *e, bool finished)
 
 	if ((e->frames % 120) == 0) {
 		flush_mode_poll(e);
+		blitbox_poll();
 	}
 	clear_now(e);
 	before = now_us();
@@ -2063,6 +2123,33 @@ drawing(struct eagl *e)
 	frame_begin(e);
 	if (e->framebuffer != 0 && e->colour != 0 && (image = image_of(e, e->colour)) != NULL && image->target) {
 		image->drawn = image->painted = true;
+		if (blit_box_on && image->mirror != 0) {
+			GLint view[4] = { 0, 0, 0, 0 }, x0, y0, x1, y1;
+
+			glGetIntegerv(GL_VIEWPORT, view);
+			x0 = view[0];
+			y0 = view[1];
+			x1 = x0 + view[2];
+			y1 = y0 + view[3];
+			if (glIsEnabled(GL_SCISSOR_TEST)) {
+				GLint scissor[4] = { 0, 0, 0, 0 };
+
+				glGetIntegerv(GL_SCISSOR_BOX, scissor);
+				if (scissor[0] > x0) {
+					x0 = scissor[0];
+				}
+				if (scissor[1] > y0) {
+					y0 = scissor[1];
+				}
+				if (scissor[0] + scissor[2] < x1) {
+					x1 = scissor[0] + scissor[2];
+				}
+				if (scissor[1] + scissor[3] < y1) {
+					y1 = scissor[1] + scissor[3];
+				}
+			}
+			image_dirty_add(image, x0, y0, x1, y1);
+		}
 		if (frame_lines && image->width >= 1000 && image->height >= 2000) {
 			/* the display's picture (a surface of its size): where this frame first draws into it */
 			e->line.into_display++;
@@ -2108,6 +2195,20 @@ my_glClear(void *context, GLbitfield mask)
 	EAGL_ENTER(e, MONDIAN_GL_CLEAR);
 	drawing(e);
 	e->clears++;
+	if (blit_box_on && (mask & GL_COLOR_BUFFER_BIT) && e->framebuffer != 0 && e->colour != 0) {
+		struct image *image = image_of(e, e->colour);
+
+		if (image != NULL && image->target && image->mirror != 0) {
+			if (glIsEnabled(GL_SCISSOR_TEST)) {
+				GLint scissor[4] = { 0, 0, 0, 0 };
+
+				glGetIntegerv(GL_SCISSOR_BOX, scissor);
+				image_dirty_add(image, scissor[0], scissor[1], scissor[0] + scissor[2], scissor[1] + scissor[3]);
+			} else {
+				image_dirty_add(image, 0, 0, image->width, image->height);
+			}
+		}
+	}
 	if (eagl_tracing) {
 		eagl_trace("glClear(%#x)\n", mask);
 	}
@@ -2137,7 +2238,6 @@ my_glClear(void *context, GLbitfield mask)
 }
 
 /* While calls are written down: what a draw has left in the middle of what it drew into, and near its top. */
-#define GL_VIEWPORT             0x0ba2
 
 static void
 trace_pixels(struct eagl *e)
@@ -4339,6 +4439,30 @@ flush_mode_poll(struct eagl *e)
 	    mode == 13 ? "mode 12 without fetch flush" :
 	    "written textures off");
 
+}
+
+static void
+blitbox_poll(void)
+{
+	char text[8];
+	ssize_t got;
+	int fd, on = 0, old = blit_box_on;
+	static bool first = true;
+
+	fd = open("/private/var/vm/mondrian-gl-blitbox", O_RDONLY);
+	if (fd >= 0) {
+		got = read(fd, text, sizeof(text) - 1);
+		if (got > 0) {
+			text[got] = '\0';
+			on = atoi(text) != 0;
+		}
+		close(fd);
+	}
+	blit_box_on = on;
+	if (first || on != old) {
+		first = false;
+		say("mondrian-gl: scissor blit %s\n", on ? "on" : "off");
+	}
 }
 
 static void
