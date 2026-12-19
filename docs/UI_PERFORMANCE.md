@@ -4530,3 +4530,21 @@ the accounting that produced the `reach` refusal is the newer stack's own (see
     (29-32 baseline), because the window's moving content rebuilt the cache
     instead of reusing it. The close/minimize carousel remains a separate
     GPU composite.
+
+    **The scissor-union blit was rejected, and the big-core count was
+    restored (measured 2026-12-19).** An opt-in mode
+    (`/private/var/vm/mondrian-gl-blitbox`=`1`) tracked the union of the
+    viewport/scissor rectangles written since the last blit of a mirrored
+    target and blitted only that rectangle. On the phone during Settings
+    scrolling the union averaged **99 %** of the 1440x3200 canvas (4559 box
+    blits, one full, `scissor blit off (box 4559 full 1, box area 99%)`,
+    `out/ring-toggle-off.txt`), because the frame's draws cover almost the
+    whole surface anyway, while querying viewport/scissor per draw added
+    ~200 us of GL work: at the same 13 submits a frame, GL calls read
+    3172 us against 2969 us and the frame 4111 us against 3910 us, with the
+    GPU wait unchanged (191-192 against 193-195 us). The mode and switch were
+    removed; the full-canvas blit stays. The same boot showed the core label
+    had been swapped by mistake: XNU numbers the cores in `mkadt.py` order
+    (CPU 0 the boot X2, 1-3 the A710s, 4-6 the A510s), so the render thread's
+    frames ended on CPU 0-3 (`big 3159, little 1` in
+    `out/ring-glblitbox-off.txt`); the original `< 4` big-core rule is back.

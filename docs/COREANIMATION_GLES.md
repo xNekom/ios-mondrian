@@ -295,11 +295,6 @@ do nothing else), `gltrace=FIRST-LAST|_at=|_draws=|_function=N[,K]|_lit=1|_look=
 `glframes=1`, `glshaders=1`, `glcensus=1`, `glplain=0`, `glblit=0`, `glcopy=1`, `glwait=0|1`,
 `glsync=0`, `glfetch=0`, `glgroup=0`, `glprecision=0`, `glshow=TEXTURE`, `glslow=US`, `glenv=N=V`.
 
-`/private/var/vm/mondrian-gl-blitbox` holding `1` (polled every 120 frames, off by default) limits
-the GPU blit of a mirrored target to the union of the viewport/scissor rectangles drawn into it
-since the last blit; a clear contributes its scissor box or the whole frame, since it ignores the
-viewport. The full-canvas blit stays the default until the on-glass A/B.
-
 ## Re-deriving `mondrian_offsets.h`
 
 The values are this build's (iPhone X 16.7.16, 20H392) and only inputs to a check: the injector
