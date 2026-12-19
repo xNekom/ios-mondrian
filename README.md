@@ -26,6 +26,13 @@ in `boot_a` plus the `darwin` root partition, while Android keeps slot B
 > any other image to `boot_b`:** that is Android's only kernel. The partition
 > rules are summarised under **Safety and partitions** below.
 
+> [!NOTE]
+> **Frozen (2026-12-19).** The iOS 27 work moved to the native HakiOS route
+> (OpenDuet + `loader.efi` + `hakios-xnu-kernel`) in a separate device
+> repository; this tree targets iOS 16 only. Changes here are limited to fixes
+> that restore booting. The repository stays as the reference for the K60
+> hardware facts measured here.
+
 > [!IMPORTANT]
 > **Not affiliated with Apple.** This is an independent educational and
 > research effort, not endorsed by or developed with Apple Inc. Apple, iPhone,
