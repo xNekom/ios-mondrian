@@ -1,0 +1,117 @@
+xnu 0684: allow the board worker to trigger a firmware hang over WMI
+
+The MHI_CB_EE_RDDM recovery path and the 0683 RDDM telemetry were untested
+because no trigger had produced RDDM on demand. When the board worker sees
+/private/var/vm/mondrian-wifi-force-hang it calls nw_wifi_force_fw_hang(),
+which sends WMI_FORCE_FW_HANG_CMDID with the ASSERT type through the
+ath11k donor hook (tools/wifi/fix-force-hang.py). This is diagnostic only:
+the trigger is absent on the daily boot and the normal worker path is
+unchanged.
+
+--- a/bsd/dev/mondrian_wifi_bundle.c
++++ b/bsd/dev/mondrian_wifi_bundle.c
+@@ -69,6 +69,7 @@
+ extern vm_offset_t mondrian_wifi_cfg_window(void);
+ extern vm_offset_t mondrian_wifi_arena_window(vm_size_t *bytes);
+ extern void mondrian_log_flush_now(void);
++extern int nw_wifi_force_fw_hang(void);
+ 
+ #define BUNDLE_LOG(fmt, ...) printf("MONDRIAN WIFI: " fmt "\n", ##__VA_ARGS__)
+ 
+@@ -2596,6 +2597,34 @@
+ 	}
+ }
+ 
++/*
++ * Called by the driver's MHI callback on MHI_CB_EE_RDDM, before reset_work
++ * resets the SMMU context and reloads firmware. 0683's polled copy stays as
++ * a safety net for RDDM states reached without the callback.
++ */
++void
++mondrian_wifi_rddm_dump(void)
++{
++	uint32_t sctlr = 0, fsr = 0, far = 0, fsynr = 0, gfsr = 0;
++	uint32_t s2cr = 0, s2cr2 = 0, mhistatus = 0;
++	unsigned k, wn = nw_wmi_history_n;
++
++	BUNDLE_LOG("RDDM callback: dump SMMU and WMI history");
++	(void)mondrian_mmio_try_rd32(bundle_bar + 0x48, &mhistatus);
++	if (mondrian_wifi_smmu_fault(&sctlr, &fsr, &far, &fsynr,
++	    &gfsr, &s2cr, &s2cr2) == 0) {
++		BUNDLE_LOG("RDDM smmu cb sctlr %x fsr %x far %x "
++		    "fsynr %x gfsr %x s2cr %x/%x mhi %x",
++		    sctlr, fsr, far, fsynr, gfsr, s2cr, s2cr2, mhistatus);
++	} else {
++		BUNDLE_LOG("RDDM smmu read failed mhi %x", mhistatus);
++	}
++	for (k = 0; k < 16 && k < wn; k++) {
++		BUNDLE_LOG("RDDM wmi[%u]=0x%x", k,
++		    nw_wmi_history[(wn - 16 + k) & 15]);
++	}
++}
++
+ extern void lx_running_dump(void);
+ 
+ static void
+@@ -2673,6 +2702,7 @@
+ 	}
+ 	{
+ 		int rddm = 0;
++		int hang_tried = 0;
+ 		int want_scan = 0;
+ 		int scan_started = 0;
+ 		int last_bss = -1;
+@@ -3667,36 +3697,27 @@
+ 						last_bss = count;
+ 					}
+ 				}
++				if (!hang_tried) {
++					char hangch;
++
++					if (mondrian_root_read(
++					    "/private/var/vm/"
++					    "mondrian-wifi-force-hang",
++					    &hangch, 1, 0) > 0) {
++						int hr =
++						    nw_wifi_force_fw_hang();
++
++						BUNDLE_LOG("wifi force_fw_hang "
++						    "trigger -> %d", hr);
++						if (hr == 0)
++							hang_tried = 1;
++					}
++				}
+ 				if (bundle_execenv() == 3) {
+ 					if (++rddm == 2) {
+-						uint32_t sctlr = 0, fsr = 0, far = 0;
+-						uint32_t fsynr = 0, gfsr = 0;
+-						uint32_t s2cr = 0, s2cr2 = 0;
+-						uint32_t mhistatus = 0;
+-						unsigned k, wn = nw_wmi_history_n;
+-
+ 						BUNDLE_LOG("firmware in RDDM; "
+ 						    "still pumping for recovery");
+-						(void)mondrian_mmio_try_rd32(
+-						    bundle_bar + 0x48, &mhistatus);
+-						if (mondrian_wifi_smmu_fault(
+-						    &sctlr, &fsr, &far, &fsynr,
+-						    &gfsr, &s2cr, &s2cr2) == 0)
+-							BUNDLE_LOG("RDDM smmu cb "
+-							    "sctlr %x fsr %x far %x "
+-							    "fsynr %x gfsr %x "
+-							    "s2cr %x/%x mhi %x",
+-							    sctlr, fsr, far, fsynr,
+-							    gfsr, s2cr, s2cr2,
+-							    mhistatus);
+-						else
+-							BUNDLE_LOG("RDDM smmu read "
+-							    "failed mhi %x",
+-							    mhistatus);
+-						for (k = 0; k < 16 && k < wn; k++)
+-							BUNDLE_LOG("RDDM wmi[%u]=0x%x",
+-							    k, nw_wmi_history[
+-							    (wn - 16 + k) & 15]);
++						mondrian_wifi_rddm_dump();
+ 					}
+ 				} else {
+ 					rddm = 0;
